@@ -556,7 +556,16 @@ fn compile_module(
     let jsx_runtime = input.options.jsx_runtime;
     let es_target = input.options.es_target;
 
-    match cache.lookup_with_options(&source, has_jsx, jsx_runtime, es_target) {
+    // The public environment is written into the compiled module, so it is
+    // part of what a cached one answers for — see
+    // `CompileCache::lookup_with_context`. Only for a module that can mention
+    // it, so every other entry keeps hitting when an env value changes.
+    let compile_context = if source.contains("import.meta.env") {
+        public_env_literal()
+    } else {
+        String::new()
+    };
+    match cache.lookup_with_context(&source, has_jsx, jsx_runtime, es_target, &compile_context) {
         CacheLookup::Hit(cached_js) => Ok(CompiledModuleOutput {
             module: CompiledModule::new(
                 module.path.clone(),
@@ -1668,6 +1677,76 @@ mod tests {
             .module
             .js
             .to_string()
+    }
+
+    /// A compiled module that substituted the public environment is keyed by
+    /// the environment it substituted.
+    ///
+    /// The literal is baked into the cached JavaScript, but the key named only
+    /// the source, the transform options, and a caller namespace. So any run
+    /// that compiled against a different environment — `ruvyxa analyze`, which
+    /// never recorded one and fell back to the shell, sharing the build's
+    /// namespace — left an entry the next build read straight back, shipping
+    /// `Object.freeze({})` for values the project does define. The entry below
+    /// is exactly what such a run stored.
+    #[test]
+    fn a_compiled_module_answers_only_for_the_public_env_it_substituted() {
+        set_public_env(BTreeMap::from([(
+            "RUVYXA_PUBLIC_API_URL".to_string(),
+            "https://api.example.test".to_string(),
+        )]));
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_path_buf();
+        let source = "export const url: string = import.meta.env.RUVYXA_PUBLIC_API_URL;\n";
+        let options = crate::BundleOptions::default();
+        let cache = crate::cache::CompileCache::new(&root, true);
+        let poisoned_key = crate::cache::CompileCache::cache_key_with_options_and_namespace(
+            source,
+            false,
+            options.jsx_runtime,
+            options.es_target,
+            "",
+        );
+        cache.store(
+            &poisoned_key,
+            "export const url = Object.freeze({}).RUVYXA_PUBLIC_API_URL;\n",
+        );
+
+        let path = root.join("dep.ts");
+        let module = crate::resolver::ResolvedModule {
+            path: path.clone(),
+            source: source.to_string(),
+            compiled_content: None,
+            load_source_map: None,
+            deps: Vec::new(),
+            dependency_aliases: BTreeMap::new(),
+            watch_paths: Vec::new(),
+            glob_matches: Vec::new(),
+            is_external: false,
+            hook_output: None,
+        };
+        let input = BundleInput {
+            entry: path,
+            project_root: root.clone(),
+            app_dir: root.join("app"),
+            layouts: Vec::new(),
+            templates: Vec::new(),
+            slots: Vec::new(),
+            intercepts: Vec::new(),
+            request_path: "/".to_string(),
+            target: crate::BundleTarget::Client,
+            options,
+            specials: crate::RouteSpecials::default(),
+        };
+        let compiled = compile_module(&module, &input, &cache, &BuildHookPipeline::empty())
+            .unwrap()
+            .module
+            .js
+            .to_string();
+        assert!(
+            compiled.contains("https://api.example.test"),
+            "an entry compiled against another environment was reused:\n{compiled}"
+        );
     }
 
     /// `import.meta.env` becomes a literal in every module kind, not just the

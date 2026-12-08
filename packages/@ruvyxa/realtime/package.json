@@ -1,6 +1,6 @@
 {
   "name": "@ruvyxa/realtime",
-  "version": "1.1.6",
+  "version": "1.2.0",
   "description": "Native WebSocket realtime and collaboration rooms for self-hosted Ruvyxa applications.",
   "license": "Apache-2.0",
   "type": "module",
@@ -74,8 +74,8 @@
     "@ruvyxa/core": "workspace:^"
   },
   "devDependencies": {
-    "@types/node": "24.13.3",
-    "@types/react": "^19.3.0"
+    "@types/node": "24.19.4",
+    "@types/react": "^19.3.3"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

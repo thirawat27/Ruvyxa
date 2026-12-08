@@ -251,10 +251,65 @@ function cookieValue(request: RuleRequest, name: string): string | undefined {
   return undefined
 }
 
+/**
+ * The parsed query, once per request object however many conditions read it.
+ * Keyed by the request rather than its query string so the cache lives exactly
+ * as long as the request does.
+ */
+const parsedQueries = new WeakMap<RuleRequest, URLSearchParams>()
+
 function queryValue(request: RuleRequest, name: string): string | undefined {
   if (!request.query) return undefined
-  const value = new URLSearchParams(request.query).get(name)
+  let parsed = parsedQueries.get(request)
+  if (parsed === undefined) {
+    parsed = new URLSearchParams(request.query)
+    parsedQueries.set(request, parsed)
+  }
+  const value = parsed.get(name)
   return value === null ? undefined : value
+}
+
+/**
+ * Each condition's `value` compiled to the anchored regex it is matched with,
+ * keyed by the condition object the config supplied.
+ *
+ * Filled when a rule list is compiled, so the request path reads a compiled
+ * pattern instead of building one per condition per request. A condition never
+ * seen by a compile step — `evaluateConditions` called directly — is compiled
+ * on first use and kept, which is the same answer.
+ */
+const conditionPatterns = new WeakMap<RouteCondition, RegExp>()
+
+function conditionPattern(condition: RouteCondition, value: string): RegExp {
+  let pattern = conditionPatterns.get(condition)
+  if (pattern === undefined) {
+    pattern = new RegExp(`^(?:${value})$`)
+    conditionPatterns.set(condition, pattern)
+  }
+  return pattern
+}
+
+/**
+ * Compile a rule's condition patterns ahead of its first request.
+ *
+ * A pattern that does not compile is left for the request to report, as it
+ * always was: refusing it here would turn one bad condition into a config that
+ * no longer loads, a change this does not mean to make.
+ */
+function precompileConditions(rule: {
+  has?: readonly RouteCondition[]
+  missing?: readonly RouteCondition[]
+}): void {
+  for (const condition of [...(rule.has ?? []), ...(rule.missing ?? [])]) {
+    if (!condition || typeof condition !== 'object' || typeof condition.value !== 'string') {
+      continue
+    }
+    try {
+      conditionPattern(condition, condition.value)
+    } catch {
+      // Reported by the request that evaluates it; see above.
+    }
+  }
 }
 
 /** Whether one condition holds; its named captures when it does. */
@@ -278,7 +333,7 @@ function evaluateCondition(condition: RouteCondition, request: RuleRequest): Rul
   }
   if (actual === undefined) return null
   if (condition.value === undefined) return {}
-  const matched = new RegExp(`^(?:${condition.value})$`).exec(actual)
+  const matched = conditionPattern(condition, condition.value).exec(actual)
   if (!matched) return null
   const captured: RuleParams = {}
   for (const [name, value] of Object.entries(matched.groups ?? {})) {
@@ -423,7 +478,10 @@ export interface CompiledHeaderRule {
 }
 
 export function compileHeaderRules(rules: readonly HeaderRule[]): CompiledHeaderRule[] {
-  return rules.map((rule) => ({ rule, compiled: compileSource(rule.source) }))
+  return rules.map((rule) => {
+    precompileConditions(rule)
+    return { rule, compiled: compileSource(rule.source) }
+  })
 }
 
 /** Response headers every matching rule sets, later rules overriding earlier. */
@@ -455,6 +513,7 @@ export function compileRedirectRules(rules: readonly RedirectRule[]): CompiledRe
         `RUV1602 redirect for ${JSON.stringify(rule.source)} needs permanent or statusCode`,
       )
     }
+    precompileConditions(rule)
     return { rule, compiled: compileSource(rule.source) }
   })
 }
@@ -491,7 +550,10 @@ export interface CompiledRewriteRule {
 }
 
 export function compileRewriteRules(rules: readonly RewriteRule[]): CompiledRewriteRule[] {
-  return rules.map((rule) => ({ rule, compiled: compileSource(rule.source) }))
+  return rules.map((rule) => {
+    precompileConditions(rule)
+    return { rule, compiled: compileSource(rule.source) }
+  })
 }
 
 /**
@@ -565,7 +627,10 @@ export function normalizeMatcher(matcher: ProxyMatcher | undefined): MatcherEntr
 
 /** Compile normalized matcher entries. */
 export function compileMatcher(entries: readonly MatcherEntry[]): CompiledMatcherEntry[] {
-  return entries.map((entry) => ({ entry, compiled: compileSource(entry.source) }))
+  return entries.map((entry) => {
+    precompileConditions(entry)
+    return { entry, compiled: compileSource(entry.source) }
+  })
 }
 
 /**

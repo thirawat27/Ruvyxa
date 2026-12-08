@@ -293,12 +293,41 @@ impl CompileCache {
         jsx_runtime: JsxRuntime,
         es_target: EsTarget,
     ) -> CacheLookup {
+        self.lookup_with_context(source, has_jsx, jsx_runtime, es_target, "")
+    }
+
+    /// Look up with a compile context: anything besides the source and the
+    /// transform options that the compiled output carries.
+    ///
+    /// The compiler passes the public-environment literal here for a module
+    /// that mentions `import.meta.env`, because that literal is written into
+    /// the cached JavaScript. Mixed into the key rather than trusted to the
+    /// caller's namespace: the namespace is whatever the host chose, and a host
+    /// that compiled against a different environment under the same one
+    /// poisoned the entry for every build after it.
+    pub fn lookup_with_context(
+        &self,
+        source: &str,
+        has_jsx: bool,
+        jsx_runtime: JsxRuntime,
+        es_target: EsTarget,
+        context: &str,
+    ) -> CacheLookup {
+        let namespace = if context.is_empty() {
+            std::borrow::Cow::Borrowed(self.namespace.as_str())
+        } else {
+            std::borrow::Cow::Owned(format!(
+                "{}\0{}",
+                self.namespace,
+                blake3::hash(context.as_bytes()).to_hex()
+            ))
+        };
         let key = Self::cache_key_with_options_and_namespace(
             source,
             has_jsx,
             jsx_runtime,
             es_target,
-            &self.namespace,
+            &namespace,
         );
 
         if !self.enabled {

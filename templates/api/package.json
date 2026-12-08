@@ -25,13 +25,13 @@
     "@parcel/watcher": false
   },
   "dependencies": {
-    "@ruvyxa/react": "^1.1.6",
-    "ruvyxa": "^1.1.6",
+    "@ruvyxa/react": "^1.2.0",
+    "ruvyxa": "^1.2.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "typescript": "^7.0.2"
   },

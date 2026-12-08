@@ -4,6 +4,7 @@ import { chmod, cp, mkdir, rm } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { cargoTargetDir } from './cargo-target-dir.mjs'
 import { currentPlatform } from './native-platform.mjs'
 
 // When publishing the main ruvyxa package in CI, the native binary is
@@ -29,7 +30,7 @@ if (build.status !== 0) {
   process.exit(build.status ?? 1)
 }
 
-const source = resolve(repoRoot, 'target', 'release', platform.executable)
+const source = resolve(cargoTargetDir(repoRoot), 'release', platform.executable)
 const targetDir = resolve(packageRoot, 'native-bin', platform.key)
 
 await rm(resolve(packageRoot, 'native-bin'), { recursive: true, force: true })

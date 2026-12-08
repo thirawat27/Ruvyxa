@@ -95,6 +95,13 @@ struct Worker {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    /// Set from the moment a request is written until its response line has
+    /// been read in full. The protocol carries no request id — the worker
+    /// answers in order — so a call whose future was dropped in between (the
+    /// client of a `proxy.handler` request disconnected) leaves an answer in
+    /// the pipe that the next caller would read as its own. A worker found
+    /// still marked when it is next locked is replaced before it is used.
+    in_flight: bool,
 }
 
 /// Spawn parameters retained so a crashed worker can be restarted.
@@ -254,6 +261,13 @@ impl WorkerHost {
         hook: &str,
         payload: serde_json::Value,
     ) -> Result<serde_json::Value> {
+        if worker.in_flight {
+            warn!(
+                target: "ruvyxa::worker",
+                "a project worker call was abandoned before its response was read; replacing the worker so the next caller cannot receive that response"
+            );
+            replace_worker(&mut worker, &self.spawn)?;
+        }
         match call_worker_with_timeout(&mut worker, hook, payload.clone(), self.call_timeout).await
         {
             Ok(value) => Ok(value),
@@ -352,6 +366,7 @@ fn spawn_worker(spawn: &SpawnConfig) -> Result<Worker> {
         child,
         stdin,
         stdout: BufReader::new(stdout),
+        in_flight: false,
     })
 }
 
@@ -422,6 +437,10 @@ async fn call_worker(
         )))
     })?;
     encoded.push(b'\n');
+    // Cleared only once the matching response line has been read. If this
+    // future is dropped anywhere in between, the mark stays and the worker is
+    // replaced before its next use.
+    worker.in_flight = true;
     // A broken pipe here means the request never reached the worker, so the
     // call definitely did not run and is safe to replay.
     worker.stdin.write_all(&encoded).await.map_err(|error| {
@@ -453,6 +472,7 @@ async fn call_worker(
             "RUV1700 the project worker exited before responding (status: {status})"
         ))));
     }
+    worker.in_flight = false;
     let output = decode_runtime_output(line.trim())?;
     if output.ok {
         return Ok(output.result.unwrap_or(serde_json::Value::Null));
@@ -547,5 +567,82 @@ mod tests {
             decode_runtime_output("not json"),
             Err(CallFailure::WorkerPoisoned(_))
         ));
+    }
+
+    /// A stand-in for `project-worker.mjs` that answers in order and can be
+    /// told to answer late: a `content.artifact` call for a path starting with
+    /// `/slow` waits before replying, and every artifact echoes its path.
+    const ECHO_WORKER: &str = r#"
+import { createInterface } from 'node:readline';
+const lines = createInterface({ input: process.stdin });
+for await (const line of lines) {
+  const request = JSON.parse(line);
+  if (request.hook === 'content.artifact' && request.path.startsWith('/slow')) {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
+  const result = request.hook === 'describe'
+    ? { proxy: false, content: [] }
+    : { body: request.path, contentType: 'text/plain' };
+  process.stdout.write(JSON.stringify({ ok: true, result }) + '\n');
+}
+"#;
+
+    fn node_available() -> bool {
+        std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+    }
+
+    /// A caller that gives up mid-call must not leave its answer for the next.
+    ///
+    /// The protocol carries no request id: the worker answers in order, and a
+    /// caller reads exactly one line for the one it wrote. When the caller's
+    /// future is dropped between the write and the read — the client of a
+    /// `proxy.handler` request disconnected — the answer still arrives, and
+    /// whoever takes the worker next read it as their own. One visitor's
+    /// response, with its cookies, served to another.
+    #[tokio::test]
+    async fn an_abandoned_call_does_not_hand_its_answer_to_the_next_caller() {
+        if !node_available() {
+            eprintln!("skipping: node is not on PATH");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "ruvyxa-worker-cancel-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let script = root.join("echo-worker.mjs");
+        std::fs::write(&script, ECHO_WORKER).unwrap();
+
+        let host = WorkerHost::start_pool(
+            &root,
+            &script,
+            Path::new("node"),
+            &[],
+            1,
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+
+        let abandoned =
+            tokio::time::timeout(Duration::from_millis(50), host.content_artifact("/slow")).await;
+        assert!(
+            abandoned.is_err(),
+            "the slow call should have been abandoned"
+        );
+
+        let artifact = host.content_artifact("/fast").await.unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            artifact.body, "/fast",
+            "the next caller received the abandoned call's response"
+        );
     }
 }

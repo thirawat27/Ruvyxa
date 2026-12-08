@@ -1378,6 +1378,16 @@ export async function render(ctx) {
 }
 ${flight}
 
+/**
+ * How long one document render may run. The worker passes its own request
+ * timeout; a deployed function, which has a platform deadline of its own,
+ * gets this ceiling so a hung render still ends.
+ */
+function __ruvyxaRenderTimeout(ctx) {
+  const ms = ctx?.renderTimeoutMs
+  return Number.isInteger(ms) && ms > 0 ? ms : 30000
+}
+
 async function __ruvyxaRenderDocument(ctx) {
   const tree = __ruvyxaTree(ctx)
 
@@ -1385,9 +1395,26 @@ async function __ruvyxaRenderDocument(ctx) {
     return __ruvyxaRenderWebStream(ctx, tree)
   }
 
-  return new Promise((resolve, reject) => {
+  return new Promise((resolveRender, rejectRender) => {
     const chunks = []
     let captured = null
+    // A render that never settles — a promise nothing resolves, a fetch with
+    // no deadline — would otherwise hold this promise, and every request
+    // coalesced onto it, forever. \`abort()\` makes React finish what it has:
+    // a shell that is not ready fails through onShellError, a pending
+    // boundary is sent as its fallback.
+    const timer = setTimeout(() => {
+      abort(new Error("RUV1700 the page render did not finish within " + __ruvyxaRenderTimeout(ctx) + "ms"))
+    }, __ruvyxaRenderTimeout(ctx))
+    timer.unref?.()
+    const resolve = (value) => {
+      clearTimeout(timer)
+      resolveRender(value)
+    }
+    const reject = (error) => {
+      clearTimeout(timer)
+      rejectRender(error)
+    }
     const writable = new Writable({
       write(chunk, encoding, callback) {
         chunks.push(chunk)
@@ -1395,7 +1422,7 @@ async function __ruvyxaRenderDocument(ctx) {
       },
     })
 
-    const { pipe } = ReactDomServer.renderToPipeableStream(tree, {
+    const { pipe, abort } = ReactDomServer.renderToPipeableStream(tree, {
       ${readyEvent}() {${
         serverRecovers
           ? `
@@ -1469,6 +1496,8 @@ ${
   let html = null
   try {
     const stream = await ReactDomServer.renderToReadableStream(tree, {
+      // The same deadline the pipeable path sets with its abort timer.
+      signal: AbortSignal.timeout(__ruvyxaRenderTimeout(ctx)),
       onError(error) {
         if (!captured) captured = error
       },

@@ -142,6 +142,11 @@ pub(crate) struct PrerenderJob {
     pub(crate) strategy: RenderStrategy,
     pub(crate) revalidate: Option<u64>,
     pub(crate) kind: PrerenderJobKind,
+    /// What the route is composed of — `route_composition_hash`. Part of the
+    /// artifact key, because the worker records only the modules it read: a
+    /// layout or loading boundary added since the last build is in no record,
+    /// and without this the warm build served the page without it.
+    pub(crate) composition: String,
 }
 
 /// Pre-render all SSG, ISR, and PPR routes at build time.
@@ -260,6 +265,7 @@ pub(crate) async fn prerender_static_routes(
         }
 
         for (route_index, route) in routes_to_prerender.into_iter().enumerate() {
+            let composition = route_composition_hash(root, app_dir, route, build)?;
             match route.render.strategy {
                 RenderStrategy::Csr => {
                     jobs.push(PrerenderJob {
@@ -269,6 +275,7 @@ pub(crate) async fn prerender_static_routes(
                         strategy: RenderStrategy::Csr,
                         revalidate: None,
                         kind: PrerenderJobKind::Csr,
+                        composition,
                     });
                 }
                 RenderStrategy::Ssg | RenderStrategy::Isr | RenderStrategy::Ppr => {
@@ -330,6 +337,7 @@ pub(crate) async fn prerender_static_routes(
                                 mode,
                                 server_components: route.render.server_components,
                             },
+                            composition: composition.clone(),
                         });
                     }
                 }
@@ -337,6 +345,9 @@ pub(crate) async fn prerender_static_routes(
             }
         }
 
+        // Before scheduling: the jobs below run in parallel, and two writing
+        // one document would race for it.
+        let jobs = dedupe_prerender_jobs(jobs, manifest)?;
         let parallelism = prerender_parallelism(build.parallelism, jobs.len());
         let total_jobs = jobs.len();
         let mut completed_jobs = 0usize;
@@ -688,11 +699,8 @@ pub(crate) async fn render_prerender_job(
                         ruvyxa_diagnostics::label_with_code(&code, &message)
                     );
                 }
-                let dependency_hash = result
-                    .dependency_hash
-                    .unwrap_or_else(|| "worker-legacy-renderer".to_string());
+                let cache_record = cacheable_render(result.dependency_hash, result.inputs);
                 let rsc_payload = result.rsc_payload;
-                let inputs = result.inputs.unwrap_or_default();
                 let html = result.html.ok_or_else(|| {
                     anyhow::anyhow!(
                         "Pre-rendering failed for {}: worker completed without HTML",
@@ -708,13 +716,18 @@ pub(crate) async fn render_prerender_job(
                     &job.params,
                     rsc_payload.as_deref(),
                 );
-                if artifact_cache.enabled {
+                if artifact_cache.enabled
+                    && let Some((dependency_hash, inputs)) = cache_record
+                {
                     let mut stable_inputs = stable_prerender_inputs(root, app_dir, &inputs);
-                    stable_inputs.extend(stable_prerender_inputs(
-                        root,
-                        app_dir,
-                        std::slice::from_ref(route_file),
-                    ));
+                    // Canonical before it goes in: `route_file` is spelled
+                    // relative to the working directory, not to `root`, and
+                    // `stable_prerender_inputs` reads a relative path as
+                    // root-relative — under `--root examples/demo` that named
+                    // `examples/demo/…/examples/demo/app/page.tsx`, a file that
+                    // does not exist, and the page itself was silently left
+                    // out of the record it was cached against.
+                    stable_inputs.push(canonical_route_file(root, route_file));
                     store_prerender_artifact(
                         artifact_cache,
                         job,
@@ -765,6 +778,26 @@ pub(crate) const NOT_FOUND_DOCUMENT_FILE: &str = "404.html";
 const NOT_FOUND_ROUTE_PATH: &str = "/__ruvyxa/not-found";
 
 /// The project's own `app/not-found.tsx`, if it has one.
+/// What the not-found document is composed of: the files directly in `app/`.
+///
+/// It has no route entry to derive a composition from, and what wraps it — the
+/// root layout and template — lives at the app root, so adding one there has to
+/// reach the key. Every root file is named, which can only invalidate an entry
+/// that was still valid, never keep one that is not.
+fn not_found_composition(app_dir: &Path) -> anyhow::Result<String> {
+    let mut names = Vec::new();
+    for entry in
+        fs::read_dir(app_dir).with_context(|| format!("failed to list {}", app_dir.display()))?
+    {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    names.sort();
+    Ok(content_hash(&names.join("\n")))
+}
+
 pub(crate) fn root_not_found_file(app_dir: &Path) -> Option<PathBuf> {
     ["not-found.tsx", "not-found.jsx"]
         .into_iter()
@@ -843,6 +876,7 @@ pub(crate) async fn prerender_not_found_document(
             mode: "full",
             server_components: false,
         },
+        composition: not_found_composition(app_dir)?,
     };
 
     let cached = artifact_cache
@@ -930,24 +964,31 @@ async fn render_not_found_document(
         .html
         .ok_or_else(|| anyhow::anyhow!("Pre-rendering not-found.tsx completed without HTML"))?;
     let html = inject_prerender_head(&html, head);
-    if artifact_cache.enabled {
-        let mut inputs = stable_prerender_inputs(root, app_dir, &result.inputs.unwrap_or_default());
-        inputs.extend(stable_prerender_inputs(
-            root,
-            app_dir,
-            &[route_file.to_path_buf()],
-        ));
-        store_prerender_artifact(
-            artifact_cache,
-            job,
-            &result
-                .dependency_hash
-                .unwrap_or_else(|| "worker-legacy-renderer".to_string()),
-            &inputs,
-            &html,
-        );
+    if artifact_cache.enabled
+        && let Some((dependency_hash, inputs)) =
+            cacheable_render(result.dependency_hash, result.inputs)
+    {
+        let mut inputs = stable_prerender_inputs(root, app_dir, &inputs);
+        // Canonical before it goes in, as for every route above.
+        inputs.push(canonical_route_file(root, route_file));
+        store_prerender_artifact(artifact_cache, job, &dependency_hash, &inputs, &html);
     }
     Ok(html)
+}
+
+/// What a rendered document can be cached against, if the worker said.
+///
+/// Both halves or nothing. A worker that reports no renderer identity has not
+/// said which renderer produced the document, and one that reports no inputs
+/// has not said what it read; the store used to invent
+/// `"worker-legacy-renderer"` for the first and an empty list for the second,
+/// so the entry claimed an identity nobody had and depended on files nobody
+/// named. Missing means the render is not cacheable.
+pub(crate) fn cacheable_render(
+    dependency_hash: Option<String>,
+    inputs: Option<Vec<PathBuf>>,
+) -> Option<(String, Vec<PathBuf>)> {
+    Some((dependency_hash.filter(|hash| !hash.is_empty())?, inputs?))
 }
 
 /// Resolve the worker's reported input paths into canonical project paths.
@@ -1213,6 +1254,109 @@ pub(crate) fn locale_static_paths(
 /// so a parameter value such as `..` would otherwise write outside the build
 /// output. Mirrors `prerenderRelativePath` in `serverless-handler.mjs`, which
 /// reads these files back at request time.
+/// One job per output document, decided before any job runs.
+///
+/// Jobs render in parallel and each writes `<render path>/index.html`, so two
+/// that land on one file raced and whichever finished last was the page that
+/// shipped. That happens three ordinary ways: a static `app/blog/new` beside a
+/// `[slug]` whose params include `new`; `getStaticParams` returning the same
+/// params twice; and two paths that differ only in case, which are one file on
+/// Windows and default macOS.
+///
+/// Within a document the route the server would match for that path keeps it
+/// — `RadixRouter`, the same precedence a request gets, so the pre-rendered
+/// page is the one a live render would produce. The same route twice keeps its
+/// first job. Anything else has no right answer and is an error naming both
+/// sides: paths that differ only in case, or a path no claimant would be
+/// served for. Kept jobs stay in the order their document was first scheduled.
+pub(crate) fn dedupe_prerender_jobs(
+    jobs: Vec<PrerenderJob>,
+    manifest: &RouteManifest,
+) -> anyhow::Result<Vec<PrerenderJob>> {
+    // The document a render path writes, case-folded: what the filesystem
+    // would treat as one file on the hosts that fold case.
+    fn document_key(render_path: &str) -> String {
+        render_path
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .collect::<Vec<_>>()
+            .join("/")
+            .to_lowercase()
+    }
+
+    let mut groups: Vec<Vec<PrerenderJob>> = Vec::new();
+    let mut group_of: BTreeMap<String, usize> = BTreeMap::new();
+    for job in jobs {
+        let key = document_key(&job.render_path);
+        match group_of.get(&key) {
+            Some(&index) => groups[index].push(job),
+            None => {
+                group_of.insert(key, groups.len());
+                groups.push(vec![job]);
+            }
+        }
+    }
+
+    let mut router = None;
+    let mut kept = Vec::with_capacity(groups.len());
+    for group in groups {
+        let first = &group[0];
+        let exact = |job: &PrerenderJob| {
+            job.render_path
+                .split('/')
+                .filter(|segment| !segment.is_empty())
+                .collect::<Vec<_>>()
+                .join("/")
+        };
+        if let Some(other) = group.iter().find(|job| exact(job) != exact(first)) {
+            anyhow::bail!(
+                "RUV1205 Pre-render paths `{}` (route `{}`) and `{}` (route `{}`) differ only in \
+                 case, so they are one file on Windows and macOS and whichever rendered last \
+                 would ship. Return static params whose paths differ by more than case.",
+                first.render_path,
+                first.route_path,
+                other.render_path,
+                other.route_path
+            );
+        }
+        if group.iter().all(|job| job.route_path == first.route_path) {
+            kept.push(
+                group
+                    .into_iter()
+                    .next()
+                    .expect("a group holds its first job"),
+            );
+            continue;
+        }
+        let router =
+            router.get_or_insert_with(|| ruvyxa_dev_server::RadixRouter::compile(manifest));
+        let served = router
+            .find(manifest, &first.render_path)
+            .map(|matched| matched.route.path.clone());
+        match group
+            .iter()
+            .position(|job| Some(&job.route_path) == served.as_ref())
+        {
+            Some(winner) => kept.push(group.into_iter().nth(winner).expect("found above")),
+            None => {
+                let other = group
+                    .iter()
+                    .find(|job| job.route_path != first.route_path)
+                    .expect("more than one route claims this document");
+                anyhow::bail!(
+                    "RUV1205 Routes `{}` and `{}` both pre-render `{}`, and neither is the route \
+                     a request for that path is served by, so there is no right page to write. \
+                     Remove the path from one route's static params.",
+                    first.route_path,
+                    other.route_path,
+                    first.render_path
+                );
+            }
+        }
+    }
+    Ok(kept)
+}
+
 pub(crate) fn prerender_html_path(prerender_dir: &Path, route_path: &str) -> Option<PathBuf> {
     let mut html_path = prerender_dir.to_path_buf();
     for segment in route_path.split('/') {

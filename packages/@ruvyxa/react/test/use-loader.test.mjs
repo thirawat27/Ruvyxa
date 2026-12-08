@@ -1,95 +1,247 @@
+/**
+ * `useRuvyxaLoader`, rendered.
+ *
+ * This suite used to read the hook's source text, which passes on an inverted
+ * comparison or a dropped guard as long as the text still matches. It mounts the
+ * hook in a real React root over a `happy-dom` document instead and asserts
+ * what a component sees, so the hook's internals can change while its contract
+ * is held.
+ */
+
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { describe, it } from 'node:test'
-import { fileURLToPath } from 'node:url'
-import { format } from 'prettier'
+import { afterEach, beforeEach, describe, it } from 'node:test'
 
-const sourceFile = fileURLToPath(new URL('../src/use-loader.ts', import.meta.url))
-const source = await readFile(sourceFile, 'utf8')
+import { Window } from 'happy-dom'
 
-function assertLoaderLifecycleContract(candidate) {
-  const code = candidate.replace(/\s+/g, ' ')
+const window = new Window()
+globalThis.window = window
+globalThis.document = window.document
+globalThis.HTMLElement = window.HTMLElement
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-  assert.match(code, /const loaderRef = useRef\(loader\)/)
-  assert.match(code, /loaderRef\s*\.\s*current\(\)/)
-  assert.match(code, /\}, \[enabled\]\)/)
-  assert.doesNotMatch(code, /\}, \[enabled, loader\]\)/)
-}
+const { act, createElement } = await import('react')
+const { createRoot } = await import('react-dom/client')
+const { useRuvyxaLoader } = await import('../dist/use-loader.js')
 
-function assertLoaderFailureContract(candidate) {
-  const code = candidate.replace(/\s+/g, ' ')
-
-  assert.match(
-    code,
-    /if \(!enabled\) \{ .*requestIdRef\.current\+\+.*setLoading\(false\).*return.*\}/,
-  )
-  assert.match(code, /Promise\.resolve\(\) \.then\(\(\) => loaderRef\.current\(\)\)/)
-}
-
-/**
- * React refuses a dependency array whose size changes between renders, so a
- * caller-supplied `deps` must never be spread into one. The refetch trigger has
- * to stay a fixed-shape array while still comparing every entry the way React
- * would.
- */
-function assertFixedEffectDependencyContract(candidate) {
-  const code = candidate.replace(/\s+/g, ' ')
-
-  assert.doesNotMatch(code, /\[execute, \.\.\.deps\]/)
-  assert.match(code, /\}, \[execute, depsVersion\]\)/)
-  assert.match(code, /depsRef\.current\.length !== deps\.length/)
-  assert.match(code, /!Object\.is\(value, deps\[index\]\)/)
-  assert.match(code, /depsVersionRef\.current \+= 1/)
-}
-
-/**
- * Replay of the hook's render-phase dependency comparison. Guards the rule the
- * source contract above can only describe: equal entries must not bump the
- * version, and a length change must bump it instead of throwing.
- */
-function replayDepsVersion(renders) {
-  let current = renders[0] ?? []
-  let version = 0
-  const versions = []
-  for (const deps of renders) {
-    if (
-      current.length !== deps.length ||
-      current.some((value, index) => !Object.is(value, deps[index]))
-    ) {
-      current = deps
-      version += 1
-    }
-    versions.push(version)
-  }
-  return versions
-}
-
-describe('useRuvyxaLoader dependency tracking', () => {
-  it('keeps a fixed-shape effect dependency array', async () => {
-    assertFixedEffectDependencyContract(source)
-    assertFixedEffectDependencyContract(await format(source, { filepath: sourceFile }))
+/** A promise the test settles by hand. */
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => {
+    resolve = res
+    reject = rej
   })
+  return { promise, resolve, reject }
+}
 
-  it('refetches on changed entries and on a changed deps length', () => {
-    // Same values re-rendered: no refetch.
-    assert.deepEqual(replayDepsVersion([['a'], ['a'], ['a']]), [0, 0, 0])
-    // Changed value: one refetch.
-    assert.deepEqual(replayDepsVersion([['a'], ['b'], ['b']]), [0, 1, 1])
-    // Growing and shrinking lists are the case a spread array cannot express.
-    assert.deepEqual(replayDepsVersion([['a'], ['a', 'b'], ['a', 'b'], ['a']]), [0, 1, 1, 2])
-    // `NaN` follows `Object.is`, matching React's own comparison.
-    assert.deepEqual(replayDepsVersion([[Number.NaN], [Number.NaN]]), [0, 0])
+/** Let every queued microtask and the renders they cause finish. */
+async function flush() {
+  await act(async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve()
   })
+}
+
+let container
+let root
+/** Every value the hook returned, latest last. */
+let seen
+
+function Probe({ loader, options }) {
+  seen.push(useRuvyxaLoader(loader, options))
+  return null
+}
+
+async function render(loader, options) {
+  await act(async () => {
+    root.render(createElement(Probe, { loader, options }))
+  })
+}
+
+const latest = () => seen[seen.length - 1]
+
+beforeEach(() => {
+  seen = []
+  container = document.createElement('div')
+  root = createRoot(container)
 })
 
-describe('useRuvyxaLoader request lifecycle', () => {
-  it('keeps inline loaders out of automatic refetch dependencies after formatting', async () => {
-    assertLoaderLifecycleContract(source)
-    assertLoaderLifecycleContract(await format(source, { filepath: sourceFile }))
+afterEach(async () => {
+  await act(async () => root.unmount())
+})
+
+describe('useRuvyxaLoader, rendered', () => {
+  it('starts loading, then exposes the resolved data', async () => {
+    const pending = deferred()
+    await render(() => pending.promise)
+    assert.equal(latest().loading, true)
+    assert.equal(latest().data, undefined)
+
+    pending.resolve('value')
+    await flush()
+    assert.deepEqual(
+      { data: latest().data, loading: latest().loading, error: latest().error },
+      { data: 'value', loading: false, error: undefined },
+    )
   })
 
-  it('invalidates disabled requests and normalizes synchronous loader failures', async () => {
-    assertLoaderFailureContract(source)
-    assertLoaderFailureContract(await format(source, { filepath: sourceFile }))
+  it('does not call the loader and is not loading while disabled', async () => {
+    let calls = 0
+    await render(
+      () => {
+        calls++
+        return Promise.resolve(1)
+      },
+      { enabled: false },
+    )
+    await flush()
+    assert.equal(calls, 0)
+    assert.equal(latest().loading, false)
+  })
+
+  it('reports a rejection as an Error and stops loading', async () => {
+    await render(() => Promise.reject(new Error('boom')))
+    await flush()
+    assert.equal(latest().loading, false)
+    assert.equal(latest().error?.message, 'boom')
+  })
+
+  it('normalizes a synchronous throw and a non-Error rejection', async () => {
+    await render(() => {
+      throw new Error('sync')
+    })
+    await flush()
+    assert.equal(latest().error?.message, 'sync')
+
+    await act(async () => root.unmount())
+    root = createRoot(container)
+    seen = []
+    await render(() => Promise.reject('plain string'))
+    await flush()
+    assert.ok(latest().error instanceof Error)
+    assert.equal(latest().error.message, 'plain string')
+  })
+
+  it('refetches when a dependency changes, and not when it is equal', async () => {
+    let calls = 0
+    const loader = () => Promise.resolve(++calls)
+    await render(loader, { deps: ['a'] })
+    await flush()
+    assert.equal(calls, 1)
+
+    await render(loader, { deps: ['a'] })
+    await flush()
+    assert.equal(calls, 1, 'an equal dependency list is not a change')
+
+    await render(loader, { deps: ['b'] })
+    await flush()
+    assert.equal(calls, 2)
+    assert.equal(latest().data, 2)
+  })
+
+  it('refetches when the dependency list changes length, without throwing', async () => {
+    let calls = 0
+    const loader = () => Promise.resolve(++calls)
+    await render(loader, { deps: ['a'] })
+    await flush()
+    await render(loader, { deps: ['a', 'b'] })
+    await flush()
+    assert.equal(calls, 2)
+    await render(loader, { deps: [] })
+    await flush()
+    assert.equal(calls, 3)
+  })
+
+  it('treats a new inline loader as the same request, but runs the latest one', async () => {
+    let calls = 0
+    await render(() => Promise.resolve(`first-${++calls}`))
+    await flush()
+    await render(() => Promise.resolve(`second-${++calls}`))
+    await flush()
+    assert.equal(calls, 1, 'a fresh function identity alone must not refetch')
+
+    await act(async () => latest().refetch())
+    await flush()
+    assert.equal(latest().data, 'second-2', 'refetch runs the loader from the latest render')
+  })
+
+  it('ignores an older request that settles after a newer one', async () => {
+    const first = deferred()
+    const second = deferred()
+    const queue = [first, second]
+    const loader = () => queue.shift().promise
+    await render(loader, { deps: [1] })
+    await render(loader, { deps: [2] })
+
+    second.resolve('new')
+    await flush()
+    first.resolve('old')
+    await flush()
+    assert.equal(latest().data, 'new')
+    assert.equal(latest().loading, false)
+  })
+
+  it('clears a previous error when a refetch starts', async () => {
+    let fail = true
+    const loader = () => (fail ? Promise.reject(new Error('once')) : Promise.resolve('ok'))
+    await render(loader)
+    await flush()
+    assert.equal(latest().error?.message, 'once')
+
+    fail = false
+    await act(async () => latest().refetch())
+    await flush()
+    assert.equal(latest().error, undefined)
+    assert.equal(latest().data, 'ok')
+  })
+
+  it('retires an in-flight request when the hook is disabled', async () => {
+    const pending = deferred()
+    const loader = () => pending.promise
+    await render(loader)
+    assert.equal(latest().loading, true)
+
+    await render(loader, { enabled: false })
+    assert.equal(latest().loading, false)
+    pending.resolve('late')
+    await flush()
+    assert.equal(latest().data, undefined, 'a disabled hook must not apply a late result')
+    assert.equal(latest().loading, false)
+  })
+
+  it('makes refetch a no-op that stops loading while disabled', async () => {
+    let calls = 0
+    await render(() => Promise.resolve(++calls), { enabled: false })
+    await act(async () => latest().refetch())
+    await flush()
+    assert.equal(calls, 0)
+    assert.equal(latest().loading, false)
+  })
+
+  it('starts loading again when it is re-enabled', async () => {
+    let calls = 0
+    const loader = () => Promise.resolve(++calls)
+    await render(loader, { enabled: false })
+    await render(loader, { enabled: true })
+    await flush()
+    assert.equal(calls, 1)
+    assert.equal(latest().data, 1)
+    assert.equal(latest().loading, false)
+  })
+
+  it('does not update state after unmount', async () => {
+    const pending = deferred()
+    const errors = []
+    const original = console.error
+    console.error = (...args) => errors.push(args)
+    try {
+      await render(() => pending.promise)
+      await act(async () => root.unmount())
+      root = createRoot(container)
+      pending.resolve('after unmount')
+      await flush()
+    } finally {
+      console.error = original
+    }
+    assert.deepEqual(errors, [])
   })
 })

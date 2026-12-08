@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import test, { after } from 'node:test'
@@ -1927,4 +1927,333 @@ export function read(pathname) {
     assert.equal(response.html, entry.wire.html, `${entry.name}: html`)
     assert.equal(response.stale, entry.wire.stale, `${entry.name}: stale`)
   }
+})
+
+/** One API route in a fresh project, answered by a fresh worker. */
+async function apiProject(t, prefix, source, env = {}) {
+  const projectRoot = await mkdtemp(path.join(fixtureWorkspace, prefix))
+  const appDir = path.join(projectRoot, 'app')
+  await mkdir(appDir, { recursive: true })
+  const routeFile = path.join(appDir, 'route.ts')
+  await writeFile(routeFile, typeof source === 'function' ? source(projectRoot) : source)
+  const { request } = startWorker(t, [projectRoot], env)
+  const call = (method) =>
+    request({
+      type: 'api',
+      projectRoot,
+      appDir,
+      routeFile,
+      requestPath: '/',
+      requestTarget: '/',
+      routePath: '/',
+      method,
+      params: {},
+      headerPairs: [],
+    })
+  return { projectRoot, call }
+}
+
+test('refuses Response.error() from a route rather than answering status 0', async (t) => {
+  const { call } = await apiProject(
+    t,
+    'network-error-',
+    'export const GET = () => Response.error()\n',
+  )
+  const response = await call('GET')
+  // Status 0 is no HTTP status; the deployed handler answers this 500, and the
+  // native host has to get a failure it can map the same way.
+  assert.equal(response.ok, false)
+})
+
+test('cancels the body a GET handler produced when answering HEAD', async (t) => {
+  const { projectRoot, call } = await apiProject(
+    t,
+    'head-cancel-',
+    (root) => `import { writeFileSync } from 'node:fs'
+const marker = ${JSON.stringify(path.join(root, 'cancelled'))}
+export const GET = () =>
+  new Response(
+    new ReadableStream({
+      pull(controller) {
+        controller.enqueue(new TextEncoder().encode('chunk'))
+      },
+      cancel() {
+        writeFileSync(marker, 'yes')
+      },
+    }),
+  )
+`,
+  )
+  const response = await call('HEAD')
+  assert.equal(response.ok, true, response.message)
+  assert.equal(response.body, '')
+  assert.equal(await readFile(path.join(projectRoot, 'cancelled'), 'utf8'), 'yes')
+})
+
+test('caps the invalidations one request hands to cache.handler, as the deployed host does', async (t) => {
+  const recordDir = await mkdtemp(path.join(fixtureWorkspace, 'cap-record-'))
+  t.after(() => rm(recordDir, { recursive: true, force: true }))
+  const recordFile = path.join(recordDir, 'calls.json')
+  const handlerFile = path.join(recordDir, 'cache-handler.mjs')
+  await writeFile(
+    handlerFile,
+    `import { appendFile } from 'node:fs/promises'
+const record = ${JSON.stringify(recordFile)}
+const line = String.fromCharCode(10)
+export async function readData() { return null }
+export async function writeData() {}
+export async function revalidateTag(tags) {
+  await appendFile(record, JSON.stringify({ revalidateTag: tags.length }) + line)
+}
+export async function deleteData(keys) {
+  await appendFile(record, JSON.stringify({ deleteData: keys.length }) + line)
+}
+`,
+  )
+  const { call } = await apiProject(
+    t,
+    'cap-',
+    // Written straight into the request context, because `revalidateTag()` and
+    // `invalidateCache()` in this checkout already refuse a 65th entry. The
+    // host's cap is for the writer that does not: an older or second copy of
+    // `@ruvyxa/core` filling the same context.
+    `const fill = (count) => {
+  const context = globalThis.__RUVYXA_REQUEST_CONTEXT__.peek()
+  context.revalidateTags = new Set(Array.from({ length: count }, (_, index) => 'tag-' + index))
+  context.invalidatedKeys = Array.from({ length: count }, (_, index) => ({ key: 'key-' + index, prefix: 'key-' + index + ':' }))
+}
+export const POST = () => {
+  fill(65)
+  return new Response('ok')
+}
+export const PUT = () => {
+  fill(64)
+  return new Response('ok')
+}
+`,
+    { RUVYXA_DATA_CACHE_HANDLER: handlerFile },
+  )
+  const over = await call('POST')
+  assert.equal(over.ok, true, over.message)
+  const atCap = await call('PUT')
+  assert.equal(atCap.ok, true, atCap.message)
+  const recorded = (await readFile(recordFile, 'utf8'))
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  // Over the cap, nothing is handed over; at the cap, all of it is.
+  assert.deepEqual(recorded, [{ revalidateTag: 64 }, { deleteData: 64 }])
+})
+
+/**
+ * A request that runs past the worker's timeout was answered with an error and
+ * then left running: an API handler never saw its signal abort, and a hung page
+ * render stayed in the coalesce map, so every later request for the same page
+ * joined the hung promise and timed out too — for the life of the worker.
+ */
+test('a timed-out request is cancelled and does not hold its coalesce key', async (t) => {
+  const projectRoot = await mkdtemp(path.join(fixtureWorkspace, 'timeout-'))
+  const appDir = path.join(projectRoot, 'app')
+  await mkdir(path.join(appDir, 'api'), { recursive: true })
+  const pageFile = path.join(appDir, 'page.tsx')
+  await writeFile(
+    pageFile,
+    `import { use } from 'react'
+const never = new Promise(() => {})
+export default function Page() {
+  const state = ((globalThis as any).__hangs ??= { left: 1 })
+  const url = (globalThis as any).__RUVYXA_REQUEST_CONTEXT__.current().url
+  if (url === '/hang' && state.left > 0) {
+    state.left -= 1
+    use(never)
+  }
+  return <main>rendered {url}</main>
+}
+`,
+  )
+  const marker = path.join(projectRoot, 'aborted')
+  const routeFile = path.join(appDir, 'api', 'route.ts')
+  await writeFile(
+    routeFile,
+    `import { writeFileSync } from 'node:fs'
+export function GET({ request }) {
+  return new Promise((resolve) => {
+    request.signal.addEventListener('abort', () => {
+      writeFileSync(${JSON.stringify(marker)}, 'yes')
+      resolve(new Response('late'))
+    })
+  })
+}
+`,
+  )
+  const { request } = startWorker(t, [projectRoot], { RUVYXA_WORKER_TIMEOUT_MS: '2500' })
+  const page = (requestPath) =>
+    request({
+      type: 'ssr',
+      projectRoot,
+      appDir,
+      pageFile,
+      requestPath,
+      routePath: '/',
+      method: 'GET',
+      params: {},
+      headerPairs: [],
+    })
+
+  // Compiled first, so the timeout below measures the hang and not the build.
+  const warm = await page('/warm')
+  assert.equal(warm.ok, true, warm.message)
+
+  const hung = await page('/hang')
+  assert.equal(hung.ok, false)
+  const retried = await page('/hang')
+  assert.equal(retried.ok, true, retried.message)
+  assert.match(retried.html, /rendered/)
+
+  const api = await request({
+    type: 'api',
+    projectRoot,
+    appDir,
+    routeFile,
+    requestPath: '/api',
+    requestTarget: '/api',
+    routePath: '/api',
+    method: 'GET',
+    params: {},
+    headerPairs: [],
+  })
+  assert.equal(api.ok, false)
+  assert.equal(await readFile(marker, 'utf8'), 'yes')
+})
+
+/**
+ * An invalidation that arrives while the bundle it names is being built used
+ * to find nothing to drop — the build had not cached it yet — and then the
+ * build finished and cached what it read before the edit. Every request after
+ * that served the old code until the next save. It also deleted the build lock
+ * out from under the running build, letting a second build of the same key
+ * start beside it.
+ */
+test('an invalidation during a build is not lost when the build caches', async (t) => {
+  const projectRoot = await mkdtemp(path.join(fixtureWorkspace, 'mid-build-'))
+  const appDir = path.join(projectRoot, 'app/api/value')
+  const routeFile = path.join(appDir, 'route.ts')
+  const heavyFile = path.join(projectRoot, 'lib/heavy.ts')
+  await mkdir(appDir, { recursive: true })
+  await mkdir(path.dirname(heavyFile), { recursive: true })
+  // Large enough that compiling it keeps the build busy after the route file,
+  // its entry, has been read — which is the window the edit has to land in.
+  const lines = Array.from(
+    { length: 15_000 },
+    (_, index) => `export const v${index}: number = ${index}`,
+  )
+  await writeFile(heavyFile, `${lines.join('\n')}\n`)
+  const route = (value) =>
+    `import { v1 } from '../../../lib/heavy.js'
+export function GET() { return Response.json({ value: '${value}', v1 }) }
+`
+  await writeFile(routeFile, route('first'))
+  const { request } = startWorker(t, [projectRoot])
+  const apiRequest = {
+    type: 'api',
+    projectRoot,
+    routeFile,
+    method: 'GET',
+    requestPath: '/api/value',
+    headers: {},
+    params: {},
+  }
+  const building = request(apiRequest)
+  await request({ type: 'ping' })
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  await writeFile(routeFile, route('second'))
+  const invalidation = await request({ type: 'invalidate', paths: [routeFile] })
+  assert.equal(invalidation.ok, true)
+  const first = await building
+  assert.equal(first.ok, true, first.message)
+  // The build that was running may have read either version — on a slow
+  // enough machine it read the first, which is the case this is for. What
+  // matters is that it did not cache the one it read before the edit.
+
+  const after = await request(apiRequest)
+  assert.equal(after.ok, true, after.message)
+  assert.equal(JSON.parse(after.body).value, 'second')
+})
+
+/**
+ * Resolving a page's layouts, templates, slots, and special files walks the
+ * directory chain from the app root with `existsSync`/`readdirSync`, and the
+ * worker did it on every request — synchronous filesystem work on the event
+ * loop, per render, for an answer that changes only when a file is added or
+ * removed. It is resolved once per route now, and forgotten on invalidation.
+ */
+test('resolves a route chain once, and again after an invalidation', async (t) => {
+  const projectRoot = await mkdtemp(path.join(fixtureWorkspace, 'route-chain-'))
+  const appDir = path.join(projectRoot, 'app')
+  const routeDir = path.join(appDir, 'blog')
+  await mkdir(routeDir, { recursive: true })
+  const pageFile = path.join(routeDir, 'page.tsx')
+  await writeFile(
+    pageFile,
+    `export default function Page() {
+  return <main>probes {(globalThis as any).__layoutProbes.count}</main>
+}
+`,
+  )
+  // Counts the probes for a layout file, through the same binding the
+  // compiler's named import reads: `syncBuiltinESMExports` republishes the
+  // patched function to ESM importers of `node:fs`.
+  const preload = path.join(projectRoot, 'count-probes.mjs')
+  await writeFile(
+    preload,
+    `import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+const probes = (globalThis.__layoutProbes = { count: 0 })
+const existsSync = fs.existsSync
+fs.existsSync = (candidate) => {
+  if (String(candidate).includes('layout.')) probes.count += 1
+  return existsSync(candidate)
+}
+syncBuiltinESMExports()
+`,
+  )
+  const preloadUrl = pathToFileURL(preload).href
+  const { request } = startWorker(t, [projectRoot], {
+    NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${preloadUrl}`.trim(),
+  })
+  const page = (requestPath) =>
+    request({
+      type: 'ssr',
+      projectRoot,
+      appDir,
+      pageFile,
+      requestPath,
+      routePath: '/blog',
+      method: 'GET',
+      params: {},
+      headerPairs: [],
+    })
+  const probes = (response) => {
+    assert.equal(response.ok, true, response.message)
+    return Number(/probes (?:<!-- -->)?(\d+)/.exec(response.html)[1])
+  }
+
+  const first = probes(await page('/blog?a'))
+  assert.ok(first > 0, 'the first request resolves the chain')
+  const second = probes(await page('/blog?b'))
+  assert.equal(second, first, 'a second request for the same route probes nothing')
+
+  // A layout added under the route is a file the next render has to see.
+  await writeFile(
+    path.join(routeDir, 'layout.tsx'),
+    `export default function Layout({ children }) { return <section data-layout="blog">{children}</section> }\n`,
+  )
+  const invalidation = await request({
+    type: 'invalidate',
+    paths: [path.join(routeDir, 'layout.tsx')],
+  })
+  assert.equal(invalidation.ok, true)
+  const after = await page('/blog?c')
+  assert.ok(probes(after) > second)
+  assert.match(after.html, /data-layout="blog"/)
 })

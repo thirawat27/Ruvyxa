@@ -18,7 +18,7 @@ const {
   rateLimitKey,
 } = await import(`file://${handlerModule.replaceAll('\\', '/')}`)
 const { cookies, revalidatePath } = await import(`file://${coreServerModule.replaceAll('\\', '/')}`)
-const { actionReferenceId, runAction } = await import(
+const { actionReferenceId, parseActionPayload, runAction } = await import(
   `file://${path.join(workspaceRoot, 'packages/ruvyxa/runtime/action-runtime.mjs').replaceAll('\\', '/')}`
 )
 const revalidationConformance = JSON.parse(
@@ -1124,7 +1124,14 @@ describe('bounded path revalidation state', () => {
       )
       assert.equal((await handler(new Request('http://localhost/page'))).status, 500, strategy)
       assert.equal(reads, 0, strategy)
-      assert.equal((await handler(new Request('http://localhost/page'))).status, 500, strategy)
+      // A failed *write* is not a failed page. The render succeeded, so the
+      // visitor gets it; the claim stays pending, so the next request renders
+      // and tries the write again instead of reading the store it could not
+      // update. Answering 500 here made a read-only filesystem turn one
+      // `revalidatePath()` into a page that failed for every visitor forever.
+      const writeFailed = await handler(new Request('http://localhost/page'))
+      assert.equal(writeFailed.status, 200, strategy)
+      assert.equal(await writeFailed.text(), '<html>fresh</html>', strategy)
       assert.equal(reads, 0, strategy)
       assert.equal((await handler(new Request('http://localhost/page'))).status, 200, strategy)
       assert.equal(writes, 2, strategy)
@@ -2053,5 +2060,199 @@ describe('the shared query normalisation', () => {
     )
     assert.ok(injected, 'the table has to keep a response-splitting case')
     assert.doesNotMatch(injected.expect, /[\r\n]/)
+  })
+})
+
+describe('API route responses the handler has to repair', () => {
+  const apiRoute = { id: 'a', path: '/a', kind: 'api', file: 'a.ts', render: {} }
+
+  /**
+   * `Response.error()` is a network error with status 0. Copying it into a new
+   * `Response` to add the default security headers threw a `RangeError` out of
+   * `handle()` itself, so the platform saw a crashed function rather than a 500.
+   */
+  it('answers Response.error() from a route with a 500', async () => {
+    const handler = createHandler({
+      routes: [apiRoute],
+      importApi: async () => ({ GET: () => Response.error() }),
+    })
+    const response = await handler(new Request('http://localhost/a'))
+    assert.equal(response.status, 500)
+  })
+
+  it('cancels the body a GET handler produced when answering HEAD', async () => {
+    let cancelled = false
+    const handler = createHandler({
+      routes: [apiRoute],
+      importApi: async () => ({
+        GET: () =>
+          new Response(
+            new ReadableStream({
+              pull(controller) {
+                controller.enqueue(new TextEncoder().encode('chunk'))
+              },
+              cancel() {
+                cancelled = true
+              },
+            }),
+          ),
+      }),
+    })
+    const response = await handler(new Request('http://localhost/a', { method: 'HEAD' }))
+    assert.equal(response.status, 200)
+    assert.equal(response.body, null)
+    assert.equal(cancelled, true, 'the unread stream must be released, not left producing')
+  })
+})
+
+describe('action payload envelope', () => {
+  /**
+   * `{ "input": … }` is the envelope the client's JSON call sends. A form has no
+   * envelope, so a field that happens to be named `input` is just a field:
+   * unwrapping it there replaced the whole submission with one string.
+   */
+  it('unwraps `input` only from a JSON body', () => {
+    assert.deepEqual(parseActionPayload('{"input":{"a":1}}', 'application/json'), { a: 1 })
+    assert.deepEqual(
+      parseActionPayload('input=hello&title=x', 'application/x-www-form-urlencoded'),
+      { input: 'hello', title: 'x' },
+    )
+    // No declared type: JSON when it parses, which carries the envelope …
+    assert.deepEqual(parseActionPayload('{"input":[1]}', ''), [1])
+    // … and a form otherwise, which does not.
+    assert.deepEqual(parseActionPayload('input=hello&title=x', ''), { input: 'hello', title: 'x' })
+  })
+})
+
+describe('concurrent misses on a stored document', () => {
+  function storeHandler(strategy, extra = {}) {
+    const counts = { renders: 0, writes: 0 }
+    const store = new Map()
+    const route = pageRoute('p', '/p', strategy)
+    route.render.revalidate = 60
+    const handler = createHandler({
+      routes: [
+        { id: 'invalidate', path: '/invalidate', kind: 'api', file: 'api.ts', render: {} },
+        route,
+      ],
+      importApi: async () => ({
+        GET: () => {
+          revalidatePath('/p')
+          return new Response(null, { status: 204 })
+        },
+      }),
+      importPage: async () => ({
+        render: async () => {
+          counts.renders++
+          await new Promise((resolve) => setTimeout(resolve, 20))
+          return `<html><body>render ${counts.renders}</body></html>`
+        },
+      }),
+      readPrerendered: async (pathname) =>
+        store.has(pathname) ? { html: store.get(pathname), stale: false } : null,
+      writePrerendered: async (pathname, html) => {
+        counts.writes++
+        store.set(pathname, html)
+      },
+      ...extra,
+    })
+    return { handler, counts, store }
+  }
+
+  /**
+   * Fifty visitors arriving on a cold ISR path each rendered the page and each
+   * wrote it. One render answers all of them now; each still gets a body of
+   * its own to read.
+   */
+  it('renders a cold ISR path once for concurrent requests', async () => {
+    const { handler, counts } = storeHandler('isr')
+    const responses = await Promise.all(
+      Array.from({ length: 20 }, () => handler(new Request('http://localhost/p'))),
+    )
+    const bodies = await Promise.all(responses.map((response) => response.text()))
+    assert.equal(counts.renders, 1)
+    assert.equal(counts.writes, 1)
+    assert.ok(responses.every((response) => response.status === 200))
+    assert.ok(bodies.every((body) => body === bodies[0]))
+  })
+
+  it('renders a revalidated path once for concurrent requests', async () => {
+    for (const strategy of ['ssg', 'isr']) {
+      const { handler, counts, store } = storeHandler(strategy)
+      store.set('/p', '<html>old</html>')
+      assert.equal((await handler(new Request('http://localhost/invalidate'))).status, 204)
+      const responses = await Promise.all(
+        Array.from({ length: 10 }, () => handler(new Request('http://localhost/p'))),
+      )
+      const bodies = await Promise.all(responses.map((response) => response.text()))
+      assert.equal(counts.renders, 1, strategy)
+      assert.equal(counts.writes, 1, strategy)
+      assert.ok(
+        bodies.every((body) => body.includes('render 1')),
+        strategy,
+      )
+    }
+  })
+
+  it('does not share a render that read the request', async () => {
+    let renders = 0
+    const route = pageRoute('p', '/p', 'isr')
+    route.render.revalidate = 60
+    const handler = createHandler({
+      routes: [route],
+      importPage: async () => ({
+        render: async () => {
+          renders++
+          const session = cookies().get('session') ?? 'none'
+          await new Promise((resolve) => setTimeout(resolve, 20))
+          return `<html>${session}</html>`
+        },
+      }),
+      readPrerendered: async () => null,
+      writePrerendered: async () => {},
+    })
+    const [a, b] = await Promise.all([
+      handler(new Request('http://localhost/p', { headers: { cookie: 'session=a' } })),
+      handler(new Request('http://localhost/p', { headers: { cookie: 'session=b' } })),
+    ])
+    assert.equal(await a.text(), '<html>a</html>')
+    assert.equal(await b.text(), '<html>b</html>')
+    assert.equal(renders, 2)
+  })
+
+  it('logs a failed forced write, serves the render, and retries on the next request', async () => {
+    const errors = []
+    const originalError = console.error
+    console.error = (...args) => errors.push(args.join(' '))
+    try {
+      let failing = true
+      const { handler, counts, store } = storeHandler('ssg', {
+        writePrerendered: async (pathname, html) => {
+          counts.writes++
+          if (failing) throw new Error('EROFS: read-only file system')
+          store.set(pathname, html)
+        },
+      })
+      await handler(new Request('http://localhost/invalidate'))
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const response = await handler(new Request('http://localhost/p'))
+        assert.equal(response.status, 200)
+      }
+      assert.equal(counts.writes, 3, 'the claim stays pending, so every request retries')
+      assert.equal(
+        errors.filter((line) => line.includes('EROFS') || line.includes('/p')).length,
+        1,
+        'one log line per path, not one per request',
+      )
+      failing = false
+      await handler(new Request('http://localhost/p'))
+      assert.equal(counts.writes, 4)
+      const renders = counts.renders
+      await handler(new Request('http://localhost/p'))
+      // Acknowledged: the stored document is read again, no render.
+      assert.equal(counts.renders, renders)
+    } finally {
+      console.error = originalError
+    }
   })
 })

@@ -489,7 +489,95 @@ fn bounded_key(identity: &str) -> String {
 pub struct RateLimitLayer {
     max_requests: usize,
     window: Duration,
-    state: Arc<Mutex<BTreeMap<String, RateBucket>>>,
+    state: Arc<Mutex<RateState>>,
+}
+
+/// The transport peer the server recorded for this request.
+///
+/// `serve` builds its make-service with `into_make_service_with_connect_info`,
+/// which stores `ConnectInfo<SocketAddr>` in the request extensions — that is
+/// the type production requests carry. A bare `SocketAddr` is accepted as well
+/// for a direct Tower user that inserts one itself. Reading only the bare type
+/// is how every client of `dev` and `start` came to share the `"unknown"`
+/// bucket while the tests, which inserted the bare type, passed.
+fn transport_peer<B>(request: &Request<B>) -> Option<std::net::SocketAddr> {
+    let extensions = request.extensions();
+    extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0)
+        .or_else(|| extensions.get::<std::net::SocketAddr>().copied())
+}
+
+/// Every tracked bucket, plus an index of them ordered by window start.
+///
+/// The index is what keeps capacity pressure cheap. Eviction wants "every
+/// bucket whose window has elapsed" and then "the least recently refilled
+/// bucket", and both are a prefix of `by_refill`: popping from its front is
+/// `O(log n)` per bucket freed, where a `retain` plus `min_by_key` over the map
+/// was two full passes for every unseen key, under the one mutex every request
+/// takes. `seq` breaks ties between buckets stamped with the same `Instant` so
+/// the index stays a bijection with the map; every mutation of `last_refill`
+/// goes through this type so the two cannot drift.
+#[derive(Debug, Default)]
+struct RateState {
+    buckets: BTreeMap<String, (RateBucket, u64)>,
+    by_refill: BTreeMap<(Instant, u64), String>,
+    next_seq: u64,
+}
+
+impl RateState {
+    fn len(&self) -> usize {
+        self.buckets.len()
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
+        self.buckets.contains_key(key)
+    }
+
+    fn get(&self, key: &str) -> Option<&RateBucket> {
+        self.buckets.get(key).map(|(bucket, _)| bucket)
+    }
+
+    fn insert(&mut self, key: String, bucket: RateBucket) {
+        self.remove(&key);
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.by_refill
+            .insert((bucket.last_refill, seq), key.clone());
+        self.buckets.insert(key, (bucket, seq));
+    }
+
+    fn remove(&mut self, key: &str) {
+        if let Some((bucket, seq)) = self.buckets.remove(key) {
+            self.by_refill.remove(&(bucket.last_refill, seq));
+        }
+    }
+
+    /// Remove the least recently refilled bucket, if it satisfies `evict`.
+    fn pop_oldest_if(&mut self, evict: impl FnOnce(Instant) -> bool) -> bool {
+        let Some(entry) = self.by_refill.first_entry() else {
+            return false;
+        };
+        if !evict(entry.key().0) {
+            return false;
+        }
+        let key = entry.remove();
+        self.buckets.remove(&key);
+        true
+    }
+
+    /// Start a new window for a tracked bucket, moving it in the index.
+    fn refill(&mut self, key: &str, tokens: usize, now: Instant) {
+        let Some((bucket, seq)) = self.buckets.get_mut(key) else {
+            return;
+        };
+        let Some(indexed) = self.by_refill.remove(&(bucket.last_refill, *seq)) else {
+            return;
+        };
+        bucket.tokens = tokens;
+        bucket.last_refill = now;
+        self.by_refill.insert((now, *seq), indexed);
+    }
 }
 
 impl RateLimitLayer {
@@ -499,7 +587,7 @@ impl RateLimitLayer {
             // constructor safe for direct Tower users that bypass that stack.
             max_requests: config.max_requests.max(1),
             window: Duration::from_secs(config.window_secs.max(1)),
-            state: Arc::new(Mutex::new(BTreeMap::new())),
+            state: Arc::new(Mutex::new(RateState::default())),
         }
     }
 
@@ -527,7 +615,7 @@ impl RateLimitLayer {
         // configuration limited per real client once deployed. A forwarded
         // header is still believed only when the peer that sent it is loopback
         // or listed in `security.trustedProxyIps`.
-        let Some(peer) = request.extensions().get::<std::net::SocketAddr>() else {
+        let Some(peer) = transport_peer(request) else {
             return bounded_key("unknown");
         };
         bounded_key(&client_ip(peer.ip(), request.headers(), trusted).to_string())
@@ -547,10 +635,13 @@ impl RateLimitLayer {
         // slot. It also made the refill branch unreachable, which is why the
         // window rollover had only one real implementation despite two.
         if !state.contains_key(key) && state.len() >= MAX_TRACKED_RATE_LIMIT_KEYS {
-            // The ordinary path only examines the current key. A full sweep is
-            // reserved for capacity pressure so high-cardinality traffic cannot
-            // make every request scan the whole map while holding this mutex.
-            state.retain(|_, bucket| now.duration_since(bucket.last_refill) < self.window);
+            // The ordinary path only examines the current key. Capacity
+            // pressure frees every bucket whose whole window has elapsed; they
+            // are a prefix of the refill-ordered index, so this costs one
+            // index pop per bucket freed rather than a scan of the map.
+            while state.pop_oldest_if(|last_refill| now.duration_since(last_refill) >= self.window)
+            {
+            }
             // The sweep frees only a bucket whose *whole* window has elapsed,
             // so inside one window it can free nothing at all — which is
             // exactly the state one client produces by sending a distinct
@@ -567,31 +658,31 @@ impl RateLimitLayer {
             // strictness of the limit rather than on availability. That is the
             // same direction the action limiter's fixed-slot array already
             // accepts, and the opposite of denying a page to everyone.
-            while state.len() >= MAX_TRACKED_RATE_LIMIT_KEYS {
-                let Some(oldest) = state
-                    .iter()
-                    .min_by_key(|(_, bucket)| bucket.last_refill)
-                    .map(|(tracked, _)| tracked.clone())
-                else {
-                    break;
-                };
-                state.remove(&oldest);
-            }
+            while state.len() >= MAX_TRACKED_RATE_LIMIT_KEYS && state.pop_oldest_if(|_| true) {}
         }
-        let bucket = state.entry(key.to_string()).or_insert(RateBucket {
-            tokens: self.max_requests,
-            last_refill: now,
-        });
+        if !state.contains_key(key) {
+            state.insert(
+                key.to_string(),
+                RateBucket {
+                    tokens: self.max_requests,
+                    last_refill: now,
+                },
+            );
+        }
 
         // Refill tokens if the window has elapsed. This is the single place a
         // window rollover happens, for a bucket that was already tracked and
         // for one just created alike.
-        let elapsed = now.duration_since(bucket.last_refill);
-        if elapsed >= self.window {
-            bucket.tokens = self.max_requests;
-            bucket.last_refill = now;
+        let Some(bucket) = state.get(key) else {
+            return false;
+        };
+        if now.duration_since(bucket.last_refill) >= self.window {
+            state.refill(key, self.max_requests, now);
         }
 
+        let Some((bucket, _)) = state.buckets.get_mut(key) else {
+            return false;
+        };
         if bucket.tokens > 0 {
             bucket.tokens -= 1;
             true
@@ -1168,9 +1259,9 @@ mod tests {
                 .header("x-forwarded-for", "203.0.113.8")
                 .body(Body::empty())
                 .unwrap();
-            request
-                .extensions_mut()
-                .insert(peer.parse::<std::net::SocketAddr>().unwrap());
+            request.extensions_mut().insert(axum::extract::ConnectInfo(
+                peer.parse::<std::net::SocketAddr>().unwrap(),
+            ));
             request
         };
 
@@ -1219,12 +1310,16 @@ mod tests {
     fn a_missing_key_header_falls_back_to_the_peer_not_a_shared_bucket() {
         let peer: std::net::SocketAddr = "198.51.100.7:44321".parse().unwrap();
         let mut absent = Request::builder().body(Body::empty()).unwrap();
-        absent.extensions_mut().insert(peer);
+        absent
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer));
         let mut empty = Request::builder()
             .header("x-api-key", "")
             .body(Body::empty())
             .unwrap();
-        empty.extensions_mut().insert(peer);
+        empty
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer));
 
         // Two clients that both fail to identify themselves must not land in
         // one bucket, or either of them can rate-limit the other.
@@ -1343,7 +1438,9 @@ mod tests {
                 .header("x-api-key", value)
                 .body(Body::empty())
                 .unwrap();
-            request.extensions_mut().insert(peer);
+            request
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(peer));
             RateLimitLayer::extract_key(&request, "header:x-api-key", &TrustedProxies::default())
         };
 
@@ -1422,7 +1519,9 @@ mod tests {
             // forwarded chain instead.
             if let Some(client) = case["client"].as_str() {
                 let peer: std::net::SocketAddr = format!("{client}:44321").parse().unwrap();
-                request.extensions_mut().insert(peer);
+                request
+                    .extensions_mut()
+                    .insert(axum::extract::ConnectInfo(peer));
             }
 
             let key = RateLimitLayer::extract_key(&request, key_by, &TrustedProxies::default());
@@ -1569,5 +1668,120 @@ mod tests {
 
         assert!(limiter.allow("client"));
         assert!(!limiter.allow("client"));
+    }
+
+    /// The production server stores the peer as `ConnectInfo<SocketAddr>`.
+    ///
+    /// `serve` wraps the router in `into_make_service_with_connect_info`, which
+    /// inserts `axum::extract::ConnectInfo<SocketAddr>` into every request's
+    /// extensions — never a bare `SocketAddr`. The limiter used to look for the
+    /// bare type, which only tests ever inserted, so in `dev` and `start` every
+    /// client was keyed as `"unknown"` and one caller exhausted the bucket for
+    /// the whole internet. This drives the real make-service path rather than
+    /// inserting an extension by hand, so it cannot agree with a test fixture
+    /// while disagreeing with the server.
+    #[tokio::test]
+    async fn the_limiter_keys_by_the_peer_the_real_server_records() {
+        use axum::extract::connect_info::IntoMakeServiceWithConnectInfo;
+        use tower::ServiceExt;
+
+        let router = axum::Router::new()
+            .route("/", axum::routing::get(|| async { "ok" }))
+            .layer(RateLimitLayerWithKey::from_config(
+                &RateLimitConfig {
+                    max_requests: 1,
+                    window_secs: 60,
+                    key_by: "ip".to_string(),
+                },
+                TrustedProxies::default(),
+            ));
+        let make_service: IntoMakeServiceWithConnectInfo<axum::Router, std::net::SocketAddr> =
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>();
+        let status_for = |peer: &str| {
+            let peer: std::net::SocketAddr = peer.parse().unwrap();
+            let make_service = make_service.clone();
+            async move {
+                let service = make_service.oneshot(peer).await.unwrap();
+                service
+                    .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+                    .await
+                    .unwrap()
+                    .status()
+            }
+        };
+
+        assert_eq!(status_for("198.51.100.7:40000").await, StatusCode::OK);
+        assert_eq!(
+            status_for("198.51.100.7:40001").await,
+            StatusCode::TOO_MANY_REQUESTS,
+            "the same client must share one bucket across connections"
+        );
+        assert_eq!(
+            status_for("203.0.113.8:40000").await,
+            StatusCode::OK,
+            "a different client was refused by another client's bucket"
+        );
+    }
+
+    #[test]
+    fn the_key_is_read_from_the_connect_info_extension() {
+        let mut request = Request::builder().body(Body::empty()).unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo::<std::net::SocketAddr>(
+                "198.51.100.7:44321".parse().unwrap(),
+            ));
+        assert_eq!(
+            RateLimitLayer::extract_key(&request, "ip", &TrustedProxies::default()),
+            bounded_key("198.51.100.7")
+        );
+
+        // A direct Tower user may still insert the bare address itself.
+        let mut bare = Request::builder().body(Body::empty()).unwrap();
+        bare.extensions_mut()
+            .insert("203.0.113.8:44321".parse::<std::net::SocketAddr>().unwrap());
+        assert_eq!(
+            RateLimitLayer::extract_key(&bare, "ip", &TrustedProxies::default()),
+            bounded_key("203.0.113.8")
+        );
+    }
+
+    /// Admitting a new client at capacity must not scan every tracked bucket.
+    ///
+    /// The eviction used to `retain` the whole map and then `min_by_key` over
+    /// it — two passes over ten thousand buckets, under the one mutex every
+    /// request takes — for *each* unseen key. A flood of distinct keys is
+    /// exactly the traffic that reaches this path, so it turned the limiter
+    /// into the bottleneck it exists to protect. The comparison is against
+    /// filling the same map from empty, so a slow machine slows both halves.
+    #[test]
+    fn admitting_new_clients_at_capacity_costs_no_more_than_filling_the_map() {
+        let config = RateLimitConfig {
+            max_requests: 1,
+            window_secs: 600,
+            key_by: "ip".to_string(),
+        };
+        let filling = RateLimitLayer::from_config(&config);
+        let started = Instant::now();
+        for index in 0..MAX_TRACKED_RATE_LIMIT_KEYS {
+            assert!(filling.allow(&flood_key(index)));
+        }
+        let fill_cost = started.elapsed();
+
+        let started = Instant::now();
+        for index in 0..MAX_TRACKED_RATE_LIMIT_KEYS {
+            assert!(filling.allow(&format!("next-{index:05}")));
+        }
+        let eviction_cost = started.elapsed();
+
+        assert!(
+            eviction_cost < fill_cost * 20 + Duration::from_millis(250),
+            "admitting {MAX_TRACKED_RATE_LIMIT_KEYS} clients at capacity took {eviction_cost:?}, \
+             filling the map took {fill_cost:?}"
+        );
+        assert_eq!(
+            filling.state.lock().unwrap().len(),
+            MAX_TRACKED_RATE_LIMIT_KEYS
+        );
     }
 }

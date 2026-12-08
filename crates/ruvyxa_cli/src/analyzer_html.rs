@@ -27,6 +27,13 @@ pub(crate) fn analyze_client_bundle(
     config: &ProjectConfig,
     manifest: &RouteManifest,
 ) -> anyhow::Result<BundleAnalysis> {
+    // The same public environment `ruvyxa build` compiles with. Without it the
+    // compiler fell back to this process's environment alone and — sharing the
+    // build's cache namespace — stored modules with the project's `.env`
+    // values missing, which the next build read back. The compile cache now
+    // keys on the substituted literal as well, so this is about measuring the
+    // bytes the build would ship, not about keeping the cache honest.
+    ruvyxa_bundler::compiler::set_public_env(crate::runtime_config::effective_public_env(root)?);
     let temporary = AnalyzerTemporaryDirectory::create()?;
     let client_dir = temporary.path.join("client");
     fs::create_dir_all(&client_dir)?;

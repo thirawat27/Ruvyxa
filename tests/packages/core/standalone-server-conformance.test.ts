@@ -121,6 +121,9 @@ function stageDeployment(
           { id: 'events', path: '/events', kind: 'api', file: 'events.ts' },
           // A compressible payload whose route asked not to be re-encoded.
           { id: 'plain', path: '/plain', kind: 'api', file: 'plain.ts' },
+          // The URL the handler was handed, which is what `request.url` and
+          // every origin derived from it are built from.
+          { id: 'url', path: '/url', kind: 'api', file: 'url.ts' },
         ],
       }) +
       '\n',
@@ -152,6 +155,9 @@ function stageDeployment(
       "          { headers: { 'content-type': 'text/event-stream' } },",
       '        ),',
       '    }',
+      '  }',
+      '  if (routeId === "url") {',
+      '    return { GET: ({ request }) => new Response(request.url) }',
       '  }',
       '  if (routeId === "plain") {',
       '    return {',
@@ -1663,6 +1669,134 @@ describe('generated standalone server request bodies', () => {
 
       const after = await started.client('/', { signal: AbortSignal.timeout(10_000) })
       assert.equal(after.status, 200)
+    } finally {
+      started.stop()
+    }
+  })
+})
+
+/**
+ * Write raw bytes to the server and collect whatever comes back.
+ *
+ * `fetch` cannot express a body that stops halfway or a request target that
+ * begins with `//`, which are exactly the requests under test here.
+ */
+function rawExchange(
+  port: number,
+  bytes: string,
+  { timeoutMs = 8_000 }: { timeoutMs?: number } = {},
+): Promise<string> {
+  return new Promise((resolve) => {
+    const socket = netConnect(port, '127.0.0.1')
+    let received = ''
+    const finish = () => {
+      clearTimeout(timer)
+      socket.destroy()
+      resolve(received)
+    }
+    const timer = setTimeout(finish, timeoutMs)
+    socket.on('connect', () => socket.write(bytes))
+    socket.on('data', (chunk) => {
+      received += chunk.toString('latin1')
+    })
+    socket.on('close', finish)
+    socket.on('error', finish)
+  })
+}
+
+/**
+ * A slow upload must not hold a render slot.
+ *
+ * The body used to be read with a slot in hand, so a client that sent headers
+ * and then trickled — or stopped sending — its body held one of
+ * `MAX_CONCURRENT_RENDERS` for as long as it liked, with no deadline at all:
+ * the render timeout only started once the body had arrived. A handful of
+ * stalled uploads took every page of the deployment down with 503s.
+ */
+describe('generated standalone server slow request bodies', () => {
+  it('keeps serving pages while uploads stall (node)', async () => {
+    const server = stageDeployment('node')
+    const started = await startProcessServer(process.execPath, [], server, {
+      RUVYXA_MAX_CONCURRENCY: '1',
+      RUVYXA_MAX_QUEUE: '1',
+      RUVYXA_BODY_IDLE_TIMEOUT: '20000',
+      RUVYXA_BODY_TIMEOUT: '20000',
+    })
+    try {
+      const stalled = Array.from({ length: 2 }, () =>
+        rawExchange(
+          started.port,
+          'POST /whoami HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1000\r\n\r\nabc',
+          { timeoutMs: 6_000 },
+        ),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      const page = await started.client('/', { signal: AbortSignal.timeout(4_000) })
+      assert.equal(
+        page.status,
+        200,
+        'an upload that has not finished arriving must not be holding a render slot',
+      )
+      void stalled
+    } finally {
+      started.stop()
+    }
+  })
+
+  it('answers 408 to an upload that stops sending (node)', async () => {
+    const server = stageDeployment('node')
+    const started = await startProcessServer(process.execPath, [], server, {
+      RUVYXA_BODY_IDLE_TIMEOUT: '500',
+    })
+    try {
+      const answer = await rawExchange(
+        started.port,
+        'POST /whoami HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1000\r\n\r\nabc',
+        { timeoutMs: 6_000 },
+      )
+      assert.match(answer, /^HTTP\/1\.1 408 /, `expected a 408, got ${JSON.stringify(answer)}`)
+    } finally {
+      started.stop()
+    }
+  })
+})
+
+/**
+ * The request URL is the server's own origin plus the request target.
+ *
+ * It was `new URL(req.url, 'http://' + host)`, and a target that begins with
+ * `//` is a scheme-relative URL to the WHATWG parser: `GET //attacker.example/x`
+ * produced a `request.url` on `attacker.example`, which every origin check,
+ * redirect, and absolute link built from it then trusted.
+ */
+describe('generated standalone server request URL', () => {
+  it('keeps a `//` request target on its own origin (node)', async () => {
+    const server = stageDeployment('node')
+    const started = await startProcessServer(process.execPath, [], server)
+    try {
+      const answer = await rawExchange(
+        started.port,
+        `GET //attacker.example/url HTTP/1.1\r\nHost: 127.0.0.1:${started.port}\r\nConnection: close\r\n\r\n`,
+      )
+      assert.doesNotMatch(
+        answer,
+        /^https?:\/\/attacker\.example/m,
+        'request.url must not name the host spelled in the request target',
+      )
+    } finally {
+      started.stop()
+    }
+  })
+
+  it('refuses a Host header that is not an authority (node)', async () => {
+    const server = stageDeployment('node')
+    const started = await startProcessServer(process.execPath, [], server)
+    try {
+      const answer = await rawExchange(
+        started.port,
+        'GET /url HTTP/1.1\r\nHost: attacker.example/evil?\r\nConnection: close\r\n\r\n',
+      )
+      assert.match(answer, /^HTTP\/1\.1 400 /, `expected a 400, got ${JSON.stringify(answer)}`)
     } finally {
       started.stop()
     }

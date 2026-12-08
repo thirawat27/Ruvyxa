@@ -157,6 +157,7 @@ pub(crate) fn prerender_artifact_cache_file(cache_dir: &Path, job: &PrerenderJob
         "strategy": format!("{:?}", job.strategy),
         "revalidate": job.revalidate,
         "kind": kind,
+        "composition": job.composition,
     });
     cache_dir
         .join("prerender-routes")
@@ -224,6 +225,32 @@ fn runtime_script_hashes(root: &Path, names: &[&str]) -> BTreeMap<String, String
         .collect()
 }
 
+/// The fingerprint of every input, or `None` if any one cannot be read.
+///
+/// All or nothing. The stores used to drop an unreadable input and record the
+/// rest, so the entry answered for a state of that file it never saw — and
+/// whatever the file became later, nothing in the record could notice. A store
+/// that gets `None` writes no entry: the next build recomputes, which costs
+/// time and never correctness.
+///
+/// The one input left out is the bundler's virtual entry
+/// (`ruvyxa:bundle-entry.tsx`, `ruvyxa:supplied-entry.tsx`): it has no file to
+/// read, and what it says is already in every per-route key as the route's
+/// composition (`client_bundle::composed_cache_variant`).
+fn fingerprint_every_input(
+    fingerprints: &ArtifactFingerprintCache,
+    inputs: impl IntoIterator<Item = PathBuf>,
+) -> Option<BTreeMap<PathBuf, String>> {
+    inputs
+        .into_iter()
+        .filter(|path| !path.to_string_lossy().starts_with("ruvyxa:"))
+        .map(|path| {
+            let fingerprint = fingerprints.fingerprint(&path)?;
+            Some((path, fingerprint))
+        })
+        .collect()
+}
+
 pub(crate) fn load_prerender_artifact(
     cache: &PrerenderArtifactCache,
     job: &PrerenderJob,
@@ -269,15 +296,9 @@ pub(crate) fn store_prerender_artifact(
     if renderer_dependency_hash.is_empty() {
         return;
     }
-    let files = inputs
-        .iter()
-        .filter_map(|path| {
-            cache
-                .fingerprints
-                .fingerprint(path)
-                .map(|fingerprint| (path.clone(), fingerprint))
-        })
-        .collect::<BTreeMap<_, _>>();
+    let Some(files) = fingerprint_every_input(&cache.fingerprints, inputs.iter().cloned()) else {
+        return;
+    };
     if files.is_empty() {
         return;
     }
@@ -333,15 +354,9 @@ pub(crate) fn store_shared_route_artifact(
     output: &ruvyxa_bundler::SharedRouteBundleOutput,
     fingerprints: &ArtifactFingerprintCache,
 ) {
-    let files = output
-        .modules
-        .iter()
-        .filter_map(|path| {
-            fingerprints
-                .fingerprint(path)
-                .map(|fingerprint| (path.clone(), fingerprint))
-        })
-        .collect::<BTreeMap<_, _>>();
+    let Some(files) = fingerprint_every_input(fingerprints, output.modules.iter().cloned()) else {
+        return;
+    };
     if files.is_empty() {
         return;
     }
@@ -391,14 +406,10 @@ pub(crate) fn store_client_plan(
     dependency_paths: &BTreeSet<PathBuf>,
     fingerprints: &ArtifactFingerprintCache,
 ) {
-    let files = dependency_paths
-        .iter()
-        .filter_map(|path| {
-            fingerprints
-                .fingerprint(path)
-                .map(|fingerprint| (path.clone(), fingerprint))
-        })
-        .collect::<BTreeMap<_, _>>();
+    let Some(files) = fingerprint_every_input(fingerprints, dependency_paths.iter().cloned())
+    else {
+        return;
+    };
     if files.is_empty() {
         return;
     }
@@ -477,16 +488,14 @@ pub(crate) fn store_server_component_entry(
     entry_source: &str,
     server_references: &[ruvyxa_dev_server::ServerReferenceSource],
 ) {
-    let files = inputs
-        .iter()
-        .map(|path| ruvyxa_diagnostics::normalized_canonical_path(path))
-        .filter_map(|path| {
-            cache
-                .fingerprints
-                .fingerprint(&path)
-                .map(|fingerprint| (path, fingerprint))
-        })
-        .collect::<BTreeMap<_, _>>();
+    let Some(files) = fingerprint_every_input(
+        &cache.fingerprints,
+        inputs
+            .iter()
+            .map(|path| ruvyxa_diagnostics::normalized_canonical_path(path)),
+    ) else {
+        return;
+    };
     // A worker that reported no readable inputs has given nothing to invalidate
     // against, and an entry with an empty file list would answer for every
     // future state of the project.
@@ -540,15 +549,11 @@ pub(crate) fn store_client_artifact(
     bundle: &ClientBundle,
     fingerprints: &ArtifactFingerprintCache,
 ) {
-    let files = bundle
-        .dependency_paths
-        .iter()
-        .filter_map(|path| {
-            fingerprints
-                .fingerprint(path)
-                .map(|fingerprint| (path.clone(), fingerprint))
-        })
-        .collect::<BTreeMap<_, _>>();
+    let Some(files) =
+        fingerprint_every_input(fingerprints, bundle.dependency_paths.iter().cloned())
+    else {
+        return;
+    };
     if files.is_empty() {
         return;
     }
@@ -702,6 +707,89 @@ mod tests {
     ///
     /// They now ride on the bundle, so this asserts the only property that
     /// makes the reporter's job possible: what was stored is what comes back.
+    /// An input that cannot be fingerprinted is not dropped from the record —
+    /// the whole entry is not stored.
+    ///
+    /// Every store used to `filter_map` the unreadable inputs away and keep
+    /// the rest, so the entry answered for a state of that file it never saw:
+    /// whatever the file later became, nothing in the record could notice. An
+    /// entry that cannot name everything it depends on is not one to keep.
+    #[test]
+    fn an_input_that_cannot_be_fingerprinted_stores_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache_dir = temp.path().join("bundler");
+        let readable = temp.path().join("page.tsx");
+        fs::write(&readable, "export default () => null").unwrap();
+        let unreadable = temp.path().join("vanished.ts");
+        let fingerprints = ArtifactFingerprintCache::default();
+        let paths = BTreeSet::from([readable.clone(), unreadable.clone()]);
+
+        store_client_plan(
+            &cache_dir,
+            "dep",
+            "/",
+            "base",
+            std::slice::from_ref(&readable),
+            &paths,
+            &fingerprints,
+        );
+        assert!(
+            load_client_plan(&cache_dir, "dep", "/", "base", &fingerprints).is_none(),
+            "a plan that could not fingerprint one of its inputs must not be stored"
+        );
+
+        let output = ruvyxa_bundler::SharedRouteBundleOutput {
+            code: String::new(),
+            modules: vec![readable.clone(), unreadable.clone()],
+            diagnostics: Vec::new(),
+        };
+        let modules = output.modules.clone();
+        store_shared_route_artifact(&cache_dir, "dep", &modules, "v", &output, &fingerprints);
+        assert!(
+            load_shared_route_artifact(&cache_dir, "dep", &modules, "v", &fingerprints).is_none()
+        );
+
+        let job = PrerenderJob {
+            route_path: "/".to_string(),
+            render_path: "/".to_string(),
+            params: ruvyxa_graph::RouteParams::new(),
+            strategy: ruvyxa_graph::RenderStrategy::Ssg,
+            revalidate: None,
+            kind: PrerenderJobKind::Csr,
+            composition: String::new(),
+        };
+        let prerender = PrerenderArtifactCache {
+            directory: cache_dir.clone(),
+            dependency_hash: "dep".to_string(),
+            render_context_hash: "ctx".to_string(),
+            fingerprints: std::sync::Arc::new(ArtifactFingerprintCache::default()),
+            enabled: true,
+        };
+        store_prerender_artifact(
+            &prerender,
+            &job,
+            "renderer",
+            &[readable.clone(), unreadable.clone()],
+            "<main></main>",
+        );
+        assert!(load_prerender_artifact(&prerender, &job).is_none());
+
+        let server_components = ServerComponentEntryCache {
+            directory: cache_dir.clone(),
+            dependency_hash: "dep".to_string(),
+            context_hash: "ctx".to_string(),
+            fingerprints: std::sync::Arc::new(ArtifactFingerprintCache::default()),
+        };
+        store_server_component_entry(
+            &server_components,
+            "/",
+            &[readable.clone(), unreadable],
+            "entry",
+            &[],
+        );
+        assert!(load_server_component_entry(&server_components, "/").is_none());
+    }
+
     #[test]
     fn a_cached_bundle_still_carries_the_warnings_its_build_produced() {
         let temp = tempfile::tempdir().unwrap();

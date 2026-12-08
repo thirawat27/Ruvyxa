@@ -1,0 +1,51 @@
+{
+  "$comment": "Ceilings for scripts/check-ratchets.mjs. Numbers here may only go down; `node scripts/check-ratchets.mjs --write` lowers them.",
+  "fileSize": {
+    "cap": 1000,
+    "ceilings": {
+      "crates/ruvyxa_axum/src/lib.rs": 1068,
+      "crates/ruvyxa_bundler/src/ast.rs": 2219,
+      "crates/ruvyxa_bundler/src/compiler.rs": 2175,
+      "crates/ruvyxa_bundler/src/content.rs": 1339,
+      "crates/ruvyxa_bundler/src/lib.rs": 3107,
+      "crates/ruvyxa_bundler/src/linker.rs": 4495,
+      "crates/ruvyxa_bundler/src/minifier.rs": 1620,
+      "crates/ruvyxa_bundler/src/output.rs": 1567,
+      "crates/ruvyxa_bundler/src/resolver.rs": 5045,
+      "crates/ruvyxa_bundler/src/task_graph.rs": 1573,
+      "crates/ruvyxa_cli/src/bench.rs": 1154,
+      "crates/ruvyxa_cli/src/build.rs": 2140,
+      "crates/ruvyxa_cli/src/client_bundle.rs": 1928,
+      "crates/ruvyxa_cli/src/commands.rs": 1340,
+      "crates/ruvyxa_cli/src/image_optimizer.rs": 1272,
+      "crates/ruvyxa_cli/src/prerender.rs": 1760,
+      "crates/ruvyxa_cli/src/runtime_config.rs": 1262,
+      "crates/ruvyxa_cli/src/site_discovery.rs": 2362,
+      "crates/ruvyxa_dev_server/src/framework_endpoints.rs": 1908,
+      "crates/ruvyxa_dev_server/src/html_document.rs": 1770,
+      "crates/ruvyxa_dev_server/src/lib.rs": 5654,
+      "crates/ruvyxa_dev_server/src/render_cache.rs": 1878,
+      "crates/ruvyxa_dev_server/src/render_pipeline.rs": 4879,
+      "crates/ruvyxa_dev_server/src/static_assets.rs": 2832,
+      "crates/ruvyxa_dev_server/src/style.rs": 1345,
+      "crates/ruvyxa_dev_server/src/watcher.rs": 1272,
+      "crates/ruvyxa_dev_server/src/worker_pool.rs": 4832,
+      "crates/ruvyxa_diagnostics/src/lib.rs": 1249,
+      "crates/ruvyxa_middleware/src/builtin.rs": 1787,
+      "crates/ruvyxa_middleware/src/route_rules.rs": 1106,
+      "packages/@ruvyxa/auth/src/index.ts": 1142,
+      "packages/@ruvyxa/core/src/server.ts": 1748,
+      "packages/@ruvyxa/core/src/standalone-server.ts": 2038,
+      "packages/@ruvyxa/react/src/router.ts": 1373,
+      "packages/ruvyxa/runtime/adapter-runner.mjs": 1967,
+      "packages/ruvyxa/runtime/compiler.mjs": 4780,
+      "packages/ruvyxa/runtime/config-renderer.mjs": 1103,
+      "packages/ruvyxa/runtime/entry-templates.mjs": 1872,
+      "packages/ruvyxa/runtime/serverless-handler.mjs": 3356,
+      "packages/ruvyxa/runtime/worker-pool.mjs": 3318
+    }
+  },
+  "syncDebt": {
+    "ceiling": 209
+  }
+}

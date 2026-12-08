@@ -1089,12 +1089,51 @@ pub(crate) fn default_javascript_runtime() -> JavaScriptRuntime {
 ///
 /// The sibling `adapter_runner_env` twenty lines up propagates the same call
 /// for the same reason.
+///
+/// The effective public environment is in it too — shell values included —
+/// because those are compiled into the client as literals, and a value exported
+/// only in the shell otherwise changed the output without changing the key.
 fn build_dependency_hash(root: &Path, config_hash: &str) -> anyhow::Result<String> {
     let environment = ruvyxa_dev_server::project_env(root)?;
+    let public_environment = effective_public_env(root)?;
     Ok(crate::artifact_cache::content_hash(&format!(
-        "{config_hash}\0{}",
-        serde_json::to_string(&environment).unwrap_or_default()
+        "{config_hash}\0{}\0{}",
+        serde_json::to_string(&environment)?,
+        serde_json::to_string(&public_environment)?
     )))
+}
+
+/// Every `RUVYXA_PUBLIC_*` value a build's workers see, which is therefore what
+/// the client bundle must be compiled with.
+///
+/// A worker is spawned with this process's environment and the project's
+/// `.env`/`.env.local` values applied over it (`Command::envs` in
+/// `ruvyxa_dev_server::worker_pool`), and `compiler.mjs`'s `publicEnvValues`
+/// reads `process.env`. The client bundle used to be compiled against the
+/// files alone, so a value exported in the shell was in the server-rendered
+/// HTML and missing from the browser. Same layering, read the same way here.
+pub(crate) fn effective_public_env(root: &Path) -> anyhow::Result<BTreeMap<String, String>> {
+    Ok(layer_public_env(
+        std::env::vars_os(),
+        ruvyxa_dev_server::project_env(root)?,
+    ))
+}
+
+/// The shell's public values with the project's applied over them — the file
+/// wins, as it does for the workers. A name or value that is not UTF-8 is left
+/// out: it cannot be written into a JavaScript string literal faithfully.
+pub(crate) fn layer_public_env(
+    shell: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    project: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let is_public = |name: &str| name.starts_with("RUVYXA_PUBLIC_");
+    let mut values = shell
+        .into_iter()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .filter(|(name, _)| is_public(name))
+        .collect::<BTreeMap<_, _>>();
+    values.extend(project.into_iter().filter(|(name, _)| is_public(name)));
+    values
 }
 
 pub(crate) fn required_config_dependency_hash(

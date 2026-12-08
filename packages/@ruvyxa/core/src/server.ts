@@ -1171,7 +1171,10 @@ export interface RequestContext {
   method: string
   /** Path and query of the request target. */
   url: string
-  /** Whether draft mode is enabled for this request. */
+  /**
+   * Whether draft mode is enabled for this request: a `__ruvyxa_draft` cookie
+   * whose signature and expiry the host verified before the render started.
+   */
   draft: boolean
   /** URLs {@link revalidatePath} has queued for the host to refresh. */
   revalidate?: Set<string>
@@ -1522,14 +1525,125 @@ export interface DraftMode {
 /**
  * Whether the request is previewing unpublished content.
  *
- * Enabled by the `__ruvyxa_draft` cookie, which an API route sets after
- * checking whatever secret the CMS shares with the application. A request in
- * draft mode is never served from a static or incrementally regenerated cache,
- * for the same reason a request that reads cookies is not.
+ * Enabled by a `__ruvyxa_draft` cookie carrying a token signed with
+ * `RUVYXA_DRAFT_SECRET` — issue one with {@link createDraftModeCookie} from an
+ * API route after checking whatever secret the CMS shares with the
+ * application. A cookie that is merely present is not enough: the host
+ * verifies the signature and the expiry before the render starts, and with no
+ * secret configured draft mode is off for everyone. A request in draft mode is
+ * never served from a static or incrementally regenerated cache, for the same
+ * reason a request that reads cookies is not.
  */
 export function draftMode(): DraftMode {
   const context = activeRequest('draftMode()')
   return { isEnabled: context.draft }
+}
+
+/** Environment variable holding the key draft-mode cookies are signed with. */
+export const DRAFT_MODE_SECRET_ENV = 'RUVYXA_DRAFT_SECRET'
+
+/**
+ * The shortest secret accepted, in characters.
+ *
+ * Matches `MIN_DRAFT_SECRET_LENGTH` in `packages/ruvyxa/runtime/request-context.mjs`,
+ * which verifies what this signs; `tests/packages/ruvyxa/request-context.test.mjs`
+ * signs with one and verifies with the other.
+ */
+const MIN_DRAFT_SECRET_LENGTH = 32
+const DRAFT_TOKEN_PREFIX = 'v1'
+const DEFAULT_DRAFT_MAX_AGE_SECONDS = 60 * 60
+
+/** Options for {@link createDraftModeCookie}. */
+export interface DraftModeCookieOptions {
+  /** Signing key. Defaults to `process.env.RUVYXA_DRAFT_SECRET`. */
+  secret?: string
+  /** Lifetime of the cookie and of the signed token, in seconds. Default one hour. */
+  maxAge?: number
+  /**
+   * `SameSite` attribute. Default `Lax`; a CMS that previews the site inside an
+   * iframe on another origin needs `None` (which always implies `Secure`).
+   */
+  sameSite?: 'Lax' | 'Strict' | 'None'
+  /** Set `Secure`. Default `true`; turn off only for plain-HTTP local development. */
+  secure?: boolean
+}
+
+/**
+ * A `Set-Cookie` value that turns draft mode on for the browser that receives it.
+ *
+ * The value is `v1.<expiry>.<HMAC-SHA256>` signed with `RUVYXA_DRAFT_SECRET`
+ * (at least 32 characters), so a visitor cannot enable draft mode by setting
+ * the cookie by hand. Throws when no secret is configured rather than issuing
+ * a cookie the host will refuse.
+ *
+ * @example
+ * ```ts
+ * // app/api/draft/route.ts
+ * import { createDraftModeCookie } from 'ruvyxa/server'
+ *
+ * export const GET = async ({ request }: { request: Request }) => {
+ *   const url = new URL(request.url)
+ *   if (url.searchParams.get('token') !== process.env.CMS_PREVIEW_TOKEN) {
+ *     return new Response('Invalid token', { status: 401 })
+ *   }
+ *   return new Response(null, {
+ *     status: 307,
+ *     headers: { location: '/', 'set-cookie': await createDraftModeCookie() },
+ *   })
+ * }
+ * ```
+ */
+export async function createDraftModeCookie(options: DraftModeCookieOptions = {}): Promise<string> {
+  const secret = options.secret ?? readDraftSecretEnv()
+  if (typeof secret !== 'string' || secret.length < MIN_DRAFT_SECRET_LENGTH) {
+    throw new Error(
+      `createDraftModeCookie() needs ${DRAFT_MODE_SECRET_ENV} set to at least ` +
+        `${MIN_DRAFT_SECRET_LENGTH} characters.\n\n` +
+        'Draft mode is a signed cookie: without the secret the server cannot verify one, ' +
+        'so it keeps draft mode off for every request. Set the variable in the ' +
+        "deployment's environment (and in .env for `ruvyxa dev`).",
+    )
+  }
+  const maxAge = Math.trunc(options.maxAge ?? DEFAULT_DRAFT_MAX_AGE_SECONDS)
+  const expiresAt = Math.floor(Date.now() / 1000) + maxAge
+  const payload = `${DRAFT_TOKEN_PREFIX}.${expiresAt}`
+  const signature = await hmacSha256Base64Url(secret, payload)
+  const sameSite = options.sameSite ?? 'Lax'
+  const secure = options.secure !== false || sameSite === 'None'
+  return [
+    `${DRAFT_MODE_COOKIE}=${payload}.${signature}`,
+    'Path=/',
+    `Max-Age=${Math.max(0, maxAge)}`,
+    'HttpOnly',
+    `SameSite=${sameSite}`,
+    ...(secure ? ['Secure'] : []),
+  ].join('; ')
+}
+
+/** A `Set-Cookie` value that turns draft mode off again. */
+export function clearDraftModeCookie(): string {
+  return `${DRAFT_MODE_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`
+}
+
+function readDraftSecretEnv(): string | undefined {
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
+    ?.env
+  return env?.[DRAFT_MODE_SECRET_ENV]
+}
+
+async function hmacSha256Base64Url(secret: string, payload: string): Promise<string> {
+  const encoder = new TextEncoder()
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  )
+  const signature = new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(payload)))
+  let binary = ''
+  for (const byte of signature) binary += String.fromCharCode(byte)
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
 /**

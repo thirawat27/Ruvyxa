@@ -153,6 +153,9 @@ const MAX_PENDING_WRITE_KEYS = 256
  * shared-state writes made while the socket was down are replayed for the same
  * reason: nothing else would ever carry them to the server.
  */
+/** How many backoff doublings a close after a server `error` frame skips. */
+const REFUSAL_BACKOFF_STEPS = 5
+
 export function createCollabClient(options: CollabClientOptions): CollabClient {
   const room = options.room
   if (typeof room !== 'string' || !ROOM_PATTERN.test(room)) {
@@ -187,6 +190,10 @@ export function createCollabClient(options: CollabClientOptions): CollabClient {
   let presenceTimer: unknown
   let generation = 0
   let attempts = 0
+  // Set when the server sent an `error` frame on the current socket. A server
+  // refuses a join (room full, room limit, rate exceeded) by sending one and
+  // closing, so a close that follows one is a refusal, not a network blip.
+  let refused = false
   let stopped = false
   let lastPresenceSentAt = Number.NEGATIVE_INFINITY
   let pendingPresence: { state: unknown } | undefined
@@ -274,6 +281,12 @@ export function createCollabClient(options: CollabClientOptions): CollabClient {
   function applyFrame(frame: ServerFrame): void {
     switch (frame.type) {
       case 'welcome': {
+        // The join succeeded, which is the only thing that proves the server
+        // will have this peer. Resetting on `open` instead made a server that
+        // accepts the socket and then refuses the join look like a fresh first
+        // attempt every time, and every client of a full room reconnected at
+        // the minimum delay forever.
+        attempts = 0
         self = typeof frame.peer === 'string' ? frame.peer : undefined
         connected = true
         peers = new Map(Object.entries(frame.peers ?? {}))
@@ -335,6 +348,7 @@ export function createCollabClient(options: CollabClientOptions): CollabClient {
         return
       }
       case 'error': {
+        refused = true
         fail(typeof frame.message === 'string' ? frame.message : 'Collaboration frame rejected')
         return
       }
@@ -351,10 +365,8 @@ export function createCollabClient(options: CollabClientOptions): CollabClient {
     // the same component safe on both sides: the browser connects on mount.
     if (!options.webSocket && !hasBrowserLocation()) return
     const current = ++generation
+    refused = false
     socket = createSocket(collabUrl(options.url, room))
-    socket.addEventListener('open', () => {
-      if (current === generation) attempts = 0
-    })
     socket.addEventListener('message', (message: { data?: unknown }) => {
       if (current !== generation || typeof message.data !== 'string') return
       let frame: ServerFrame
@@ -372,7 +384,11 @@ export function createCollabClient(options: CollabClientOptions): CollabClient {
       self = undefined
       peers = new Map()
       publish()
-      attempts++
+      // A refusal skips ahead: four doublings straight away (8 s at the
+      // defaults) and onward to the cap, because asking again soon will only
+      // be refused again — a full room does not empty in half a second.
+      attempts += refused ? REFUSAL_BACKOFF_STEPS : 1
+      refused = false
       const exponential = Math.min(maxReconnectMs, minReconnectMs * 2 ** (attempts - 1))
       reconnectTimer = schedule(connect, Math.round(exponential * (0.75 + random() * 0.5)))
     })

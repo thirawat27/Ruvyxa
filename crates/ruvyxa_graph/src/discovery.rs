@@ -136,7 +136,9 @@ pub(crate) fn unreadable_route_directory(path: Option<&Path>, reason: &str) -> R
 }
 
 /// One item from a [`WalkDir`], or the diagnostic for what it could not read.
-pub(crate) fn walk_entry(item: walkdir::Result<walkdir::DirEntry>) -> Result<walkdir::DirEntry> {
+pub(crate) fn walk_entry(
+    item: std::result::Result<walkdir::DirEntry, walkdir::Error>,
+) -> Result<walkdir::DirEntry> {
     item.map_err(|error| {
         // `walkdir::Error`'s own `Display` repeats the path this diagnostic
         // already names, so the operating system's sentence is the reason and

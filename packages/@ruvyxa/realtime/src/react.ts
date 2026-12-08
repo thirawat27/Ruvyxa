@@ -17,7 +17,9 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useInsertionEffect,
   useMemo,
+  useRef,
   useSyncExternalStore,
 } from 'react'
 import type { ReactNode } from 'react'
@@ -42,20 +44,86 @@ export interface CollabProviderProps extends CollabClientOptions {
 /**
  * Open one collaboration room for the tree below it.
  *
- * The client is recreated when the room changes and closed on unmount, so
- * navigating between documents never leaves an orphaned socket behind.
+ * The client — and with it the socket — is created by an effect and closed by
+ * that effect's cleanup, never during render. It was created in `useMemo`,
+ * which opened a socket on every render React chose to discard (concurrent
+ * rendering, StrictMode's double render) with nothing to close it, and under
+ * StrictMode the mount-cleanup-mount cycle closed the one client the tree kept
+ * reading. Until the effect has run — and on the server, where it never does —
+ * the tree reads an offline snapshot of the room.
+ *
+ * Transport options are read when the room opens; only `room` and `url` reopen
+ * it. Changing the rest mid-session requires remounting the provider.
  */
 export function CollabProvider({ children, ...options }: CollabProviderProps) {
-  const client = useMemo(
-    () => createCollabClient(options),
-    // Transport options are read once when the socket opens; only the room
-    // identity should force a reconnect, so the rest are deliberately not
-    // dependencies. Changing them mid-session requires remounting the provider.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [options.room, options.url],
-  )
-  useEffect(() => () => client.close(), [client])
+  // The newest transport options, for the effect to read when it opens a room.
+  // Written in an insertion effect rather than during render, so a discarded
+  // render cannot leave its options behind.
+  const latest = useRef(options)
+  useInsertionEffect(() => {
+    latest.current = options
+  })
+  const { room, url } = options
+  const slot = useMemo(() => createClientSlot(room), [room])
+  useEffect(() => {
+    const client = createCollabClient({ ...latest.current, room, url })
+    slot.set(client)
+    return () => {
+      slot.set(null)
+      client.close()
+    }
+  }, [slot, room, url])
+  const client = useSyncExternalStore(slot.subscribe, slot.get, slot.get)
   return createElement(CollabContext.Provider, { value: client }, children)
+}
+
+/**
+ * Where the provider keeps the client its effect opened, read through
+ * `useSyncExternalStore` so the effect publishes it without a state update.
+ * Answers the offline client while there is none.
+ */
+function createClientSlot(room: string) {
+  const offline = offlineClient(room)
+  let current: CollabClient | null = null
+  const listeners = new Set<() => void>()
+  return {
+    get: (): CollabClient => current ?? offline,
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    set(next: CollabClient | null): void {
+      current = next
+      for (const listener of listeners) listener()
+    },
+  }
+}
+
+/**
+ * The room as the tree sees it before its client exists: disconnected, empty,
+ * and inert. Writes return `false` — the same answer a client gives while its
+ * socket is down — and are not held, because this client will never connect.
+ */
+function offlineClient(room: string): CollabClient {
+  const snapshot: CollabSnapshot = Object.freeze({
+    room,
+    self: undefined,
+    connected: false,
+    peers: Object.freeze([]),
+    state: Object.freeze({}),
+    roomVersion: 0,
+  })
+  const ignore = () => () => {}
+  return Object.freeze({
+    snapshot: () => snapshot,
+    subscribe: ignore,
+    onError: ignore,
+    setPresence: () => {},
+    setState: (entries: Record<string, unknown>) => Object.keys(entries ?? {}).length === 0,
+    close: () => {},
+  })
 }
 
 /** The room client for the nearest `CollabProvider`. */

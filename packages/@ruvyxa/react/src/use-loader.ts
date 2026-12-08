@@ -3,7 +3,7 @@
 // State and effects over a loader's lifecycle: the react-server build
 // has neither.
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useInsertionEffect, useRef, useState } from 'react'
 
 /**
  * Options for the useRuvyxaLoader hook.
@@ -56,81 +56,98 @@ export function useRuvyxaLoader<T>(
   const { enabled = true, deps = [] } = options
 
   const [data, setData] = useState<T | undefined>(undefined)
-  const [loading, setLoading] = useState(enabled)
+  const [pending, setPending] = useState(enabled)
   const [error, setError] = useState<Error | undefined>(undefined)
 
-  // Track the current request to handle race conditions
-  const requestIdRef = useRef(0)
-  const mountedRef = useRef(true)
-  // Inline loaders are the documented API. Keep their latest implementation without
-  // treating each render as a request invalidation; `deps` owns automatic refetching.
+  // Inline loaders are the documented API. Keep their latest implementation
+  // without treating each render as a request invalidation; `deps` owns
+  // automatic refetching. Written in an insertion effect, not during render,
+  // so a render React discards cannot leave its loader behind; insertion
+  // effects run before the effect below starts a request in the same commit.
   const loaderRef = useRef(loader)
-  loaderRef.current = loader
+  useInsertionEffect(() => {
+    loaderRef.current = loader
+  })
 
+  // The id of the newest request; a settling request applies its result only
+  // while it is still the newest one and the hook is still mounted.
+  const requestIdRef = useRef(0)
+  const mountedRef = useRef(false)
+
+  // What a request is *for*: the dependency list and whether loading is on.
   // `deps` is caller-supplied, so its length can change between renders — a
-  // list built from state is the obvious case. Spreading it into the effect's
-  // dependency array would make that array change size, which React rejects
-  // outright ("The final argument passed to useEffect changed size between
-  // renders"). Comparing the array here and exposing a counter keeps the
-  // effect's dependency array a fixed shape while preserving React's own
-  // comparison rule: a refetch happens when any entry stops being `Object.is`
-  // equal to the previous render's entry.
-  const depsRef = useRef<unknown[]>(deps)
-  const depsVersionRef = useRef(0)
-  if (
-    depsRef.current.length !== deps.length ||
-    depsRef.current.some((value, index) => !Object.is(value, deps[index]))
-  ) {
-    depsRef.current = deps
-    depsVersionRef.current += 1
-  }
-  const depsVersion = depsVersionRef.current
-
-  const execute = useCallback(() => {
-    if (!enabled) {
-      // Disabling the hook must retire an in-flight request. Otherwise its
-      // completion can update state after the caller has disabled loading.
-      requestIdRef.current++
-      setLoading(false)
-      return
+  // list built from state is the obvious case — and spreading it into an
+  // effect's dependency array would make that array change size, which React
+  // rejects outright. Instead the list is compared here, entry by entry with
+  // `Object.is` as React itself would, and a change replaces `trigger` with a
+  // new object. The effect depends on that one object, so its array keeps a
+  // fixed shape. Updating state while rendering is React's documented way to
+  // adjust state from changed inputs, and it lets `loading` turn on in the
+  // same render that changed the inputs rather than one render later.
+  const [trigger, setTrigger] = useState(() => ({ deps, enabled }))
+  if (trigger.enabled !== enabled || !sameEntries(trigger.deps, deps)) {
+    setTrigger({ deps, enabled })
+    if (enabled) {
+      setPending(true)
+      setError(undefined)
     }
+  }
 
-    const currentId = ++requestIdRef.current
-    setLoading(true)
-    setError(undefined)
-
-    // Start through a resolved promise so a loader that throws before returning
-    // its promise follows the same error-state path as an async rejection.
+  const start = useCallback(() => {
+    const id = ++requestIdRef.current
+    const current = () => mountedRef.current && id === requestIdRef.current
+    // Start through a resolved promise so a loader that throws before
+    // returning its promise follows the same error-state path as an async
+    // rejection.
     Promise.resolve()
       .then(() => loaderRef.current())
-      .then((result) => {
-        // Only update state if this is still the latest request and component is mounted
-        if (mountedRef.current && currentId === requestIdRef.current) {
+      .then(
+        (result) => {
+          if (!current()) return
           setData(result)
-          setLoading(false)
-        }
-      })
-      .catch((err) => {
-        if (mountedRef.current && currentId === requestIdRef.current) {
+          setPending(false)
+        },
+        (err: unknown) => {
+          if (!current()) return
           setError(err instanceof Error ? err : new Error(String(err)))
-          setLoading(false)
-        }
-      })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled])
+          setPending(false)
+        },
+      )
+  }, [])
 
   useEffect(() => {
     mountedRef.current = true
-    execute()
+    if (trigger.enabled) {
+      start()
+    } else {
+      // Disabling the hook retires an in-flight request, so its completion
+      // cannot update state after the caller turned loading off.
+      requestIdRef.current++
+    }
     return () => {
       mountedRef.current = false
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [execute, depsVersion])
+  }, [trigger, start])
 
   const refetch = useCallback(() => {
-    execute()
-  }, [execute])
+    if (!enabled) {
+      requestIdRef.current++
+      setPending(false)
+      return
+    }
+    setPending(true)
+    setError(undefined)
+    start()
+  }, [enabled, start])
 
-  return { data, loading, error, refetch }
+  // A disabled hook is never loading, whatever the last request left behind.
+  return { data, loading: enabled && pending, error, refetch }
+}
+
+/** Whether two dependency lists are equal entry by entry, as React compares them. */
+function sameEntries(previous: readonly unknown[], next: readonly unknown[]): boolean {
+  return (
+    previous.length === next.length &&
+    previous.every((value, index) => Object.is(value, next[index]))
+  )
 }

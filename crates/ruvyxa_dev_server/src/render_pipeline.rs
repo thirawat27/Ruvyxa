@@ -27,7 +27,7 @@ use crate::html_document::{
     bootstrap_data_block, client_hydration_script, compose_localized_document, error_page,
     hmr_client_script,
 };
-use crate::render_cache::{CachedDocument, ForcedRevalidationClaim, RenderCache};
+use crate::render_cache::{CachedDocument, ForcedRevalidationClaim, RenderCache, RenderGeneration};
 use crate::router::RadixRouter;
 use crate::static_assets::{
     contained_public_asset, is_safe_relative_path, is_static_asset_request, public_asset_links,
@@ -1087,32 +1087,34 @@ async fn render_page_ssg(
     }
 
     // `revalidatePath()` named this URL. The build's HTML on disk is exactly
-    // what it asked to replace, so this one request skips it and renders fresh.
+    // what it asked to replace, so a forced request skips it and renders fresh.
     //
-    // Claimed before the single flight and never inside it: a forced request is
-    // replacing content the application declared out of date, and answering it
-    // with a render that began before that declaration would serve exactly what
-    // it invalidated. Only one request holds the claim, so the rest of a burst
-    // still coalesces.
+    // The generation is taken before the claim, and both go into the flight
+    // key. A forced request is replacing content the application declared out
+    // of date, so it must never join a render that began before that
+    // declaration — and with the generation in the key it cannot, because the
+    // declaration moved it. Forced requests used to skip the single flight
+    // entirely for that reason, so a burst for a just-revalidated URL rendered
+    // once per request.
+    let generation = state.render_cache.generation(request_path);
     let forced = state.render_cache.forced_claim(request_path).await;
-    if forced.is_some() {
-        return render_page_ssg_fresh(
-            state,
-            route,
-            request_path,
-            params,
-            styles,
-            &cache_key,
-            forced,
-        )
-        .await;
-    }
-
     single_flight_document(
         &state.single_flight,
         &state.render_cache,
+        &render_flight_key(&cache_key, generation, forced.is_some()),
         &cache_key,
-        || render_page_ssg_fresh(state, route, request_path, params, styles, &cache_key, None),
+        || {
+            render_page_ssg_fresh(
+                state,
+                route,
+                request_path,
+                params,
+                styles,
+                &cache_key,
+                forced,
+                generation,
+            )
+        },
     )
     .await
 }
@@ -1126,6 +1128,7 @@ async fn render_page_ssg_fresh(
     styles: &str,
     cache_key: &str,
     forced: Option<ForcedRevalidationClaim>,
+    generation: RenderGeneration,
 ) -> Result<CachedDocument> {
     // In production, serve the pre-rendered HTML file. Read it from disk once
     // and serve subsequent requests from the in-memory render cache — a
@@ -1197,8 +1200,19 @@ async fn render_page_ssg_fresh(
         params,
     );
 
-    let document = state.render_cache.put(cache_key.to_string(), html).await;
-    settle_forced_revalidation(state, request_path, forced, &document.html, None).await;
+    let document = state
+        .render_cache
+        .put_current(cache_key.to_string(), html, generation)
+        .await;
+    settle_forced_revalidation(
+        state,
+        request_path,
+        forced,
+        generation,
+        &document.html,
+        None,
+    )
+    .await;
     Ok(document)
 }
 
@@ -1225,27 +1239,27 @@ async fn render_page_isr(
         return Ok(cached);
     }
 
-    // A path `revalidatePath()` named renders on its own, for the reason given
-    // in `render_page_ssg`.
+    // Coalesced under the generation, for the reason given in
+    // `render_page_ssg`.
+    let generation = state.render_cache.generation(request_path);
     let forced = state.render_cache.forced_claim(request_path).await;
-    if forced.is_some() {
-        return render_page_isr_fresh(
-            state,
-            route,
-            request_path,
-            params,
-            styles,
-            &cache_key,
-            forced,
-        )
-        .await;
-    }
-
     single_flight_document(
         &state.single_flight,
         &state.render_cache,
+        &render_flight_key(&cache_key, generation, forced.is_some()),
         &cache_key,
-        || render_page_isr_fresh(state, route, request_path, params, styles, &cache_key, None),
+        || {
+            render_page_isr_fresh(
+                state,
+                route,
+                request_path,
+                params,
+                styles,
+                &cache_key,
+                forced,
+                generation,
+            )
+        },
     )
     .await
 }
@@ -1259,6 +1273,7 @@ async fn render_page_isr_fresh(
     styles: &str,
     cache_key: &str,
     forced: Option<ForcedRevalidationClaim>,
+    generation: RenderGeneration,
 ) -> Result<CachedDocument> {
     // In production, try the pre-rendered HTML file. Storing it means the first
     // background revalidation waits until the route's declared interval instead
@@ -1288,11 +1303,15 @@ async fn render_page_isr_fresh(
 
     // No cached version — render synchronously (blocking fallback)
     let html = render_isr_background(state, route, request_path, params, styles).await?;
-    let document = state.render_cache.put(cache_key.to_string(), html).await;
+    let document = state
+        .render_cache
+        .put_current(cache_key.to_string(), html, generation)
+        .await;
     settle_forced_revalidation(
         state,
         request_path,
         forced,
+        generation,
         &document.html,
         Some(isr_window(route.render.revalidate)),
     )
@@ -1551,6 +1570,7 @@ impl Drop for RenderLeader {
 async fn single_flight_document<F, Fut>(
     flight: &Arc<RenderSingleFlight>,
     cache: &RenderCache,
+    flight_key: &str,
     cache_key: &str,
     render: F,
 ) -> Result<CachedDocument>
@@ -1558,7 +1578,7 @@ where
     F: Fn() -> Fut,
     Fut: std::future::Future<Output = Result<CachedDocument>>,
 {
-    match flight.claim(cache_key) {
+    match flight.claim(flight_key) {
         RenderClaim::Follower(updates) => {
             if let Some(document) = await_shared_document(updates, cache, cache_key).await {
                 return Ok(document);
@@ -1573,6 +1593,17 @@ where
             rendered
         }
     }
+}
+
+/// The single-flight key for a render of `cache_key` begun at `generation`.
+///
+/// The generation is part of it so a request arriving after an invalidation
+/// never joins a render that began before it: that render's document is the
+/// one the invalidation discarded. Forced and ordinary renders are kept apart
+/// as well, because only a forced one skips the stored document.
+fn render_flight_key(cache_key: &str, generation: RenderGeneration, forced: bool) -> String {
+    let kind = if forced { "forced" } else { "render" };
+    format!("{cache_key}\u{0}{kind}\u{0}{}", generation.stamp())
 }
 
 /// Wait for the render that claimed this key, or `None` if it produced nothing
@@ -1609,6 +1640,9 @@ fn spawn_isr_revalidation(
     let revalidate_params = params.clone();
     let revalidate_styles = styles.to_string();
     let revalidate_key = cache_key.to_string();
+    // Before the render, so an invalidation that lands while it runs keeps its
+    // result out of the cache and out of the shared store.
+    let generation = state.render_cache.generation(request_path);
 
     tokio::spawn(async move {
         // Held for the whole task so the slot is released however the task
@@ -1631,6 +1665,15 @@ fn spawn_isr_revalidation(
             // the document this render replaced. That is the arrangement
             // `cache.handler` exists to fix, and the forced path was the only
             // one that ever wrote anything another instance could read.
+            //
+            // Skipped when an invalidation landed during the render: publishing
+            // it would hand every instance the document that was just
+            // declared out of date. The check and the write are not atomic, so
+            // an invalidation in between can still be overtaken — the window
+            // is the write itself rather than the whole render.
+            if !revalidate_state.render_cache.is_current(generation) {
+                return;
+            }
             if revalidate_state.config.data_cache_handler.is_some() {
                 write_document_through_handler(
                     &revalidate_state,
@@ -1643,7 +1686,7 @@ fn spawn_isr_revalidation(
             }
             revalidate_state
                 .render_cache
-                .put(revalidate_key, html)
+                .put_current(revalidate_key, html, generation)
                 .await;
         }
     });
@@ -1742,12 +1785,19 @@ async fn settle_forced_revalidation(
     state: &AppState,
     request_path: &str,
     claim: Option<ForcedRevalidationClaim>,
+    generation: RenderGeneration,
     html: &Arc<str>,
     window: Option<u64>,
 ) {
     let Some(claim) = claim else {
         return;
     };
+    // A newer invalidation landed while this rendered. Publishing it would
+    // replace the store's and the build's copy with what that invalidation
+    // discarded, and the claim it carries is no longer the path's own.
+    if !state.render_cache.is_current(generation) {
+        return;
+    }
 
     // The project's store first, and awaited: `revalidatePath()` answered a
     // request that told its caller the old document is gone, so losing this
@@ -1814,9 +1864,14 @@ async fn store_prerendered_html(
     prerender_dir: &Path,
     request_path: &str,
     cache_key: &str,
+    generation: RenderGeneration,
 ) -> Option<CachedDocument> {
     let html = read_prerendered_html(prerender_dir, request_path).await?;
-    Some(render_cache.put(cache_key.to_string(), html).await)
+    Some(
+        render_cache
+            .put_current(cache_key.to_string(), html, generation)
+            .await,
+    )
 }
 
 /// The stored document for this path: the project's store first, then the build.
@@ -1857,13 +1912,19 @@ async fn store_document(
     strategy: RenderStrategy,
     revalidate: Option<u64>,
 ) -> Option<(CachedDocument, bool)> {
+    // Before either read: a `revalidatePath()` that lands while the document
+    // is being fetched must keep the copy it invalidated out of the cache.
+    let generation = state.render_cache.generation(request_path);
     if state.config.data_cache_handler.is_some()
         && let Some((html, refresh)) = serve_stored_document(
             read_document_through_handler(state, request_path, revalidate).await,
             strategy,
         )
     {
-        let document = state.render_cache.put(cache_key.to_string(), html).await;
+        let document = state
+            .render_cache
+            .put_current(cache_key.to_string(), html, generation)
+            .await;
         return Some((document, refresh));
     }
     store_prerendered_html(
@@ -1871,6 +1932,7 @@ async fn store_document(
         &state.config.prerender_dir,
         request_path,
         cache_key,
+        generation,
     )
     .await
     .map(|document| (document, false))
@@ -2014,6 +2076,7 @@ async fn render_page_csr(
     if let Some(cached) = state.render_cache.get_document(&cache_key).await {
         return Ok(cached);
     }
+    let generation = state.render_cache.generation(request_path);
     let forced = state.render_cache.forced_claim(request_path).await;
 
     // In production, serve the pre-rendered CSR shell. The disk read is cached
@@ -2067,8 +2130,19 @@ async fn render_page_csr(
         // Cached rather than per-request: the claim is retired below only once
         // the build's shell has been replaced, and the fresh shell answers the
         // requests that arrive before then.
-        let document = state.render_cache.put(cache_key, shell).await;
-        settle_forced_revalidation(state, request_path, forced, &document.html, None).await;
+        let document = state
+            .render_cache
+            .put_current(cache_key, shell, generation)
+            .await;
+        settle_forced_revalidation(
+            state,
+            request_path,
+            forced,
+            generation,
+            &document.html,
+            None,
+        )
+        .await;
         Ok(document)
     } else {
         // Not cache-backed: the shell is built for this request only, so there
@@ -2093,27 +2167,27 @@ async fn render_page_ppr(
         return Ok(cached);
     }
 
-    // A path `revalidatePath()` named renders on its own, for the reason given
-    // in `render_page_ssg`.
+    // Coalesced under the generation, for the reason given in
+    // `render_page_ssg`.
+    let generation = state.render_cache.generation(request_path);
     let forced = state.render_cache.forced_claim(request_path).await;
-    if forced.is_some() {
-        return render_page_ppr_fresh(
-            state,
-            route,
-            request_path,
-            params,
-            styles,
-            &cache_key,
-            forced,
-        )
-        .await;
-    }
-
     single_flight_document(
         &state.single_flight,
         &state.render_cache,
+        &render_flight_key(&cache_key, generation, forced.is_some()),
         &cache_key,
-        || render_page_ppr_fresh(state, route, request_path, params, styles, &cache_key, None),
+        || {
+            render_page_ppr_fresh(
+                state,
+                route,
+                request_path,
+                params,
+                styles,
+                &cache_key,
+                forced,
+                generation,
+            )
+        },
     )
     .await
 }
@@ -2127,6 +2201,7 @@ async fn render_page_ppr_fresh(
     styles: &str,
     cache_key: &str,
     forced: Option<ForcedRevalidationClaim>,
+    generation: RenderGeneration,
 ) -> Result<CachedDocument> {
     // In production, serve the pre-rendered PPR shell. The cache lookup above
     // must come first: reading the shell from disk before consulting the cache
@@ -2200,8 +2275,19 @@ async fn render_page_ppr_fresh(
         params,
     );
 
-    let document = state.render_cache.put(cache_key.to_string(), html).await;
-    settle_forced_revalidation(state, request_path, forced, &document.html, None).await;
+    let document = state
+        .render_cache
+        .put_current(cache_key.to_string(), html, generation)
+        .await;
+    settle_forced_revalidation(
+        state,
+        request_path,
+        forced,
+        generation,
+        &document.html,
+        None,
+    )
+    .await;
     Ok(document)
 }
 
@@ -2294,6 +2380,7 @@ async fn render_page_pooled(
     // only "do not pre-render this", so the page was rendered once per process
     // and every later visitor got that first document, timestamps and all.
     let cache_key = render_cache::ssr_cache_key(request.path, params);
+    let generation = state.render_cache.generation(request.path);
     let cacheable = request.form_action.is_none() && !route.render.force_dynamic;
     if cacheable && let Some(cached) = state.render_cache.get_document(&cache_key).await {
         // A document the render cache holds was allowed in, which is the same
@@ -2305,21 +2392,32 @@ async fn render_page_pooled(
     // seen to read request state would only make a burst wait out one render
     // before every caller rendered anyway.
     if !cacheable || state.single_flight.renders_request_scoped(&route.path) {
-        return render_page_pooled_fresh(state, route, request, params, styles, &cache_key).await;
+        return render_page_pooled_fresh(
+            state, route, request, params, styles, &cache_key, generation,
+        )
+        .await;
     }
 
-    match state.single_flight.claim(&cache_key) {
+    match state
+        .single_flight
+        .claim(&render_flight_key(&cache_key, generation, false))
+    {
         RenderClaim::Follower(updates) => {
             if let Some(document) =
                 await_shared_document(updates, &state.render_cache, &cache_key).await
             {
                 return Ok(RenderedPage::shared(document));
             }
-            render_page_pooled_fresh(state, route, request, params, styles, &cache_key).await
+            render_page_pooled_fresh(
+                state, route, request, params, styles, &cache_key, generation,
+            )
+            .await
         }
         RenderClaim::Leader(leader) => {
-            let page =
-                render_page_pooled_fresh(state, route, request, params, styles, &cache_key).await;
+            let page = render_page_pooled_fresh(
+                state, route, request, params, styles, &cache_key, generation,
+            )
+            .await;
             match &page {
                 // Published under exactly the condition the document was stored
                 // under. A request-scoped render is one visitor's page.
@@ -2339,6 +2437,7 @@ async fn render_page_pooled_fresh(
     params: &RouteParams,
     styles: &str,
     cache_key: &str,
+    generation: RenderGeneration,
 ) -> Result<RenderedPage> {
     // The page source is deliberately not read here. Confirming the default
     // export is route validation's job (`ruvyxa check`, and `validate_app` on
@@ -2448,7 +2547,10 @@ async fn render_page_pooled_fresh(
     // Cache the fully rendered page for subsequent requests, and serve the very
     // allocation that was stored.
     Ok(RenderedPage::shared(
-        state.render_cache.put(cache_key.to_string(), html).await,
+        state
+            .render_cache
+            .put_current(cache_key.to_string(), html, generation)
+            .await,
     ))
 }
 
@@ -2803,7 +2905,11 @@ pub(crate) async fn render_server_action_pooled(
     }
 
     if let (Some(runtime), Some(event)) = (&state.realtime, realtime_event) {
-        let _ = runtime.tx.send(event);
+        let _ = runtime
+            .tx
+            .send(Arc::new(crate::realtime_endpoints::RealtimeEvent::new(
+                event,
+            )));
     }
 
     Ok(with_security_headers(http_response))
@@ -4016,8 +4122,12 @@ mod tests {
     /// would each start a render of their own — which is what the count is
     /// supposed to be measuring the absence of.
     async fn wait_for_waiters(flight: &Arc<RenderSingleFlight>, expected: usize) {
+        wait_for_waiters_on(flight, BURST_KEY, expected).await;
+    }
+
+    async fn wait_for_waiters_on(flight: &Arc<RenderSingleFlight>, key: &str, expected: usize) {
         tokio::time::timeout(Duration::from_secs(10), async {
-            while flight.waiting(BURST_KEY) < expected {
+            while flight.waiting(key) < expected {
                 tokio::task::yield_now().await;
             }
         })
@@ -4075,7 +4185,7 @@ mod tests {
             let renders = Arc::clone(&renders);
             let release = Arc::clone(&release);
             burst.spawn(async move {
-                single_flight_document(&flight, &cache, BURST_KEY, || async {
+                single_flight_document(&flight, &cache, BURST_KEY, BURST_KEY, || async {
                     renders.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let _permit = release.acquire().await.unwrap();
                     Ok(cache.put(BURST_KEY.to_string(), html.to_string()).await)
@@ -4105,6 +4215,61 @@ mod tests {
         }
     }
 
+    /// A burst of forced requests for a just-revalidated URL costs one render,
+    /// and no request after a newer revalidation joins it.
+    ///
+    /// Forced requests skipped the single flight, because joining a render
+    /// begun before the `revalidatePath()` would serve what it invalidated —
+    /// so every request in the burst rendered. The flight key carries the
+    /// render generation instead, which the revalidation moves.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn forced_renders_coalesce_within_one_generation_only() {
+        let cache = Arc::new(RenderCache::new(16, 60));
+        let flight = Arc::new(RenderSingleFlight::default());
+        let renders = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        cache.revalidate_path("/pricing").await;
+        let forced_key = render_flight_key(BURST_KEY, cache.generation("/pricing"), true);
+
+        let mut burst = tokio::task::JoinSet::new();
+        for _ in 0..BURST {
+            let (cache, flight, renders, release, key) = (
+                Arc::clone(&cache),
+                Arc::clone(&flight),
+                Arc::clone(&renders),
+                Arc::clone(&release),
+                forced_key.clone(),
+            );
+            burst.spawn(async move {
+                single_flight_document(&flight, &cache, &key, BURST_KEY, || async {
+                    renders.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let _permit = release.acquire().await.unwrap();
+                    Ok(cache.put(BURST_KEY.to_string(), "fresh".to_string()).await)
+                })
+                .await
+            });
+        }
+        wait_for_waiters_on(&flight, &forced_key, BURST - 1).await;
+
+        cache.revalidate_path("/pricing").await;
+        assert_ne!(
+            render_flight_key(BURST_KEY, cache.generation("/pricing"), true),
+            forced_key,
+            "a request after a newer revalidation must not join the older render"
+        );
+        assert_ne!(
+            render_flight_key(BURST_KEY, cache.generation("/pricing"), false),
+            render_flight_key(BURST_KEY, cache.generation("/pricing"), true),
+            "a forced render skips the stored document, so it is not shared with one that may not"
+        );
+
+        release.add_permits(BURST);
+        while let Some(joined) = burst.join_next().await {
+            joined.unwrap().expect("every caller must be answered");
+        }
+        assert_eq!(renders.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
     /// A render that fails must release its claim, not strand the burst.
     ///
     /// This is the failure mode a single-flight introduces if the claim is only
@@ -4125,7 +4290,7 @@ mod tests {
             let renders = Arc::clone(&renders);
             let release = Arc::clone(&release);
             burst.spawn(async move {
-                single_flight_document(&flight, &cache, BURST_KEY, || async {
+                single_flight_document(&flight, &cache, BURST_KEY, BURST_KEY, || async {
                     renders.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let _permit = release.acquire().await.unwrap();
                     Err(RuvyxaError::Message("render failed".to_string()))
@@ -4278,7 +4443,14 @@ mod tests {
         let cache = RenderCache::new(8, 60);
         let cache_key = "csr:ssr:/pricing";
 
-        let first = store_prerendered_html(&cache, prerender_dir, "/pricing", cache_key).await;
+        let first = store_prerendered_html(
+            &cache,
+            prerender_dir,
+            "/pricing",
+            cache_key,
+            cache.generation("/pricing"),
+        )
+        .await;
         assert_eq!(
             first.as_ref().map(|document| document.html.as_ref()),
             Some("<h1>pricing</h1>")
@@ -4385,9 +4557,15 @@ mod tests {
         let cache = RenderCache::new(8, 60);
 
         assert!(
-            store_prerendered_html(&cache, temp.path(), "/absent", "ppr:ssr:/absent")
-                .await
-                .is_none()
+            store_prerendered_html(
+                &cache,
+                temp.path(),
+                "/absent",
+                "ppr:ssr:/absent",
+                cache.generation("/absent"),
+            )
+            .await
+            .is_none()
         );
         assert_eq!(cache.get("ppr:ssr:/absent").await, None);
     }

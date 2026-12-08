@@ -380,8 +380,13 @@ fn find_node_env_conditional(
             // braces; for an `else if` chain it is the chain itself, which is
             // already a complete statement — so nothing is spliced and the
             // remaining branches keep their own conditions.
+            //
+            // With no `else`, nothing survives — but the guard may sit where a
+            // statement is *required* (after `else`, under a brace-less
+            // `if`), so it becomes an empty block rather than nothing. Nothing
+            // left `else` dangling and the next statement became its branch.
             match clause.kind {
-                ElseClause::None => String::new(),
+                ElseClause::None => "{}".to_string(),
                 ElseClause::Block { open, close } => source[open..=close].to_string(),
                 ElseClause::Chain { at } => source[at..end].to_string(),
             }
@@ -1095,6 +1100,56 @@ function checkDCE() {
         assert!(folded.contains("const y = 2"), "{folded}");
         minify_javascript(&folded, false, EsTarget::EsNext)
             .expect("the folded else branch must still parse");
+    }
+
+    /// The top-level statements of `source`, as oxc reads them, with the
+    /// assertion that it parses at all.
+    fn top_level_statement_kinds(source: &str) -> Vec<String> {
+        let allocator = Allocator::default();
+        let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "the folded output must parse: {source}\n{:?}",
+            parsed.diagnostics
+        );
+        parsed
+            .program
+            .body
+            .iter()
+            .map(|statement| {
+                let span = oxc::span::GetSpan::span(statement);
+                source[span.start as usize..span.end as usize].to_string()
+            })
+            .collect()
+    }
+
+    /// A dropped guard that sits where a statement is required must leave a
+    /// statement behind.
+    ///
+    /// The false fold with no `else` used to splice in nothing. After `else`
+    /// that left the keyword dangling, so the *next* statement became the else
+    /// branch — `console.log('ALWAYS_RUNS')` ran only when `x` was falsy — and
+    /// before a closing brace it did not parse at all. Under a brace-less
+    /// parent `if` the same thing captured the following statement.
+    #[test]
+    fn a_dropped_guard_in_statement_position_leaves_an_empty_block() {
+        let after_else = "if (x) { a() } else if (process.env.NODE_ENV !== 'production') { warn() }\nconsole.log('ALWAYS_RUNS');\n";
+        let out = fold_production_node_env(after_else);
+        assert!(!out.contains("warn()"), "{out}");
+        let statements = top_level_statement_kinds(&out);
+        assert_eq!(statements.len(), 2, "{out}");
+        assert_eq!(statements[1], "console.log('ALWAYS_RUNS');", "{out}");
+
+        let before_brace = "function f(x) { if (x) { a() } else if (process.env.NODE_ENV !== 'production') { warn() } }\n";
+        top_level_statement_kinds(&fold_production_node_env(before_brace));
+
+        let braceless_parent =
+            "if (a) if (process.env.NODE_ENV !== 'production') { warn() }\nnext();\n";
+        let out = fold_production_node_env(braceless_parent);
+        assert!(!out.contains("warn()"), "{out}");
+        let statements = top_level_statement_kinds(&out);
+        assert_eq!(statements.len(), 2, "{out}");
+        assert_eq!(statements[1], "next();", "{out}");
     }
 
     #[test]

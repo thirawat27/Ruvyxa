@@ -119,6 +119,12 @@ kill โดยไม่มีอะไรใน log บน Node connection ท�
 `RUVYXA_HEADERS_TIMEOUT` เพราะ `headersTimeout` ของ Node เองไม่ทำงานกับรูปแบบนี้ ส่วน Bun ปิดเอง และ Deno
 ไม่มี API ให้ทำ — deployment ของ Deno ที่เปิดสู่อินเทอร์เน็ตโดยตรงจึงควรมี reverse proxy ด้านหน้า
 
+**Request body** เซิร์ฟเวอร์ self-hosted อ่าน request body ให้ครบก่อนจองช่อง render client
+ที่อัปโหลดช้าจึงถือไว้แค่ connection ไม่ได้ยึดช่องที่ผู้เข้าชมคนอื่นต้องใช้ body ต้องมาครบภายใน `RUVYXA_BODY_TIMEOUT`
+มิลลิวินาที (ค่าปริยาย 60000) และหยุดส่งระหว่าง chunk ได้ไม่เกิน `RUVYXA_BODY_IDLE_TIMEOUT` (ค่าปริยาย 15000)
+เกินกว่านั้นจะตอบ `408` และปิด connection ส่วน body ที่ buffer พร้อมกันได้มีไม่เกิน `RUVYXA_MAX_BODY_READS`
+(ค่าปริยายคือ concurrency บวกขนาดคิว) เกินนั้นจะตอบ `503` เพื่อจำกัดหน่วยความจำที่อัปโหลดค้างอยู่ใช้
+
 **Health** `GET /__ruvyxa/health` ตอบ `{"status":"ok","host":"<runtime>"}` พร้อม `no-store` ขณะที่
 process ยังให้บริการ และตอบ `503` พร้อม `{"status":"draining"}` กับ `Retry-After` เมื่อได้รับสัญญาณ shutdown
 แล้ว — orchestrator จึงหยุดส่งทราฟฟิกไปยัง process ที่เริ่มปิดตัวแล้ว แทนที่จะส่งงานที่มันกำลังจะปฏิเสธ `HEAD` ตอบ status

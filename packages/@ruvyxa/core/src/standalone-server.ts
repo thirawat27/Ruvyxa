@@ -982,13 +982,11 @@ function overloaded(reason) {
  * Take a render slot, build the request, run the handler, and give the slot
  * back.
  *
- * The request is built *inside* the slot rather than handed in already made,
- * because on the Node transport making one means reading the body off the
- * socket: \`node:http\` gives a stream and \`new Request\` needs bytes. That read
- * ran before admission, so the controller did not bound the one path in this
- * program that allocates per request — 200 concurrent uploads were 200 buffers
- * on the heap, while the Bun and Deno deployments of the same artifact refused
- * them after four. What is admitted is the work, not the \`Request\`.
+ * The Node transport reads a request body *before* calling this, under its own
+ * deadlines and its own cap on concurrent reads (\`MAX_BODY_READS\`). Reading it
+ * with a slot in hand bounded the buffers, but let a client trickling its
+ * upload hold a render slot with no deadline at all, since the render deadline
+ * below only starts when the handler does. What is admitted is the render.
  *
  * The slot is released when the **response** exists, not when its body has
  * finished — the same boundary the render deadline uses, and for a sharper
@@ -1131,8 +1129,8 @@ function applySecurityHeaders(res) {
 //
 // So: the maximum of what any endpoint may allow, which bounds the allocation
 // without overriding anyone's limit — every request still meets its own, one
-// layer in. What bounds the *number* of buffers is admission, which is why the
-// read happens inside \`handleAdmitted\` and not before it.
+// layer in. What bounds the *number* of buffers is \`MAX_BODY_READS\`, and what
+// bounds how long one may take is \`BODY_TIMEOUT_MS\`/\`BODY_IDLE_TIMEOUT_MS\`.
 const RSC_ACTION_BODY_LIMIT = 4 * 1024 * 1024;
 const configuredLimit = (value, fallback) =>
   Number.isInteger(value) && value > 0 ? value : fallback;
@@ -1187,25 +1185,110 @@ function sendStatic(req, res, plan) {
 }
 
 class RequestBodyTooLarge extends Error {}
+class RequestBodyTimedOut extends Error {}
+class InvalidRequestTarget extends Error {}
 
-async function readRequestBody(req) {
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
-    total += bytes.length;
-    // Stop reading rather than finish buffering and reject afterwards: the
-    // point of the limit is to bound what one request can allocate.
-    if (total > REQUEST_BODY_LIMIT) throw new RequestBodyTooLarge();
-    chunks.push(bytes);
-  }
-  return Buffer.concat(chunks);
+/**
+ * How long a body may take to arrive: in total, and between two chunks.
+ *
+ * The body is read *before* a render slot is asked for (see below), so these
+ * are what bound a slow upload now — and nothing did before: the render
+ * deadline started once the body had arrived, and Node's own
+ * \`requestTimeout\` does not fire reliably (see \`armHandshakeDeadline\`). A
+ * client that sent its headers and then trickled, or stopped, held whatever
+ * it held for as long as it liked.
+ */
+const BODY_TIMEOUT_MS = positiveNumber('RUVYXA_BODY_TIMEOUT', 60_000);
+const BODY_IDLE_TIMEOUT_MS = positiveNumber('RUVYXA_BODY_IDLE_TIMEOUT', 15_000);
+
+/**
+ * How many bodies may be buffering at once.
+ *
+ * Reading happens outside admission so that an upload still arriving cannot
+ * hold a render slot; this is what keeps that from becoming the unbounded heap
+ * admission used to prevent. The default is every slot plus every queue
+ * place — the number of requests this server is willing to hold at all.
+ */
+const MAX_BODY_READS = MAX_CONCURRENT_RENDERS === 0
+  ? 0
+  : positiveNumber('RUVYXA_MAX_BODY_READS', MAX_CONCURRENT_RENDERS + MAX_QUEUED_RENDERS);
+let bodyReads = 0;
+
+function readRequestBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let idle;
+    const fail = (error) => {
+      cleanup();
+      // Stop reading rather than finish buffering and reject afterwards: the
+      // point of both limits is to bound what one request can hold.
+      req.pause();
+      reject(error);
+    };
+    const overall = setTimeout(() => fail(new RequestBodyTimedOut()), BODY_TIMEOUT_MS);
+    const armIdle = () => {
+      clearTimeout(idle);
+      idle = setTimeout(() => fail(new RequestBodyTimedOut()), BODY_IDLE_TIMEOUT_MS);
+    };
+    const onData = (chunk) => {
+      const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+      total += bytes.length;
+      if (total > REQUEST_BODY_LIMIT) {
+        fail(new RequestBodyTooLarge());
+        return;
+      }
+      chunks.push(bytes);
+      armIdle();
+    };
+    const onEnd = () => {
+      cleanup();
+      resolve(Buffer.concat(chunks));
+    };
+    const onError = (error) => fail(error);
+    const onAborted = () => fail(new RequestBodyTimedOut());
+    function cleanup() {
+      clearTimeout(overall);
+      clearTimeout(idle);
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onError);
+      req.off('aborted', onAborted);
+    }
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.on('aborted', onAborted);
+    armIdle();
+  });
+}
+
+/**
+ * The URL a request is handed to the application as.
+ *
+ * Built as origin plus target, never \`new URL(target, base)\`: a target that
+ * begins with \`//\` is a scheme-relative URL to the WHATWG parser, so
+ * \`GET //attacker.example/x\` became a \`request.url\` on \`attacker.example\` —
+ * and every origin check, redirect, and absolute link built from it trusted
+ * that host. The Host header is checked to be an authority for the same
+ * reason: \`attacker.example/x?\` would otherwise move the path.
+ */
+const AUTHORITY = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\\.?|\\[[0-9A-Fa-f:.]+\\])(?::\\d{1,5})?$/;
+
+function requestUrl(req) {
+  const host = req.headers.host || 'localhost';
+  if (!AUTHORITY.test(host)) throw new InvalidRequestTarget();
+  const target = String(req.url ?? '/');
+  if (!target.startsWith('/')) throw new InvalidRequestTarget();
+  // Collapse a run of leading slashes to one, so the target can only ever be a
+  // path on this origin.
+  return new URL(\`http://\${host}\${target.replace(/^\\/+/, '/')}\`);
 }
 
 const server = createServer(async (req, res) => {
   applySecurityHeaders(res);
   try {
-    const url = new URL(req.url, \`http://\${req.headers.host || 'localhost'}\`);
+    const url = requestUrl(req);
     const isRead = req.method === 'GET' || req.method === 'HEAD';
 
     // Ahead of everything: a probe that queues behind the renders it exists to
@@ -1257,19 +1340,38 @@ const server = createServer(async (req, res) => {
       if (value) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
     }
     attributeToPeer(headers, req.socket?.remoteAddress);
-    // The body is read with a slot in hand, which is what makes
-    // MAX_CONCURRENT_RENDERS bound it: reading first meant a burst larger than
-    // the machine became a heap holding every upload at once, before anything
-    // had asked whether there was anywhere to put them. A caller refused here
-    // is refused before it has finished sending, and the unread remainder is
-    // discarded by \`node:http\` rather than buffered by this program.
-    const response = await handleAdmitted(async () => {
-      const requestInit = { method: req.method, headers };
-      if (!isRead) {
-        requestInit.body = await readRequestBody(req);
+    // The body is read *before* a render slot is asked for. It used to be read
+    // with the slot in hand, which bounded the buffers by admission — and let a
+    // client that sent headers and then trickled its body hold a render slot
+    // for as long as it liked, since the render deadline only starts once the
+    // body is in. A few stalled uploads answered every page with 503. Now the
+    // read has its own deadlines (\`BODY_TIMEOUT_MS\`, \`BODY_IDLE_TIMEOUT_MS\`)
+    // and its own cap on how many may buffer at once (\`MAX_BODY_READS\`), and
+    // a slot is only ever held by work that can run.
+    const requestInit = { method: req.method, headers };
+    if (!isRead) {
+      if (MAX_BODY_READS !== 0 && bodyReads >= MAX_BODY_READS) {
+        const refusal = overloaded(
+          \`refused \${url.pathname}: \${MAX_BODY_READS} request bodies already buffering\`,
+        );
+        res.statusCode = refusal.status;
+        for (const [key, value] of refusal.headers.entries()) res.setHeader(key, value);
+        // The body is still in flight, and it will not be read.
+        res.setHeader('connection', 'close');
+        res.end(await refusal.text());
+        return;
       }
-      return new Request(url.toString(), requestInit);
-    }, url.pathname);
+      bodyReads += 1;
+      try {
+        requestInit.body = await readRequestBody(req);
+      } finally {
+        bodyReads -= 1;
+      }
+    }
+    const response = await handleAdmitted(
+      async () => new Request(url.toString(), requestInit),
+      url.pathname,
+    );
 
     if (response.status === 404 && isRead) {
       const plan = staticResponsePlan(url.pathname, req.headers.range, {
@@ -1357,6 +1459,18 @@ const server = createServer(async (req, res) => {
       res.end('Request body is too large');
       return;
     }
+    if (error instanceof RequestBodyTimedOut || error instanceof InvalidRequestTarget) {
+      const timedOut = error instanceof RequestBodyTimedOut;
+      if (!res.headersSent) {
+        res.statusCode = timedOut ? 408 : 400;
+        res.setHeader('content-type', 'text/plain; charset=utf-8');
+        res.setHeader('cache-control', 'no-store');
+        // Whatever is left of the body is still on the socket; see the 413.
+        res.setHeader('connection', 'close');
+      }
+      res.end(timedOut ? 'Request Timeout' : 'Bad Request');
+      return;
+    }
     log('error', 'request failed', {
       error: error instanceof Error ? error.message : String(error),
     });
@@ -1379,6 +1493,11 @@ server.keepAliveTimeout = positiveNumber('RUVYXA_KEEP_ALIVE_TIMEOUT', 65_000);
 // Must exceed keepAliveTimeout, or Node can time out the headers of a request
 // arriving on a connection it was still willing to keep.
 server.headersTimeout = positiveNumber('RUVYXA_HEADERS_TIMEOUT', server.keepAliveTimeout + 5_000);
+// The whole request — headers and body — may take no longer than the body's
+// own deadline plus the header window. Node's default is five minutes, and
+// \`readRequestBody\` is what actually enforces the bound (see below); this is
+// the runtime's backstop, set to agree with it rather than to outlast it.
+server.requestTimeout = BODY_TIMEOUT_MS + server.headersTimeout;
 
 /**
  * Enforce that header deadline, because Node does not.

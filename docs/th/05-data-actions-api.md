@@ -201,8 +201,38 @@ export default function Dashboard() {
   ตัดเพียงช่องว่างหัวท้ายและเครื่องหมายคำพูดหนึ่งชั้น ส่วนการ percent-decode เป็นหน้าที่ของคุณ เพราะไม่ใช่ทุก cookie
   ที่เข้ารหัสไว้ และการ decode ค่าที่ไม่ได้เข้ารหัสจะ throw
 - `headers()` คืน `Headers` มาตรฐานแบบอ่านอย่างเดียว `get`, `has` และการวนลูปทำงานเหมือนบน `Request`
-- `draftMode()` บอกว่ามี cookie `__ruvyxa_draft` อยู่หรือไม่ ให้ตั้งค่าจาก API route หลังตรวจ secret ที่ CMS
-  ของคุณใช้ร่วมกับแอปแล้ว
+- `draftMode()` บอกว่า request มี cookie `__ruvyxa_draft` ที่ลงลายเซ็นถูกต้องหรือไม่ ดู
+  [Draft mode](#draft-mode)
+
+### Draft mode
+
+Draft mode คือ cookie ที่ลงลายเซ็นแล้ว ไม่ใช่แค่ cookie ที่มีอยู่ ตั้ง `RUVYXA_DRAFT_SECRET` (อย่างน้อย 32 ตัวอักษร) ใน
+environment ของเซิร์ฟเวอร์ — และใน `.env` สำหรับ `ruvyxa dev` — แล้วออก cookie จาก API route หลังตรวจ
+secret ที่ CMS ของคุณใช้ร่วมกับแอปแล้ว:
+
+```ts
+// app/api/draft/route.ts
+import { clearDraftModeCookie, createDraftModeCookie } from 'ruvyxa/server'
+
+export const GET = async ({ request }: { request: Request }) => {
+  const url = new URL(request.url)
+  if (url.searchParams.get('token') !== process.env.CMS_PREVIEW_TOKEN) {
+    return new Response('Invalid token', { status: 401 })
+  }
+  const cookie = await createDraftModeCookie({ maxAge: 60 * 60 })
+  return new Response(null, { status: 307, headers: { location: '/', 'set-cookie': cookie } })
+}
+
+export const DELETE = () =>
+  new Response(null, { status: 204, headers: { 'set-cookie': clearDraftModeCookie() } })
+```
+
+ค่าของ cookie คือ `v1.<expiry>.<HMAC-SHA256>` ทุก host ตรวจลายเซ็น (ด้วย `crypto.subtle` จึงใช้ได้ทั้ง Node,
+Bun, Deno และ edge runtime) และวันหมดอายุก่อนเริ่ม render cookie ที่เขียนเอง ลงลายเซ็นด้วย secret อื่น
+หรือหมดอายุแล้ว จะไม่เปิด draft mode ถ้าไม่ได้ตั้ง secret ไว้ draft mode จะปิดสำหรับทุก request
+และเซิร์ฟเวอร์จะเตือนใน log ครั้งแรกที่มี draft cookie เข้ามา ส่วน `createDraftModeCookie()` จะ throw แทนการออก
+cookie ที่ไม่มีใครยอมรับ ตัวเลือก: `maxAge` (วินาที ค่าเริ่มต้นหนึ่งชั่วโมง), `sameSite` (ค่าเริ่มต้น `Lax`; ใช้ `None`
+เมื่อ CMS แสดง preview ใน iframe ข้าม origin) และ `secure` (ค่าเริ่มต้น `true`)
 
 ### การเรียกเหล่านี้เปลี่ยนวิธี cache หน้า
 

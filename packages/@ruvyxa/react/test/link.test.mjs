@@ -392,3 +392,26 @@ describe('the clicks Link has always declined', () => {
     assert.equal(result.prevented, 0)
   })
 })
+
+/**
+ * A fragment on the page already showing is the browser's to follow.
+ *
+ * `<Link href="#section">` resolved to an internal URL, so the click was
+ * prevented and handed to the router, which re-rendered the route and scrolled
+ * to the top — the opposite of what an in-page anchor is for. The browser
+ * already scrolls to the target, pushes history, and fires `hashchange`.
+ */
+describe('a same-document fragment link', () => {
+  for (const href of ['#section', '/#section']) {
+    it(`leaves ${href} to the browser`, async () => {
+      const result = await clickLink({ href })
+      assert.equal(result.prevented, 0, 'the browser must follow an in-page anchor itself')
+      assert.deepEqual(result.assigned, [])
+    })
+  }
+
+  it('still takes over a fragment on another page', async () => {
+    const result = await clickLink({ href: '/about#team' })
+    assert.equal(result.prevented, 1)
+  })
+})

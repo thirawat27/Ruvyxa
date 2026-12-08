@@ -188,11 +188,57 @@ pub(crate) fn request_method_allows_body(method: &str) -> bool {
 ///
 /// `handle_request` routes on the canonical form and hands over the same one,
 /// so `//api/x` cannot slip past a `proxy.matcher` written for `/api/x`.
+///
+/// The canonical path is *decoded*, and the worker parses what it receives as
+/// a URL, so each segment is percent-encoded again on the way out. Sent raw, a
+/// decoded `?` or `#` ended the path early (`/a%3Fb` arrived as path `/a`,
+/// query `b`), and a literal `%2e%2e` segment — from `%252e%252e` — was a dot
+/// segment to the URL parser and climbed to the parent. Encoding everything
+/// outside `pchar` keeps the path the worker sees the one routing resolved,
+/// and `split_wire_target` decodes it back to the same canonical form when a
+/// handler forwards the request unchanged.
 pub(crate) fn wire_target(request_path: &str, request_target: &str) -> String {
+    let path = encode_canonical_path(request_path);
     match request_target.split_once('?') {
-        Some((_, query)) => format!("{request_path}?{query}"),
-        None => request_path.to_string(),
+        Some((_, query)) => format!("{path}?{query}"),
+        None => path,
     }
+}
+
+/// Percent-encode every byte of a canonical path that is not a `pchar`
+/// (RFC 3986 unreserved, sub-delims, `:` or `@`), keeping the `/` separators.
+fn encode_canonical_path(path: &str) -> String {
+    use std::fmt::Write as _;
+    let mut encoded = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        let literal = byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'/' | b'-'
+                    | b'.'
+                    | b'_'
+                    | b'~'
+                    | b'!'
+                    | b'$'
+                    | b'&'
+                    | b'\''
+                    | b'('
+                    | b')'
+                    | b'*'
+                    | b'+'
+                    | b','
+                    | b';'
+                    | b'='
+                    | b':'
+                    | b'@'
+            );
+        if literal {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
 }
 
 /// A request as it stands between the stages `handle_request` runs: the pieces
@@ -406,6 +452,37 @@ mod tests {
                 wire_target(&canonical, &format!("{target}?page=2&q=a%20b")),
                 format!("{expected}?page=2&q=a%20b")
             );
+        }
+    }
+
+    /// The canonical path is decoded, so it must be re-encoded on the wire.
+    ///
+    /// The worker parses what it is handed as a URL. Sent raw, a decoded `?`
+    /// or `#` ends the path there (`/a%3Fb` became path `/a`, query `b`), and
+    /// a decoded `%2e%2e` — from `%252e%252e`, which routing rightly accepts as
+    /// a literal segment — is a dot segment to a URL parser and climbs to the
+    /// parent. Whatever the segment held, the worker must see the same path
+    /// routing resolved, and a handler that forwards the request unchanged
+    /// must hand back that same canonical path.
+    #[test]
+    fn the_wire_target_re_encodes_what_canonicalization_decoded() {
+        for (target, expected_wire) in [
+            ("/a%3Fb", "/a%3Fb"),
+            ("/a%23b", "/a%23b"),
+            ("/%252e%252e/admin", "/%252e%252e/admin"),
+            ("/100%25", "/100%25"),
+            ("/caf%C3%A9", "/caf%C3%A9"),
+            ("/a%20b", "/a%20b"),
+            ("/api/x", "/api/x"),
+        ] {
+            let canonical = canonical_request_path(target).unwrap();
+            let wire = wire_target(&canonical, target);
+            assert_eq!(wire, expected_wire, "{target}");
+            let (_, round_trip) = split_wire_target("GET", &wire).unwrap();
+            assert_eq!(round_trip, canonical, "{target} did not round-trip");
+
+            let with_query = wire_target(&canonical, &format!("{target}?q=1"));
+            assert_eq!(with_query, format!("{expected_wire}?q=1"));
         }
     }
 

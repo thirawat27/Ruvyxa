@@ -159,3 +159,58 @@ describe('client injection', () => {
     assert.ok(loaded)
   })
 })
+
+/**
+ * A second `<Script>` for a key still loading waits for it.
+ *
+ * The dedupe registry was a set of keys, so a second instance mounted while the
+ * first copy was still downloading was told "already loaded" at once — its
+ * `onLoad` ran before the script had executed, and code it guarded touched a
+ * global that did not exist yet. Each key now carries its status, and callers
+ * that arrive while it loads are queued behind it.
+ */
+describe('a key that is still loading', () => {
+  it('holds a later onLoad until the script has loaded', () => {
+    const doc = stubDocument()
+    const events = []
+    inject(doc, {
+      key: 'sdk',
+      src: 'https://cdn.example.com/sdk.js',
+      onLoad: () => events.push('first'),
+    })
+    inject(doc, {
+      key: 'sdk',
+      src: 'https://cdn.example.com/sdk.js',
+      onLoad: () => events.push('second'),
+    })
+    assert.deepEqual(events, [], 'nothing has loaded yet')
+
+    doc.appended[0].listeners.load()
+    assert.deepEqual(events, ['first', 'second'])
+    assert.equal(doc.appended.length, 1)
+
+    inject(doc, {
+      key: 'sdk',
+      src: 'https://cdn.example.com/sdk.js',
+      onLoad: () => events.push('third'),
+    })
+    assert.deepEqual(events, ['first', 'second', 'third'], 'a loaded key answers at once')
+  })
+
+  it('tells a queued caller when the script fails', () => {
+    const doc = stubDocument()
+    const errors = []
+    inject(doc, {
+      key: 'sdk',
+      src: 'https://cdn.example.com/sdk.js',
+      onError: () => errors.push('first'),
+    })
+    inject(doc, {
+      key: 'sdk',
+      src: 'https://cdn.example.com/sdk.js',
+      onError: () => errors.push('second'),
+    })
+    doc.appended[0].listeners.error('boom')
+    assert.deepEqual(errors, ['first', 'second'])
+  })
+})

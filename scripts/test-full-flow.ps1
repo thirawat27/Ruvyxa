@@ -22,7 +22,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$Ruvyxa = Join-Path $RepoRoot "target\debug\ruvyxa.exe"
+# `<repo>\target` is only cargo's default; CARGO_TARGET_DIR or `build.target-dir`
+# moves the build, so ask cargo where it put the binary.
+$CargoTargetDir = (cargo metadata --format-version 1 --no-deps --manifest-path (Join-Path $RepoRoot "Cargo.toml") | ConvertFrom-Json).target_directory
+$Ruvyxa = Join-Path $CargoTargetDir "debug\ruvyxa.exe"
 $App = Join-Path $RepoRoot "examples\demo"
 
 if (-not (Test-Path $Ruvyxa)) {

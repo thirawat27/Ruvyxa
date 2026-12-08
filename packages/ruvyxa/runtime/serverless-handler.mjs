@@ -106,6 +106,12 @@ const DEFAULT_ACTION_BODY_LIMIT = 1024 * 1024
 const RSC_ACTION_BODY_LIMIT = 4 * 1024 * 1024
 const DEFAULT_ACTION_RATE_MAX = 600
 const DEFAULT_ACTION_RATE_WINDOW_SECONDS = 60
+/**
+ * How long an external `rewrites()` destination has to answer before the hop
+ * is answered `504`. The native host does not proxy external destinations at
+ * all, so there is no second number to agree with.
+ */
+const DEFAULT_EXTERNAL_REWRITE_TIMEOUT_MS = 30_000
 
 /**
  * The bounds a caller of `/__ruvyxa/image` is held to, and the quality an
@@ -446,6 +452,8 @@ export function createHandler(options) {
   // the handler directly keeps full control; otherwise the project's own
   // `security.headers` decides, and only then the safe default.
   const securityHeaders = options.securityHeaders ?? security?.headers ?? true
+  const externalRewriteTimeoutMs =
+    positiveInteger(options.externalRewriteTimeoutMs) ?? DEFAULT_EXTERNAL_REWRITE_TIMEOUT_MS
   const apiBodyLimit = positiveInteger(security?.apiLimit) ?? DEFAULT_API_BODY_LIMIT
   const actionPolicy = {
     actionLimit: positiveInteger(security?.actionLimit) ?? DEFAULT_ACTION_BODY_LIMIT,
@@ -485,15 +493,19 @@ export function createHandler(options) {
    * had already rendered correctly into a 500 for every visitor. A full disk or
    * a revoked permission did the same. Those degrade to rendering every time.
    *
-   * A write that settles a `revalidatePath()` claim is not an optimization. The
-   * caller was told that the next request sees the new document, and this
-   * instance cannot reach the ones already warm elsewhere, so the durable write
-   * is the only thing that makes the promise true. Swallowing its failure would
-   * report success while every later request kept serving the old page, so it
-   * still surfaces and leaves the generation pending for retry.
+   * A write that settles a `revalidatePath()` claim is not an optimization:
+   * the caller was told the next request sees the new document, and the
+   * durable write is what makes that true for the instances this one cannot
+   * reach. Its failure still must not fail the page, though. It used to
+   * rethrow, and on a read-only filesystem the write never succeeds, so one
+   * `revalidatePath()` turned the path into a 500 for every visitor for the
+   * life of the instance. Instead the fresh render is served, the claim stays
+   * pending — so this instance keeps rendering rather than reading the store it
+   * could not update — and the failure is logged once per path, because every
+   * request retries it and a log line per request is noise, not a signal.
    *
    * @returns whether the document was stored, so callers that only make sense
-   * after a durable write can tell.
+   * after a durable write — acknowledging a claim — can tell.
    */
   async function persistPrerendered(pathname, html, revalidate, forced = false) {
     if (!writePrerendered) return false
@@ -503,17 +515,98 @@ export function createHandler(options) {
     // document until its own window expires, so an adapter has to be able to
     // tell an ordinary background refresh from a `revalidatePath()` that must
     // reach the CDN as well.
-    if (forced) {
-      await writePrerendered(pathname, html, revalidate, true)
-      return true
-    }
     try {
-      await writePrerendered(pathname, html, revalidate, false)
+      await writePrerendered(pathname, html, revalidate, forced)
+      if (forced) failedForcedWrites.delete(pathname)
       return true
     } catch (error) {
-      console.error(`[ruvyxa] could not store the rendered page for ${logValue(pathname)}:`, error)
+      if (!forced) {
+        console.error(
+          `[ruvyxa] could not store the rendered page for ${logValue(pathname)}:`,
+          error,
+        )
+      } else if (!failedForcedWrites.has(pathname)) {
+        // Bounded with the claims it reports on: a path is only forced while
+        // `forcedRevalidations` holds it, and that map is capped.
+        if (failedForcedWrites.size >= MAX_PENDING_PATH_REVALIDATIONS) failedForcedWrites.clear()
+        failedForcedWrites.add(pathname)
+        console.error(
+          `[ruvyxa] could not store the revalidated page for ${logValue(pathname)}; ` +
+            'serving fresh renders until a write succeeds:',
+          error,
+        )
+      }
       return false
     }
+  }
+  /** Paths whose forced write failure has been logged, until one succeeds. */
+  const failedForcedWrites = new Set()
+
+  /**
+   * Renders of a stored-document miss in flight, by path and claim.
+   *
+   * Concurrent misses on one path each rendered the page and each wrote it —
+   * fifty visitors on a cold ISR path were fifty renders and fifty writes. The
+   * first request renders and the rest wait for it, the way
+   * `pendingRevalidations` already single-flights a background refresh. The
+   * claim generation is part of the key, so a render started before a
+   * `revalidatePath()` is never handed to a request that arrived after it.
+   */
+  const sharedMissRenders = new Map()
+
+  /**
+   * Render a miss once for every concurrent request with the same key.
+   *
+   * `store(html)` runs once, in the request that rendered. Only a render that
+   * is safe to give a stranger is shared: a `200` that read no request state
+   * and set no cookie. Anything else is returned to the request that produced
+   * it, and every waiter renders for itself, exactly as it would have alone.
+   * Each caller receives its own `Response`, built from the stored bytes,
+   * because a body can be read once.
+   */
+  async function renderMissOnce(key, render, store) {
+    const inflight = sharedMissRenders.get(key)
+    if (inflight) {
+      const outcome = await inflight
+      if (outcome) return outcome.response()
+      return renderAlone(render, store)
+    }
+    let settle
+    const shared = new Promise((resolve) => {
+      settle = resolve
+    })
+    sharedMissRenders.set(key, shared)
+    try {
+      const rendered = await render()
+      if (rendered.status !== 200 || rendered.requestScoped || rendered.headers.has('set-cookie')) {
+        settle(null)
+        if (rendered.status === 200 && !rendered.requestScoped) await store(rendered)
+        return rendered
+      }
+      const html = await rendered.text()
+      const headers = [...rendered.headers]
+      const outcome = {
+        response() {
+          const response = new Response(html, { status: 200, headers })
+          response.requestScoped = false
+          return response
+        },
+      }
+      await store(outcome.response())
+      settle(outcome)
+      return outcome.response()
+    } catch (error) {
+      settle(null)
+      throw error
+    } finally {
+      if (sharedMissRenders.get(key) === shared) sharedMissRenders.delete(key)
+    }
+  }
+
+  async function renderAlone(render, store) {
+    const rendered = await render()
+    if (rendered.status === 200 && !rendered.requestScoped) await store(rendered)
+    return rendered
   }
 
   const pendingRevalidations = new Map()
@@ -666,15 +759,35 @@ export function createHandler(options) {
    */
   async function rewriteTo(target, request, runtimeContext) {
     if (/^https?:\/\//i.test(target)) {
-      const upstream = await fetch(
-        new Request(target, {
-          method: request.method,
-          headers: upstreamRequestHeaders(request.headers),
-          body: request.body,
-          duplex: 'half',
-          signal: request.signal,
-        }),
-      )
+      // The deadline is the hop's, not the client's: a client that stays
+      // connected to an upstream that never answers would otherwise hold this
+      // invocation open until the platform kills it.
+      const deadline = AbortSignal.timeout(externalRewriteTimeoutMs)
+      let upstream
+      try {
+        upstream = await fetch(
+          new Request(target, {
+            method: request.method,
+            headers: upstreamRequestHeaders(request.headers),
+            body: request.body,
+            duplex: 'half',
+            // `manual`, because a redirect from the upstream is addressed to
+            // the browser. Following it here served the target's body under
+            // a `200` and dropped the `Set-Cookie` a login hop carries. Node's
+            // fetch answers `manual` with the real 3xx, Location included.
+            redirect: 'manual',
+            signal: AbortSignal.any([request.signal, deadline]),
+          }),
+        )
+      } catch (error) {
+        if (deadline.aborted && !request.signal.aborted) {
+          console.error(
+            `[ruvyxa] rewrite to ${logValue(target)} timed out after ${externalRewriteTimeoutMs}ms`,
+          )
+          return textResponse(504, 'Gateway Timeout')
+        }
+        throw error
+      }
       return relayedUpstreamResponse(upstream)
     }
     const url = new URL(target, request.url)
@@ -986,11 +1099,15 @@ export function createHandler(options) {
     })
     const result = await runWithRequestContext(context, () => selected.handler({ request, params }))
     await settleRequestCaches(context)
-    const response = normalizeResponse(result, `${method} ${new URL(request.url).pathname}`)
+    const routeLabel = `${method} ${new URL(request.url).pathname}`
+    const response = refuseNetworkError(normalizeResponse(result, routeLabel), routeLabel)
     // A `HEAD` answered by the route's `GET` keeps every header and drops the
     // content. There is no transport under a serverless function to do it: the
-    // `Response` goes to the platform as it is.
+    // `Response` goes to the platform as it is. The dropped body is cancelled,
+    // not abandoned: a streaming `GET` would otherwise keep producing into a
+    // stream nobody reads, holding whatever it opened to produce it.
     if (!selected.omitBody) return response
+    await response.body?.cancel()
     return new Response(null, { status: response.status, headers: response.headers })
   }
 
@@ -1655,8 +1772,15 @@ export function createHandler(options) {
    */
   async function persistForcedRender(pathname, forcedClaim, rendered, revalidate) {
     if (!writePrerendered || rendered.status !== 200 || rendered.requestScoped) return
-    await persistPrerendered(pathname, await rendered.clone().text(), revalidate, true)
-    acknowledgeForcedRevalidation(pathname, forcedClaim)
+    if (await persistPrerendered(pathname, await rendered.clone().text(), revalidate, true)) {
+      acknowledgeForcedRevalidation(pathname, forcedClaim)
+    }
+  }
+
+  /** The single-flight key for a miss: the path, and the claim it renders for. */
+  function missKey(pathname, forcedClaim) {
+    if (!forcedClaim) return `miss:${pathname}`
+    return forcedClaim.all ? `all:${pathname}` : `forced:${forcedClaim.generation}:${pathname}`
   }
 
   /**
@@ -1672,9 +1796,13 @@ export function createHandler(options) {
     const cached = forced ? null : normalizeCacheEntry(await readPrerendered?.(pathname))
     if (cached) return prerenderedResponse(route.render.strategy, cached.html)
 
-    const rendered = await renderPage(route, pathname, params, request)
-    if (forced) await persistForcedRender(pathname, forcedClaim, rendered)
-    return rendered
+    const render = () => renderPage(route, pathname, params, request)
+    // An unforced miss here stores nothing, so there is nothing to share it
+    // through: it renders on its own, as it always did.
+    if (!forced) return render()
+    return renderMissOnce(missKey(pathname, forcedClaim), render, (rendered) =>
+      persistForcedRender(pathname, forcedClaim, rendered),
+    )
   }
 
   /** ISR: serve the cached copy, and refresh it behind the response when stale. */
@@ -1699,13 +1827,16 @@ export function createHandler(options) {
       })
     }
 
-    const rendered = await renderPage(route, pathname, params, request)
-    if (writePrerendered && rendered.status === 200 && !rendered.requestScoped) {
-      const body = await rendered.clone().text()
-      const stored = await persistPrerendered(pathname, body, revalidate, forced)
-      if (forced && stored) acknowledgeForcedRevalidation(pathname, forcedClaim)
-    }
-    return rendered
+    return renderMissOnce(
+      missKey(pathname, forcedClaim),
+      () => renderPage(route, pathname, params, request),
+      async (rendered) => {
+        if (!writePrerendered) return
+        const body = await rendered.clone().text()
+        const stored = await persistPrerendered(pathname, body, revalidate, forced)
+        if (forced && stored) acknowledgeForcedRevalidation(pathname, forcedClaim)
+      },
+    )
   }
 
   /**
@@ -2939,6 +3070,22 @@ async function withDocumentValidator(request, response) {
   headers.delete('content-length')
   headers.delete('content-type')
   return new Response(null, { status: 304, headers })
+}
+
+/**
+ * Refuse a `Response.error()` returned by a route handler.
+ *
+ * A network error has status 0, which no `Response` constructor accepts, so the
+ * first copy of it — the security headers, the rule headers — threw out of
+ * `handle()` and the platform reported a crashed function. Thrown here, inside
+ * the route's own `try`, it is the route's failure and answers 500 like any
+ * other. `worker-pool.mjs` refuses it the same way for the native host.
+ */
+function refuseNetworkError(response, route) {
+  if (response.type !== 'error' && response.status !== 0) return response
+  throw new Error(
+    `the handler for ${route} returned Response.error(), a network error with no HTTP status`,
+  )
 }
 
 function withDefaultSecurityHeaders(response) {

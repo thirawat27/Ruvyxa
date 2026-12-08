@@ -512,6 +512,29 @@ describe('the server function runtime', () => {
     assert.equal(sent[0].init.headers['content-type'], 'text/plain;charset=UTF-8')
   })
 
+  it("drops the router's cached payloads once an action has answered", async () => {
+    // An action can change what any page shows. A payload the router cached
+    // before it ran would otherwise be served on the next visit, stale.
+    const events = []
+    const callServer = createServerCaller({
+      encodeReply: async () => '[]',
+      createFromFetch: async (response) => {
+        await response
+        events.push('decoded')
+        return null
+      },
+      scope: {
+        __RUVYXA_ROUTER_INSTANCE__: { invalidate: () => events.push('invalidate') },
+        fetch() {
+          events.push('fetch')
+          return Promise.resolve('response')
+        },
+      },
+    })
+    await callServer('ruv:s_0123456789abcdef#save', [])
+    assert.deepEqual(events, ['fetch', 'invalidate', 'decoded'])
+  })
+
   it('lets the browser set the boundary when the arguments carry a file', async () => {
     const sent = []
     const form = new FormData()

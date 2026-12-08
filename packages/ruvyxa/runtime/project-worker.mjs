@@ -261,11 +261,33 @@ function requestFromPayload(value = {}) {
   const method = String(value.method ?? 'GET').toUpperCase()
   const body = method === 'GET' || method === 'HEAD' ? undefined : decodeBody(value.bodyBase64)
   const headers = headersFromPairs(value.headers)
-  // The request's own `Host`, so a handler reading `request.url` sees the
-  // address the client used rather than a placeholder; the placeholder stands
-  // in only when the client sent none.
-  const host = headers.get('host')?.trim() || 'ruvyxa.local'
-  return new Request(`http://${host}${pathname}`, { method, headers, body })
+  return new Request(`${requestOrigin(headers.get('host'))}${pathname}`, { method, headers, body })
+}
+
+/**
+ * The origin `request.url` is built on: the request's own `Host`, so a handler
+ * sees the address the client used, when that header is a plain authority.
+ *
+ * `Host` is client-controlled and was interpolated into the URL as written, so
+ * a `/`, `?`, `#` or `@` in it rewrote the path the handler read — `Host:
+ * h/admin?` turned `/public` into `/admin` after the native `proxy.matcher` had
+ * admitted the request on `/public`. Anything that is not a bare host and port
+ * gets the placeholder, the same one that stands in when no `Host` was sent.
+ */
+function requestOrigin(value) {
+  // Declared here rather than at module scope: the top-level `await` above
+  // runs hooks before a module-level `const` below it is initialized.
+  const FALLBACK_ORIGIN = 'http://ruvyxa.local'
+  const host = value?.trim()
+  if (!host || /[\s/?#@\\]/.test(host)) return FALLBACK_ORIGIN
+  try {
+    const origin = new URL(`http://${host}`)
+    return origin.pathname === '/' && origin.search === '' && origin.hash === ''
+      ? origin.origin
+      : FALLBACK_ORIGIN
+  } catch {
+    return FALLBACK_ORIGIN
+  }
 }
 
 async function requestToPayload(request) {

@@ -128,6 +128,14 @@ request and never finishes it is retired on the same `RUVYXA_HEADERS_TIMEOUT` wi
 own `headersTimeout` does not fire for that shape; Bun retires it itself and Deno's server offers no
 way to, so put a reverse proxy in front of a Deno deployment that faces the internet directly.
 
+**Request bodies.** The self-hosted server reads a request body before it takes a render slot, so a
+client that uploads slowly holds a connection, not a slot every other visitor needs. A body must
+arrive within `RUVYXA_BODY_TIMEOUT` milliseconds in total (default 60000) and may not stall longer
+than `RUVYXA_BODY_IDLE_TIMEOUT` (default 15000) between chunks; past either it is answered `408` and
+the connection closed. At most `RUVYXA_MAX_BODY_READS` bodies are buffered at once (default:
+concurrency plus queue); past that a request is answered `503`, which keeps the memory held by
+in-progress uploads bounded.
+
 **Health.** `GET /__ruvyxa/health` answers `{"status":"ok","host":"<runtime>"}` with `no-store`
 while the process is serving, and `503` with `{"status":"draining"}` and `Retry-After` once a
 shutdown signal has arrived — so an orchestrator stops routing to a process that has begun shutting

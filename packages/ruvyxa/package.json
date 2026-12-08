@@ -1,6 +1,6 @@
 {
   "name": "ruvyxa",
-  "version": "1.1.6",
+  "version": "1.2.0",
   "description": "The Ruvyxa CLI and runtime for building, validating, serving, and shipping production-minded web applications.",
   "license": "Apache-2.0",
   "type": "module",
@@ -135,7 +135,7 @@
     }
   },
   "dependencies": {
-    "@babel/core": "^8.1.2",
+    "@babel/core": "^8.1.5",
     "@jridgewell/trace-mapping": "^0.3.31",
     "@mdx-js/mdx": "^3.1.1",
     "@ruvyxa/adapter-aws": "workspace:^",
@@ -152,7 +152,7 @@
     "@ruvyxa/core": "workspace:^",
     "@ruvyxa/react": "workspace:^",
     "babel-plugin-react-compiler": "^1.0.0",
-    "oxc-transform": "0.159.0",
+    "oxc-transform": "0.161.0",
     "remark-gfm": "^4.0.1",
     "sass": "^1.108.2",
     "yaml": "^2.9.1"
@@ -168,7 +168,7 @@
     }
   },
   "devDependencies": {
-    "@types/node": "24.13.3"
+    "@types/node": "24.19.4"
   },
   "optionalDependencies": {
     "@ruvyxa/cli-darwin-arm64": "workspace:*",

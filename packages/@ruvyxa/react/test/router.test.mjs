@@ -682,3 +682,264 @@ describe('intercepting routes', () => {
     })
   })
 })
+
+/** A valid Flight envelope for `pathname`, as `/__ruvyxa/flight` would answer. */
+function flightBody(pathname, tree = { at: pathname }) {
+  return JSON.stringify({
+    protocol: 'ruvyxa.flight',
+    protocolVersion: 1,
+    manifestVersion: 'v1',
+    route: pathname,
+    tree,
+  })
+}
+
+/**
+ * Replace `fetch` for one test with a recorder that answers Flight requests.
+ *
+ * `respond(path, signal)` decides each answer; the default answers at once.
+ */
+async function withFlightFetch(respond, run) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'fetch')
+  const requests = []
+  globalThis.fetch = (input, init = {}) => {
+    const url = new URL(String(input))
+    const path = url.searchParams.get('path')
+    requests.push({ path, signal: init.signal })
+    return respond ? respond(path, init.signal) : Promise.resolve(new Response(flightBody(path)))
+  }
+  try {
+    return await run(requests)
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'fetch', previous)
+    else delete globalThis.fetch
+  }
+}
+
+const requestedPaths = (requests) => requests.map((request) => request.path)
+const requestFor = (requests, path) => requests.find((request) => request.path === path)
+
+/** Two registered routes, both with Flight payloads, plus a dynamic one. */
+function flightGlobals(rendered = []) {
+  return {
+    window: browserWindow('/a'),
+    __RUVYXA_REQUEST_PATH__: '/a',
+    __RUVYXA_ROUTE_PATTERN__: '/a',
+    __RUVYXA_ROUTE_PARAMS__: {},
+    __RUVYXA_ROUTES__: {
+      '/a': (context) => ({ route: '/a', flight: context.flight, pathname: context.pathname }),
+      '/b': (context) => ({ route: '/b', flight: context.flight, pathname: context.pathname }),
+      '/p/[id]': (context) => ({ route: '/p/[id]', flight: context.flight }),
+    },
+    __RUVYXA_ROUTE_ARTIFACTS__: { '/a': 'v1', '/b': 'v1', '/p/[id]': 'v1' },
+    __RUVYXA_ROOT__: { render: (tree) => rendered.push(tree) },
+    __RUVYXA_ROUTE_MANIFEST__: {
+      routes: [
+        { path: '/a', src: '/a.js', flight: true, artifactVersion: 'v1' },
+        { path: '/b', src: '/b.js', flight: true, artifactVersion: 'v1' },
+        { path: '/p/[id]', src: '/p.js', flight: true, artifactVersion: 'v1' },
+      ],
+    },
+  }
+}
+
+/**
+ * The Flight cache is a prefetch buffer, not a session-long store.
+ *
+ * It was keyed by `artifactVersion:pathname` and a resolved entry was reused
+ * for as long as the tab lived, so going back to a page after changing its data
+ * showed the payload from the first visit — until a full reload.
+ */
+describe('client router flight cache freshness', () => {
+  it('fetches the payload again on a second visit', async () => {
+    await withFlightFetch(null, (requests) =>
+      withGlobals(flightGlobals(), async () => {
+        const router = getRouterInstance()
+        await router.navigate('/b')
+        await router.navigate('/a')
+        await router.navigate('/b')
+        assert.deepEqual(
+          requestedPaths(requests),
+          ['/b', '/a', '/b'],
+          'a payload a navigation already used must not answer the next one',
+        )
+      }),
+    )
+  })
+
+  it('lets a prefetched payload go stale', async () => {
+    const realNow = Date.now
+    let clock = realNow()
+    Date.now = () => clock
+    try {
+      await withFlightFetch(null, (requests) =>
+        withGlobals(flightGlobals(), async () => {
+          const router = getRouterInstance()
+          router.prefetch('/b')
+          await new Promise((resolve) => setTimeout(resolve, 0))
+          clock += 31_000
+          router.prefetch('/b')
+          await new Promise((resolve) => setTimeout(resolve, 0))
+          assert.equal(requests.length, 2, 'a 31-second-old prefetch is not fresh')
+        }),
+      )
+    } finally {
+      Date.now = realNow
+    }
+  })
+
+  it('drops cached payloads on refresh', async () => {
+    await withFlightFetch(null, (requests) =>
+      withGlobals(flightGlobals(), async () => {
+        const router = getRouterInstance()
+        router.prefetch('/b')
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        router.refresh()
+        await router.navigate('/b')
+        assert.equal(requests.length, 2, 'refresh() is how a mutation asks for fresh data')
+      }),
+    )
+  })
+})
+
+/**
+ * Eviction never aborts the request a navigation is waiting on.
+ *
+ * The cache evicted strictly oldest-first and aborted what it evicted, so a
+ * burst of viewport prefetches while a slow navigation was in flight aborted
+ * that navigation's own payload — and the navigation fell back to a full load.
+ */
+describe('client router flight cache eviction', () => {
+  it('keeps the payload of the navigation in flight', async () => {
+    const pending = deferred()
+    await withFlightFetch(
+      (path) =>
+        path === '/b'
+          ? pending.promise.then(() => new Response(flightBody('/b')))
+          : Promise.resolve(new Response(flightBody(path))),
+      (requests) =>
+        withGlobals(flightGlobals(), async () => {
+          const router = getRouterInstance()
+          const navigation = router.navigate('/b')
+          await new Promise((resolve) => setTimeout(resolve, 0))
+          for (let index = 0; index < 20; index += 1) router.prefetch(`/p/${index}`)
+          await new Promise((resolve) => setTimeout(resolve, 0))
+
+          const own = requestFor(requests, '/b')
+          assert.equal(own.signal.aborted, false, 'the navigation in flight lost its payload')
+          pending.resolve()
+          await navigation
+          assert.equal(router.getSnapshot().pathname, '/b')
+        }),
+    )
+  })
+})
+
+/**
+ * A retry that a navigation overtakes must not land on the new page.
+ *
+ * `retry()` awaited the payload and then wrote it into whatever the snapshot
+ * was by then — so navigating away during a slow retry rendered the new route
+ * with the old route's data, and cleared the new navigation's pending flag.
+ */
+describe('client router retry superseded by a navigation', () => {
+  it('leaves the new route alone', async () => {
+    const slow = deferred()
+    await withFlightFetch(
+      (path) =>
+        path === '/a'
+          ? slow.promise.then(() => new Response(flightBody('/a', { stale: true })))
+          : Promise.resolve(new Response(flightBody(path))),
+      () =>
+        withGlobals(flightGlobals(), async () => {
+          const router = getRouterInstance()
+          const retried = router.retry()
+          await new Promise((resolve) => setTimeout(resolve, 0))
+          await router.navigate('/b')
+          slow.resolve()
+          await retried
+
+          const current = router.getSnapshot()
+          assert.equal(current.pathname, '/b')
+          assert.deepEqual(current.flight, { at: '/b' }, 'the old route payload leaked in')
+          assert.equal(router.getPending(), false)
+        }),
+    )
+  })
+})
+
+/**
+ * In-page fragments belong to the browser.
+ */
+describe('client router fragments', () => {
+  function fragmentGlobals(rendered, scrolled, pushed) {
+    const window = browserWindow('/a')
+    const listeners = new Map()
+    window.addEventListener = (type, listener) => listeners.set(type, listener)
+    window.scrollTo = (x, y) => scrolled.push(['top', x, y])
+    window.history = {
+      pushState: (_state, _title, href) => pushed.push(href),
+      replaceState: (_state, _title, href) => pushed.push(href),
+      back() {},
+      forward() {},
+    }
+    return {
+      listeners,
+      values: {
+        ...flightGlobals(rendered),
+        window,
+        document: {
+          getElementById: (id) =>
+            id === 'team' ? { scrollIntoView: () => scrolled.push(['element', id]) } : null,
+        },
+      },
+    }
+  }
+
+  it('scrolls to the fragment after a navigation to another page', async () => {
+    const rendered = []
+    const scrolled = []
+    const pushed = []
+    const { values } = fragmentGlobals(rendered, scrolled, pushed)
+    await withFlightFetch(null, () =>
+      withGlobals(values, async () => {
+        await getRouterInstance().navigate('/b#team')
+        assert.deepEqual(scrolled, [['element', 'team']], 'not to the top of the page')
+      }),
+    )
+  })
+
+  it('does not re-render the route for a fragment on the page already showing', async () => {
+    const rendered = []
+    const scrolled = []
+    const pushed = []
+    const { values } = fragmentGlobals(rendered, scrolled, pushed)
+    await withFlightFetch(null, (requests) =>
+      withGlobals(values, async () => {
+        await getRouterInstance().navigate('/a#team')
+        assert.deepEqual(rendered, [], 'a fragment is not a navigation')
+        assert.equal(requests.length, 0)
+        assert.deepEqual(pushed, ['https://example.test/a#team'])
+        assert.deepEqual(scrolled, [['element', 'team']])
+      }),
+    )
+  })
+
+  it('ignores a popstate that only changed the fragment', async () => {
+    const rendered = []
+    const scrolled = []
+    const pushed = []
+    const { values, listeners } = fragmentGlobals(rendered, scrolled, pushed)
+    await withFlightFetch(null, (requests) =>
+      withGlobals(values, async () => {
+        getRouterInstance()
+        globalThis.window.location.href = 'https://example.test/a#team'
+        globalThis.window.location.hash = '#team'
+        listeners.get('popstate')()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        assert.deepEqual(rendered, [])
+        assert.equal(requests.length, 0)
+      }),
+    )
+  })
+})

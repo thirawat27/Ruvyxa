@@ -403,7 +403,12 @@ fn parse_frontmatter(source: Option<&str>) -> Result<Value, String> {
 fn frontmatter_yaml_options() -> serde_saphyr::Options {
     serde_saphyr::options! {
         strict_booleans: true,
-        underscored_numbers_as_strings: true,
+        // serde-saphyr 3 renamed `underscored_numbers_as_strings: true` to
+        // this, inverted; its migration note gives `false` as the equivalent.
+        allow_numeric_underscores: false,
+        // 3.0 flipped this default to `true`; the core schema the JavaScript
+        // half reads has no such rule, so keep the 2.x behaviour.
+        reject_tagged_field_names: false,
         merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary,
         with_snippet: false,
     }

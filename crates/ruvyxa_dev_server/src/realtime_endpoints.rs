@@ -15,7 +15,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
-use axum::extract::ws::{Message, WebSocketUpgrade};
+use axum::extract::ws::{Message, Utf8Bytes, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -118,8 +118,8 @@ pub(crate) async fn realtime_ws(
             tokio::select! {
                 received = receiver.recv() => {
                     match received {
-                        Ok(payload) if realtime_payload_matches(&payload, &channels) => {
-                            if socket.send(Message::Text(payload.into())).await.is_err() {
+                        Ok(event) if event.matches(&channels) => {
+                            if socket.send(Message::Text(event.payload.clone())).await.is_err() {
                                 break;
                             }
                         }
@@ -316,25 +316,53 @@ pub(crate) fn valid_realtime_channel(channel: &str) -> bool {
         })
 }
 
-fn realtime_payload_matches(payload: &str, subscriptions: &HashSet<String>) -> bool {
-    if subscriptions.is_empty() {
-        return false;
+/// One realtime publish, parsed once and shared by every subscriber.
+///
+/// The broadcast used to carry the raw payload, and every socket parsed the
+/// whole JSON document again to find its `channels` — one parse per open
+/// connection per publish. The channels are read here, once, and the payload
+/// is held as `Utf8Bytes` so each send is a reference-count bump rather than a
+/// copy.
+#[derive(Debug)]
+pub(crate) struct RealtimeEvent {
+    channels: Box<[String]>,
+    payload: Utf8Bytes,
+}
+
+impl RealtimeEvent {
+    /// A payload with no readable string `channels` array matches no socket,
+    /// exactly as it did when each socket parsed it.
+    pub(crate) fn new(payload: String) -> Self {
+        #[derive(Deserialize)]
+        struct Channels {
+            channels: Vec<serde_json::Value>,
+        }
+        // A payload whose channels cannot be read names none, so it reaches
+        // no socket — as it never did when each socket parsed it.
+        let channels: Box<[String]> =
+            serde_json::from_str::<Channels>(&payload)
+                .ok()
+                .map_or_else(Box::default, |parsed| {
+                    parsed
+                        .channels
+                        .into_iter()
+                        .filter_map(|channel| match channel {
+                            serde_json::Value::String(channel) => Some(channel),
+                            _ => None,
+                        })
+                        .collect()
+                });
+        Self {
+            channels,
+            payload: Utf8Bytes::from(payload),
+        }
     }
-    serde_json::from_str::<serde_json::Value>(payload)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("channels")
-                .and_then(serde_json::Value::as_array)
-                .cloned()
-        })
-        .is_some_and(|channels| {
-            channels.iter().any(|channel| {
-                channel
-                    .as_str()
-                    .is_some_and(|channel| subscriptions.contains(channel))
-            })
-        })
+
+    fn matches(&self, subscriptions: &HashSet<String>) -> bool {
+        self.channels
+            .iter()
+            .any(|channel| subscriptions.contains(channel))
+    }
 }
 
 #[cfg(test)]
@@ -502,14 +530,43 @@ mod tests {
         assert!(decode_realtime_event("not-base64!").is_err());
 
         let subscriptions = HashSet::from(["todos".to_string()]);
-        assert!(realtime_payload_matches(payload, &subscriptions));
-        assert!(!realtime_payload_matches(
-            r#"{"version":1,"type":"action","channels":["users"]}"#,
-            &subscriptions
-        ));
+        assert!(RealtimeEvent::new(payload.to_string()).matches(&subscriptions));
+        assert!(
+            !RealtimeEvent::new(r#"{"version":1,"type":"action","channels":["users"]}"#.into())
+                .matches(&subscriptions)
+        );
         assert!(parse_realtime_channels(Some("todos,users")).is_ok());
         assert!(parse_realtime_channels(None).is_err());
         assert!(parse_realtime_channels(Some("todos,,users")).is_err());
         assert!(parse_realtime_channels(Some(&"a".repeat(129))).is_err());
+    }
+
+    /// One publish parses the payload once, however many sockets receive it.
+    ///
+    /// Every subscriber used to parse the whole JSON payload again to find its
+    /// `channels`, so a publish cost one parse per open socket. The channels
+    /// are read once into the event, and each socket only checks a set.
+    #[test]
+    fn a_published_event_carries_its_channels_parsed_once() {
+        let subscriptions = HashSet::from(["todos".to_string()]);
+        let event = RealtimeEvent::new(
+            r#"{"version":1,"type":"action","channels":["users","todos"]}"#.to_string(),
+        );
+        assert_eq!(&*event.channels, ["users".to_string(), "todos".to_string()]);
+        assert!(event.matches(&subscriptions));
+        assert_eq!(
+            event.payload.as_str(),
+            r#"{"version":1,"type":"action","channels":["users","todos"]}"#
+        );
+
+        for unmatched in [
+            r#"{"version":1,"type":"action","channels":["users"]}"#,
+            r#"{"version":1,"channels":"todos"}"#,
+            r#"{"version":1,"channels":[7]}"#,
+            "not json",
+        ] {
+            assert!(!RealtimeEvent::new(unmatched.to_string()).matches(&subscriptions));
+        }
+        assert!(!event.matches(&HashSet::new()));
     }
 }

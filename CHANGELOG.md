@@ -1,5 +1,125 @@
 # Changelog
 
+## v1.2.0 (2026-12-08)
+
+### Breaking: draft mode needs a signed cookie
+
+`draftMode().isEnabled` used to be true for any request carrying a `__ruvyxa_draft` cookie, whatever
+its value, so any visitor could read unpublished content and force an uncached render on every
+request. The cookie is now `v1.<expiry>.<HMAC-SHA256>` signed with `RUVYXA_DRAFT_SECRET` (at least
+32 characters) and verified with WebCrypto on every runtime. Issue it with `createDraftModeCookie()`
+and clear it with `clearDraftModeCookie()` from `ruvyxa/server`. With no secret configured draft
+mode stays off, in development too, and one warning is logged.
+
+### Security and reliability
+
+- **Rate limiting:** the built-in `rateLimit` middleware looked for the peer address under a type
+  the server never stored, so every client shared one bucket and one caller could lock out a whole
+  site. It now reads the address the server records, and its eviction is O(log n) instead of a full
+  scan under the lock.
+- **`proxy.handler` worker:** a request abandoned mid-call (a client disconnect) left its answer
+  unread, and the next request on that worker received it. An abandoned worker is now replaced. The
+  path sent to the worker is re-encoded, so `%3F`, `%23` and `%2e` survive, and a malformed `Host`
+  header can no longer change the URL the handler sees.
+- **Admission control (`ruvyxa start`):** a request cancelled while queued leaked its queue slot;
+  once the leak reached the queue size, every request that had to wait was refused with 503 until
+  restart. `/__ruvyxa/rsc` and `/__ruvyxa/flight` now go through admission control too, and dynamic
+  image transforms are bounded and single-flighted per output.
+- **Streaming:** a client that kept a streamed response open without reading it blocked every other
+  response from that worker. The slow stream alone is now failed.
+- **Caching and ISR:** a render that started before `revalidatePath()` (or a dev invalidation) could
+  store its stale result after it, on both hosts. Forced revalidations are now single-flighted and
+  recover once acknowledged; concurrent cold ISR misses in deployed builds render once. On a
+  read-only filesystem a revalidated path now serves its fresh render instead of answering 500 on
+  every request.
+- **External rewrites:** an `http(s)://` rewrite followed the upstream's redirects, dropping its
+  `Location` and `Set-Cookie`, and had no timeout. Redirects are now relayed as they are, and an
+  upstream that does not answer in 30 seconds gets a 504.
+- **Worker timeouts:** a request that timed out kept running, and a render that never settled held
+  its single-flight key for the life of the worker. Timeouts now abort the work, release the key,
+  and give React's streaming render an abort deadline.
+- **Standalone Node server:** request bodies are read before a render slot is taken, under a total
+  (`RUVYXA_BODY_TIMEOUT`, 60 s) and idle (`RUVYXA_BODY_IDLE_TIMEOUT`, 15 s) deadline, with at most
+  `RUVYXA_MAX_BODY_READS` bodies buffering at once, so slow uploads can no longer hold every slot. A
+  request path starting with `//` can no longer make `request.url` name another host (also fixed in
+  the Vercel and Firebase adapters, where it reached the image redirect and the revalidation token).
+
+### Build correctness
+
+- **Minifier:** folding a false `process.env.NODE_ENV` guard with no `else` left a dangling `else`,
+  so the next statement silently became its branch. The guard now folds to `{}`.
+- **Incremental builds:** a cached import edge was reused after a file that outranks it was added,
+  after its target was deleted (which failed the build), or after tsconfig `paths` changed.
+- **Route caches:** adding `layout`, `template`, `loading`, `error`, `not-found` or a slot around an
+  existing route reused the old client bundle and prerendered HTML.
+- **Public environment:** `ruvyxa analyze --html` could poison the compile cache with an empty
+  `import.meta.env`, and `RUVYXA_PUBLIC_*` values set only in the shell reached server renders but
+  not the browser bundle. Both now see the same layered environment, and it is part of the cache
+  key.
+- **Prerender:** two routes producing the same document (a static route and a dynamic param, a
+  duplicate param, or a case-only difference) no longer race to write it; the route the router would
+  serve wins, and a true conflict is a RUV1205 error. A relative `--root` no longer defeats the
+  prerender cache, and inputs that cannot be fingerprinted make an entry uncacheable rather than
+  silently dropped.
+
+### Client
+
+- **Router:** cached navigation payloads are used once, expire after 30 seconds when prefetched, and
+  are dropped after a server action or `refresh()`. Same-page `#hash` links are left to the browser
+  and cross-page hashes scroll to their target. `retry()` no longer applies an old route's payload
+  to a newer navigation, and evicting the prefetch cache never aborts the active navigation.
+- **`<Script>`:** a second component loading the same `src` waits for the load instead of firing
+  `onLoad` immediately.
+- **Realtime collab:** clients turned away from a full room back off instead of reconnecting twice a
+  second, and `CollabProvider` opens its socket in an effect, so it works under StrictMode and opens
+  none during server rendering.
+- **Actions:** a url-encoded form field named `input` is no longer mistaken for the JSON envelope;
+  `HEAD` answered by a `GET` handler cancels the body it discards; `Response.error()` from an API
+  route answers 500 instead of throwing out of the handler.
+
+### Performance
+
+- Route rule conditions compile their patterns once; worker SSR memoises layout and special-file
+  discovery; `/__ruvyxa/flight` caches each route's module facts; public-asset lookups leave the
+  async runtime; realtime events parse their channels once per publish instead of once per
+  subscriber.
+
+### Dependencies
+
+- **Rust:** oxc 0.161 (lockstep with `oxc-transform` 0.161), tokio 1.54, notify 9, walkdir 3,
+  parking_lot 0.13, serde-saphyr 3, brotli 9, fancy-regex 0.21, windows-sys 0.101, and patch
+  releases across the workspace. The toolchain stays on Rust 1.100. walkdir 3 walks directories
+  relative to open parent descriptors, which closes the rename and symlink-swap races walkdir 2 had
+  during route discovery and asset scans.
+- **JavaScript:** pnpm 12.26, `@babel/core` 8.1.5, `@types/react` 19.3.3 (templates included),
+  postcss 8.5.34, oxlint 1.96, knip 6.53, prettier 3.10.2. `@types/node` stays on the 24 line to
+  match the `>=24.19.0` engine floor.
+
+### Fixes
+
+- **`useRuvyxaLoader`:** the hook wrote refs and compared dependencies during render, which a render
+  React discards under concurrent rendering could leave behind, and it set state synchronously
+  inside its effect. It now keeps the latest loader in an insertion effect and adjusts state from
+  changed inputs during render, so `loading` turns on in the same render that changed `deps` or
+  `enabled` rather than one render later. Its tests now mount the hook in a real React root instead
+  of matching its source text.
+- **`<Script>`:** `onLoad`/`onError` are no longer written to a ref during render.
+- **Dev watcher:** notify 9 reports event paths in the spelling they were registered with, so a
+  relative `--root` would have produced relative event paths; the watcher now registers the
+  canonical root.
+- **YAML frontmatter:** serde-saphyr 3 renamed and inverted the underscored-number option and
+  flipped a default; both are set so frontmatter parses exactly as before and as the JavaScript half
+  does.
+- **Packaging:** `prepare-native-binary.mjs` and `prepare-platform-package.mjs` assumed cargo builds
+  into `<repo>/target`; with `CARGO_TARGET_DIR` or `build.target-dir` set, `npm pack` of `ruvyxa`
+  failed. Both now ask `cargo metadata`. A dev-server test had the same assumption.
+
+### Tooling
+
+- `pnpm check:ratchets` (also in `release:validate`) holds two numbers that may only fall: source
+  files over 1,000 lines may shrink but not grow, and comments promising that two implementations
+  "mirror" or "stay in sync" may not increase. Ceilings live in `scripts/ratchets.json`.
+
 ## v1.1.6 (2026-11-19)
 
 ### `ruvyxa-axum`: a Ruvyxa site and a Rust API in one binary

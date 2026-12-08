@@ -147,16 +147,21 @@ export function validateActionPayload(headers, payloadText) {
  * HTML form produces.
  */
 export function parseActionPayload(payloadText, contentType) {
+  // `{ "input": … }` is the envelope the client's JSON call sends, so only a
+  // JSON body is unwrapped. A form has no envelope: a field that happens to be
+  // named `input` is one field, and unwrapping it replaced the whole submission
+  // with that field's string.
+  if (contentType === 'application/x-www-form-urlencoded') {
+    return Object.fromEntries(new URLSearchParams(payloadText || ''))
+  }
   let parsed
   if (contentType === 'application/json') {
     parsed = JSON.parse(payloadText || '{}')
-  } else if (contentType === 'application/x-www-form-urlencoded') {
-    parsed = Object.fromEntries(new URLSearchParams(payloadText || ''))
   } else {
     try {
       parsed = JSON.parse(payloadText || '{}')
     } catch {
-      parsed = Object.fromEntries(new URLSearchParams(payloadText))
+      return Object.fromEntries(new URLSearchParams(payloadText))
     }
   }
   if (parsed && typeof parsed === 'object' && 'input' in parsed) {

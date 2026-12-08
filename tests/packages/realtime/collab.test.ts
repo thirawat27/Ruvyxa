@@ -402,3 +402,61 @@ describe('createCollabClient()', () => {
     assert.equal(sockets.length, 1)
   })
 })
+
+/**
+ * A server that refuses the join must not be hammered.
+ *
+ * The server answers a full room (or a server at its room limit) by opening
+ * the socket, sending one `error` frame, and closing. The client reset its
+ * backoff on `open`, so every refusal looked like a fresh first attempt and it
+ * reconnected at `minReconnectMs` forever — every client of a full room, twice
+ * a second. Backoff now resets only on `welcome`, and a close that followed an
+ * `error` frame backs off much harder.
+ */
+describe('collab reconnect backoff', () => {
+  function refuse(socket: { emit(type: string): void; deliver(frame: object): void }) {
+    socket.emit('open')
+    socket.deliver({ type: 'error', message: 'Collaboration room is full' })
+    socket.emit('close')
+  }
+
+  it('keeps growing the delay while the server keeps refusing the join', () => {
+    const { sockets, timers, runTimers } = harness({ minReconnectMs: 500, maxReconnectMs: 30_000 })
+    const delays: number[] = []
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      refuse(sockets[sockets.length - 1])
+      delays.push(timers[timers.length - 1].delay)
+      runTimers()
+    }
+    for (let index = 1; index < delays.length; index += 1) {
+      assert.ok(
+        delays[index] > delays[index - 1] || delays[index] === 30_000,
+        `delays must grow while every attempt is refused: ${delays.join(', ')}`,
+      )
+    }
+    assert.ok(delays[0] >= 4_000, `a refused join backs off hard from the start: ${delays[0]}`)
+  })
+
+  it('does not reset the backoff on open alone', () => {
+    const { sockets, timers, runTimers } = harness({ minReconnectMs: 500, maxReconnectMs: 30_000 })
+    sockets[0].emit('close')
+    const first = timers[timers.length - 1].delay
+    runTimers()
+    sockets[1].emit('open')
+    sockets[1].emit('close')
+    const second = timers[timers.length - 1].delay
+    assert.ok(second > first, `an open with no welcome is not a success (${first} then ${second})`)
+  })
+
+  it('resets the backoff once a welcome arrives', () => {
+    const { sockets, timers, runTimers } = harness({ minReconnectMs: 500, maxReconnectMs: 30_000 })
+    refuse(sockets[0])
+    runTimers()
+    refuse(sockets[1])
+    runTimers()
+    sockets[2].emit('open')
+    sockets[2].deliver({ type: 'welcome', peer: 'p1', peers: {}, state: {}, roomVersion: 0 })
+    sockets[2].emit('close')
+    assert.equal(timers[timers.length - 1].delay, 500)
+  })
+})

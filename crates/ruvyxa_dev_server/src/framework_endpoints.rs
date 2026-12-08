@@ -254,6 +254,7 @@ async fn build_route_manifest_body(state: &Arc<AppState>) -> String {
 /// Both facts come from one read and one parse because both callers need the
 /// read and one of them needed both facts; asking twice re-parsed the module to
 /// answer a second question about bytes already in hand.
+#[derive(Clone, Copy)]
 struct RouteModuleFacts {
     /// `export function flight(context)` — the route produces a payload the
     /// client router can fetch instead of a document.
@@ -270,13 +271,68 @@ struct RouteModuleFacts {
 /// genuinely has neither, and both callers then reported the wrong thing with
 /// nothing logged. `scripts/check-silent-defaults.mjs` holds that for the whole
 /// workspace, so this file carries no copy of the rule.
+///
+/// The answer is remembered under the file's `(len, mtime)` once that identity
+/// has settled — the rule `static_assets` uses for its ETag index, and for the
+/// same reason: `/__ruvyxa/flight` read and parsed the route module on every
+/// request to answer a question that only changes when the file does. A
+/// `stat` replaces the read and the parse; an edit moves the identity, so a dev
+/// server still sees it on the next request.
 async fn route_module_facts(file: &std::path::Path) -> std::io::Result<RouteModuleFacts> {
+    let identity = tokio::fs::metadata(file)
+        .await
+        .ok()
+        .and_then(|metadata| static_assets::asset_identity(&metadata))
+        .filter(|identity| static_assets::is_settled(identity, std::time::SystemTime::now()));
+    if let Some(identity) = &identity
+        && let Some(facts) = cached_route_facts(file, identity)
+    {
+        return Ok(facts);
+    }
+
     let source = tokio::fs::read_to_string(file).await?;
     let module = ruvyxa_bundler::ast::parse_module(&source);
-    Ok(RouteModuleFacts {
+    let facts = RouteModuleFacts {
         flight: ruvyxa_bundler::ast::has_named_runtime_export(&source, &module, "flight"),
         uses_cache: ruvyxa_bundler::reference_manifest::has_module_directive(&source, "use cache"),
-    })
+    };
+    if let Some(identity) = identity {
+        remember_route_facts(file, identity, facts);
+    }
+    Ok(facts)
+}
+
+type RouteFactsIndex =
+    std::collections::HashMap<std::path::PathBuf, (static_assets::AssetIdentity, RouteModuleFacts)>;
+
+/// Route files are the project's own, so this holds one entry per route; the
+/// bound is only a backstop against a caller that keeps naming new files.
+const MAX_ROUTE_FACTS: usize = 4_096;
+
+static ROUTE_FACTS: std::sync::LazyLock<std::sync::Mutex<RouteFactsIndex>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn cached_route_facts(
+    file: &std::path::Path,
+    identity: &static_assets::AssetIdentity,
+) -> Option<RouteModuleFacts> {
+    let index = ROUTE_FACTS.lock().unwrap_or_else(PoisonError::into_inner);
+    index
+        .get(file)
+        .filter(|(cached, _)| cached == identity)
+        .map(|(_, facts)| *facts)
+}
+
+fn remember_route_facts(
+    file: &std::path::Path,
+    identity: static_assets::AssetIdentity,
+    facts: RouteModuleFacts,
+) {
+    let mut index = ROUTE_FACTS.lock().unwrap_or_else(PoisonError::into_inner);
+    if index.len() >= MAX_ROUTE_FACTS && !index.contains_key(file) {
+        index.clear();
+    }
+    index.insert(file.to_path_buf(), (identity, facts));
 }
 
 /// One route's line in the dev route table, or `None` when its bundle could not
@@ -1445,6 +1501,53 @@ fn debug_traces_enabled(config: &ServerConfig) -> bool {
 mod tests {
     use super::*;
     use crate::action_security::ActionRateLimiter;
+
+    /// A settled route source is parsed once, and an edit is still seen.
+    ///
+    /// `/__ruvyxa/flight` read and parsed the route module on every request in
+    /// production, to answer a question whose answer only changes when the file
+    /// does. The facts are now remembered under the file's `(len, mtime)`, the
+    /// identity the public-asset ETag index already trusts once a file has
+    /// settled; an edit moves the identity, so dev still sees it.
+    #[tokio::test]
+    async fn route_facts_are_reused_until_the_source_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("page.tsx");
+        let settled = std::time::SystemTime::now() - std::time::Duration::from_secs(100);
+        let stamp = |at: std::time::SystemTime| {
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        };
+
+        let with_flight = "export function flight() {}
+export default 1;
+";
+        let without = "export function fliqht() {}
+export default 1;
+";
+        assert_eq!(with_flight.len(), without.len());
+
+        std::fs::write(&file, with_flight).unwrap();
+        stamp(settled);
+        assert!(route_module_facts(&file).await.unwrap().flight);
+
+        // Same length, same mtime: the identity vouches for the bytes, so the
+        // answer comes from memory rather than another read and parse.
+        std::fs::write(&file, without).unwrap();
+        stamp(settled);
+        assert!(
+            route_module_facts(&file).await.unwrap().flight,
+            "a settled, unchanged identity must answer without re-parsing"
+        );
+
+        // An edit moves the mtime, and the new source is read.
+        stamp(settled + std::time::Duration::from_secs(10));
+        assert!(!route_module_facts(&file).await.unwrap().flight);
+    }
 
     /// The `/__ruvyxa/rsc` gate is one rule with two implementations.
     ///

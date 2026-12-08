@@ -276,12 +276,19 @@ export function createServerCaller({ encodeReply, createFromFetch, scope = globa
     // the browser set the multipart boundary for the other is the only way it
     // can be parsed on the far side, so it must not be given one.
     if (typeof body === 'string') headers['content-type'] = 'text/plain;charset=UTF-8'
-    const response = scope.fetch(`${RSC_ENDPOINT}?path=${encodeURIComponent(route)}`, {
-      method: 'POST',
-      headers,
-      body,
-      credentials: 'same-origin',
-    })
+    const response = scope
+      .fetch(`${RSC_ENDPOINT}?path=${encodeURIComponent(route)}`, {
+        method: 'POST',
+        headers,
+        body,
+        credentials: 'same-origin',
+      })
+      .then((answer) => {
+        // An action can change what any page shows, so a payload the router
+        // cached before it ran must not be served on the next visit.
+        scope.__RUVYXA_ROUTER_INSTANCE__?.invalidate?.()
+        return answer
+      })
     return createFromFetch(response)
   }
 }

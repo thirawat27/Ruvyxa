@@ -209,6 +209,23 @@ export function firebase(options: FirebaseAdapterOptions = {}): Adapter {
   }
 }
 
+/**
+ * `requestUrl(host, target)` for the emitted function: the request's own
+ * origin plus its target, or `null` when either is not what it claims to be.
+ * The vercel adapter and `standalone-server.ts` carry the same rule; the three
+ * are held by a `//attacker.example` request in each suite.
+ */
+const REQUEST_URL_SOURCE = String.raw`const AUTHORITY = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.?|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$/;
+
+function requestUrl(host, target) {
+  const authority = host || 'localhost';
+  const path = String(target ?? '/');
+  if (!AUTHORITY.test(authority) || !path.startsWith('/')) return null;
+  // A run of leading slashes collapses to one, so the target is always a path
+  // on this origin.
+  return new URL('https://' + authority + path.replace(/^\/+/, '/'));
+}`
+
 /** Firebase Functions v2 wrapper around the shared Ruvyxa serverless handler. */
 function firebaseHandlerSource(
   functionName: string,
@@ -254,6 +271,8 @@ ${documentCacheOptionsSource('platformReadPrerendered', 'platformWritePrerendere
   supportedStrategies: ['ssr', 'ssg', 'csr', 'isr', 'ppr', 'api'],
 });
 
+${REQUEST_URL_SOURCE}
+
 async function requestBody(req) {
   if (req.rawBody) return req.rawBody;
   if (req.body === undefined || req.body === null) return undefined;
@@ -268,7 +287,15 @@ async function requestBody(req) {
 export const ${functionName} = onRequest(
   { region: ${JSON.stringify(region)}, timeoutSeconds: 60 },
   async (req, res) => {
-    const url = new URL(req.originalUrl ?? req.url, \`https://\${req.headers.host || 'localhost'}\`);
+    // Origin plus target, never \`new URL(target, base)\`: a target that begins
+    // with \`//\` is scheme-relative to the WHATWG parser, so
+    // \`GET //attacker.example/x\` became a \`request.url\` on \`attacker.example\`.
+    const url = requestUrl(req.headers.host, req.originalUrl ?? req.url);
+    if (!url) {
+      res.status(400);
+      res.end('Bad Request');
+      return;
+    }
     const headers = new Headers();
     for (const [key, value] of Object.entries(req.headers)) {
       if (value) headers.set(key, Array.isArray(value) ? value.join(', ') : value);

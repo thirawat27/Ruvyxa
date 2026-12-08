@@ -885,6 +885,7 @@ fn store_prerender_artifact_keys_by_the_paths_it_is_given() {
             mode: "full",
             server_components: false,
         },
+        composition: "composition".to_string(),
     };
     let cache = PrerenderArtifactCache {
         directory: temp.path().join("cache"),
@@ -942,6 +943,7 @@ fn prerender_artifact_cache_reuses_and_invalidates_dependency_content() {
             mode: "full",
             server_components: false,
         },
+        composition: "composition".to_string(),
     };
     let cache = PrerenderArtifactCache {
         directory: temp.path().join("cache"),
@@ -2044,6 +2046,276 @@ fn client_artifact_cache_invalidates_dynamic_import_dependencies() {
     assert!(chunk.contains("after"), "{chunk}");
 }
 
+/// A route's composition is part of what its cached bundle answers for.
+///
+/// The generated entry imports the page *and* every layout, template, special
+/// file, and slot around it, but it is virtual — never fingerprinted — so the
+/// per-route caches were keyed by route path and options alone. Adding
+/// `app/blog/layout.tsx` left every recorded file unchanged, the warm build
+/// served the old plan and the old bundle, and the new layout never shipped to
+/// the browser. Both strategies are covered: `route` goes through the plan
+/// cache as well as the artifact cache, `single` only the artifact cache.
+#[test]
+fn a_new_layout_or_special_file_invalidates_the_route_caches() {
+    for strategy in ["route", "single"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let app = root.join("app");
+        let blog = app.join("blog");
+        let client_dir = root.join("client");
+        let cache_dir = root.join(".ruvyxa/cache/bundler");
+        std::fs::create_dir_all(&blog).unwrap();
+        std::fs::create_dir_all(&client_dir).unwrap();
+        std::fs::write(
+            blog.join("page.tsx"),
+            "export default function Page() { return 'blog' }",
+        )
+        .unwrap();
+        let build = BuildConfigOptions {
+            minify: Some(false),
+            split_strategy: Some(strategy.to_string()),
+            emit_chunk_manifest: Some(true),
+            parallelism: Some(1),
+            ..BuildConfigOptions::default()
+        };
+        let emit = || {
+            let manifest = discover_routes(DiscoverOptions::new(&app)).unwrap();
+            emit_client_bundles(
+                root,
+                &app,
+                &manifest,
+                &client_dir,
+                &build,
+                RuvyxaBuildCache {
+                    dependency_hash: "no-config",
+                    directory: &cache_dir,
+                },
+            )
+            .unwrap()
+        };
+        let blog_route = |report: &serde_json::Value| -> serde_json::Value {
+            report["routes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|route| route["path"] == "/blog")
+                .cloned()
+                .expect("the /blog route is bundled")
+        };
+        let route_code = |route: &serde_json::Value| -> String {
+            std::fs::read_to_string(client_dir.join(route["file"].as_str().unwrap())).unwrap()
+        };
+
+        emit();
+        let warm = blog_route(&emit());
+        assert_eq!(
+            warm["artifactCacheHit"], true,
+            "{strategy}: the cache warms"
+        );
+
+        std::fs::write(
+            blog.join("layout.tsx"),
+            "export default function Layout({ children }) { return ['NEW_BLOG_LAYOUT', children] }",
+        )
+        .unwrap();
+        let with_layout = blog_route(&emit());
+        assert_eq!(with_layout["artifactCacheHit"], false, "{strategy}");
+        assert!(
+            route_code(&with_layout).contains("NEW_BLOG_LAYOUT"),
+            "{strategy}: the new layout must ship"
+        );
+
+        std::fs::write(
+            blog.join("loading.tsx"),
+            "export default function Loading() { return 'NEW_BLOG_LOADING' }",
+        )
+        .unwrap();
+        let with_loading = blog_route(&emit());
+        assert!(
+            route_code(&with_loading).contains("NEW_BLOG_LOADING"),
+            "{strategy}: the new loading boundary must ship"
+        );
+    }
+}
+
+/// The pre-render and server-components caches answer for a route's
+/// composition too: the worker records only the modules it read, so a layout or
+/// boundary that did not exist last build is in no record of theirs either.
+#[test]
+fn a_new_layout_or_special_file_changes_the_prerender_key() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let app = root.join("app");
+    let blog = app.join("blog");
+    std::fs::create_dir_all(&blog).unwrap();
+    std::fs::write(blog.join("page.tsx"), "export default () => 'blog'").unwrap();
+    let build = BuildConfigOptions::default();
+    let composition = || {
+        let manifest = discover_routes(DiscoverOptions::new(&app)).unwrap();
+        let route = manifest
+            .routes
+            .iter()
+            .find(|route| route.path == "/blog")
+            .unwrap()
+            .clone();
+        crate::client_bundle::route_composition_hash(root, &app, &route, &build).unwrap()
+    };
+    let job = |composition: String| PrerenderJob {
+        route_path: "/blog".to_string(),
+        render_path: "/blog".to_string(),
+        params: RouteParams::new(),
+        strategy: RenderStrategy::Ssg,
+        revalidate: None,
+        kind: PrerenderJobKind::Render {
+            route_file: blog.join("page.tsx"),
+            mode: "full",
+            server_components: false,
+        },
+        composition,
+    };
+    let cache = PrerenderArtifactCache {
+        directory: root.join("cache"),
+        dependency_hash: "dependency".to_string(),
+        render_context_hash: "context".to_string(),
+        fingerprints: Arc::new(ArtifactFingerprintCache::default()),
+        enabled: true,
+    };
+
+    let bare = composition();
+    assert_eq!(
+        bare,
+        composition(),
+        "the identity is stable while nothing moves"
+    );
+    store_prerender_artifact(
+        &cache,
+        &job(bare.clone()),
+        "renderer",
+        &[ruvyxa_diagnostics::normalized_canonical_path(
+            &blog.join("page.tsx"),
+        )],
+        "<main>blog</main>",
+    );
+    assert!(load_prerender_artifact(&cache, &job(bare.clone())).is_some());
+
+    std::fs::write(
+        blog.join("layout.tsx"),
+        "export default ({ children }) => children",
+    )
+    .unwrap();
+    let with_layout = composition();
+    assert_ne!(bare, with_layout, "a new layout changes the composition");
+    assert!(
+        load_prerender_artifact(&cache, &job(with_layout.clone())).is_none(),
+        "the page rendered without the layout must not be served"
+    );
+
+    std::fs::write(blog.join("error.tsx"), "export default () => 'error'").unwrap();
+    assert_ne!(with_layout, composition(), "a new error boundary does too");
+}
+
+/// A render the worker did not fully describe is not cached under invented
+/// values.
+#[test]
+fn a_render_without_its_identity_or_inputs_is_not_cacheable() {
+    use crate::prerender::cacheable_render;
+    let inputs = vec![PathBuf::from("app/page.tsx")];
+    assert_eq!(
+        cacheable_render(Some("renderer".to_string()), Some(inputs.clone())),
+        Some(("renderer".to_string(), inputs.clone()))
+    );
+    assert_eq!(cacheable_render(None, Some(inputs.clone())), None);
+    assert_eq!(cacheable_render(Some(String::new()), Some(inputs)), None);
+    assert_eq!(cacheable_render(Some("renderer".to_string()), None), None);
+}
+
+/// Two pre-render jobs never write one document.
+///
+/// Jobs run in parallel and each one writes `<path>/index.html`, so two that
+/// land on one file raced and the last to finish won — a static
+/// `app/blog/new` and a `[slug]` whose params include `new`, the same params
+/// returned twice, or two paths differing only in case on a filesystem that
+/// folds it. The route the server would actually match keeps the path; a
+/// collision nothing can decide is an error naming both sides.
+#[test]
+fn prerender_jobs_that_write_one_document_are_resolved_before_they_run() {
+    let route = |path: &str| ruvyxa_graph::RouteEntry {
+        id: format!("app{path}/page"),
+        path: path.to_string(),
+        kind: ruvyxa_graph::RouteKind::Page,
+        file: PathBuf::from(format!("app{path}/page.tsx")),
+        layout_chain: Vec::new(),
+        template_chain: Vec::new(),
+        slots: Vec::new(),
+        intercepts: Vec::new(),
+        server_modules: Vec::new(),
+        client_modules: Vec::new(),
+        runtime: ruvyxa_graph::RuntimeTarget::Node,
+        render: ruvyxa_graph::RenderMeta {
+            strategy: RenderStrategy::Ssg,
+            ..ruvyxa_graph::RenderMeta::default()
+        },
+    };
+    let manifest = ruvyxa_graph::RouteManifest {
+        app_dir: PathBuf::from("app"),
+        routes: vec![route("/blog/new"), route("/blog/[slug]")],
+        i18n: None,
+    };
+    let job = |route_path: &str, render_path: &str| PrerenderJob {
+        route_path: route_path.to_string(),
+        render_path: render_path.to_string(),
+        params: RouteParams::new(),
+        strategy: RenderStrategy::Ssg,
+        revalidate: None,
+        kind: PrerenderJobKind::Render {
+            route_file: PathBuf::from(format!("app{route_path}/page.tsx")),
+            mode: "full",
+            server_components: false,
+        },
+        composition: String::new(),
+    };
+    let paths = |jobs: &[PrerenderJob]| {
+        jobs.iter()
+            .map(|job| (job.route_path.clone(), job.render_path.clone()))
+            .collect::<Vec<_>>()
+    };
+
+    // The dynamic route is scheduled first on purpose: the static one still
+    // wins, because it is what a request for `/blog/new` is served.
+    let resolved = crate::prerender::dedupe_prerender_jobs(
+        vec![
+            job("/blog/[slug]", "/blog/new"),
+            job("/blog/[slug]", "/blog/first"),
+            job("/blog/[slug]", "/blog/first"),
+            job("/blog/new", "/blog/new"),
+        ],
+        &manifest,
+    )
+    .unwrap();
+    assert_eq!(
+        paths(&resolved),
+        vec![
+            ("/blog/new".to_string(), "/blog/new".to_string()),
+            ("/blog/[slug]".to_string(), "/blog/first".to_string()),
+        ],
+        "one job per document, the matching route's, in first-scheduled order"
+    );
+
+    let error = crate::prerender::dedupe_prerender_jobs(
+        vec![
+            job("/blog/[slug]", "/blog/Hello"),
+            job("/blog/[slug]", "/blog/hello"),
+        ],
+        &manifest,
+    )
+    .expect_err("paths differing only in case are one file on Windows and macOS");
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("/blog/Hello") && message.contains("/blog/hello"),
+        "{message}"
+    );
+}
+
 #[test]
 fn prerender_html_includes_hashed_hydration_and_preload_assets() {
     let temp = tempfile::tempdir().unwrap();
@@ -2205,6 +2477,75 @@ fn an_env_change_invalidates_the_bytes_it_is_compiled_into() {
     assert_ne!(
         changed, removed,
         "removing a variable changes the emitted literal too"
+    );
+}
+
+/// A `RUVYXA_PUBLIC_*` value exported in the shell reaches the client bundle,
+/// and is part of the key its compiled bytes are cached under.
+///
+/// The workers that render every page are spawned with this process's
+/// environment overlaid by the project's `.env` files, and read
+/// `process.env` — so they saw the shell value. The client bundle was compiled
+/// against the `.env` files alone, so the server-rendered HTML and the browser
+/// disagreed on the value, and the hash every client cache keys on could not
+/// see the variable change at all.
+#[test]
+fn a_shell_public_env_value_reaches_the_client_and_its_cache_key() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = temp.path();
+    std::fs::create_dir_all(root.join("app")).expect("app dir");
+    std::fs::write(
+        root.join(".env"),
+        b"RUVYXA_PUBLIC_TEST_LAYERED=from-file\nRUVYXA_PRIVATE_TEST=secret\n",
+    )
+    .expect("write .env");
+
+    // Uniquely named, so neither the ambient environment nor another test
+    // running in this process can move it.
+    let shell_only = "RUVYXA_PUBLIC_TEST_SHELL_ONLY_7F3A";
+    unsafe { std::env::remove_var(shell_only) };
+    let without = crate::load_project_config(root)
+        .unwrap()
+        .build_dependency_hash;
+    unsafe { std::env::set_var(shell_only, "from-shell") };
+    let with = crate::load_project_config(root)
+        .unwrap()
+        .build_dependency_hash;
+    let effective = crate::runtime_config::effective_public_env(root).unwrap();
+    unsafe { std::env::remove_var(shell_only) };
+
+    assert_ne!(
+        without, with,
+        "a shell public value is compiled into the client, so it is in the key"
+    );
+    assert_eq!(
+        effective.get(shell_only).map(String::as_str),
+        Some("from-shell")
+    );
+    assert_eq!(
+        effective
+            .get("RUVYXA_PUBLIC_TEST_LAYERED")
+            .map(String::as_str),
+        Some("from-file")
+    );
+    assert!(
+        effective
+            .keys()
+            .all(|name| name.starts_with("RUVYXA_PUBLIC_")),
+        "only public values are in the client's environment: {effective:?}"
+    );
+
+    // The precedence the workers get from `Command::envs`: the file overlays
+    // the shell.
+    assert_eq!(
+        crate::runtime_config::layer_public_env(
+            [(
+                std::ffi::OsString::from("RUVYXA_PUBLIC_X"),
+                std::ffi::OsString::from("shell")
+            )],
+            BTreeMap::from([("RUVYXA_PUBLIC_X".to_string(), "file".to_string())]),
+        ),
+        BTreeMap::from([("RUVYXA_PUBLIC_X".to_string(), "file".to_string())])
     );
 }
 
@@ -4526,7 +4867,7 @@ async fn a_fully_warm_prerender_reads_each_artifact_once_and_starts_no_worker() 
         fingerprints: Arc::new(ArtifactFingerprintCache::default()),
         enabled: true,
     };
-    for (path, file) in &pages {
+    for ((path, file), route) in pages.iter().zip(&manifest.routes) {
         store_prerender_artifact(
             &artifact_cache,
             &PrerenderJob {
@@ -4540,6 +4881,10 @@ async fn a_fully_warm_prerender_reads_each_artifact_once_and_starts_no_worker() 
                     mode: "full",
                     server_components: false,
                 },
+                composition: crate::client_bundle::route_composition_hash(
+                    root, &app_dir, route, &build,
+                )
+                .unwrap(),
             },
             "renderer-v1",
             std::slice::from_ref(file),
@@ -4698,9 +5043,19 @@ async fn a_fully_cached_server_component_pass_starts_no_worker() {
         context_hash: "worker-v1".to_string(),
         fingerprints: Arc::new(ArtifactFingerprintCache::default()),
     };
+    // Keyed as the pass keys it: the route path and its composition.
     store_server_component_entry(
         &cache,
-        "/live",
+        &crate::client_bundle::composed_route_key(
+            "/live",
+            &crate::client_bundle::route_composition_hash(
+                root,
+                &app_dir,
+                &manifest.routes[0],
+                &BuildConfigOptions::default(),
+            )
+            .unwrap(),
+        ),
         std::slice::from_ref(&page),
         "export default 1",
         &[],

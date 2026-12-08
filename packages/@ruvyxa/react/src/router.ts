@@ -207,10 +207,23 @@ const FLIGHT_MAX_NODES = 10_000
 /** The nesting ceiling beside {@link FLIGHT_MAX_NODES}. */
 const FLIGHT_MAX_DEPTH = 64
 const FLIGHT_CACHE_LIMIT = 16
+/**
+ * How long a payload that has arrived may answer a later navigation.
+ *
+ * The cache is a prefetch buffer: it exists so a hover or a viewport prefetch
+ * can hand its payload to the click that follows. It used to keep every
+ * resolved payload for the life of the tab, so a page revisited after its data
+ * changed showed the first visit's payload until a full reload. Thirty seconds
+ * is Next.js's stale time for dynamic data, for the same reason. A payload a
+ * navigation has used is dropped at once regardless.
+ */
+const FLIGHT_STALE_MS = 30_000
 
 interface FlightEntry {
   controller: AbortController
   promise: Promise<FlightValue>
+  /** When the payload arrived; `undefined` while the request is in flight. */
+  settledAt?: number
 }
 
 /** Internal navigation singleton shared by the routing hooks and `<Link>`. */
@@ -227,6 +240,12 @@ export interface RouterInstance {
   prefetch(href: string): void
   refresh(): void
   retry(): Promise<void>
+  /**
+   * Drop every cached Flight payload, so the next navigation to any route asks
+   * the server again. Called by `refresh()`; exposed for the code that runs a
+   * mutation, which is what makes the cached data wrong.
+   */
+  invalidate(): void
 }
 
 /**
@@ -275,6 +294,55 @@ function isSamePageFragment(url: URL): boolean {
   const there = new URL(url.href)
   there.hash = ''
   return here.href === there.href
+}
+
+/**
+ * Whether `url` differs from the document showing only in its fragment.
+ *
+ * Such a URL is not a navigation: the browser scrolls to the target, records
+ * history, and fires `hashchange` on its own. Taking it over re-rendered the
+ * route and scrolled to the top — the opposite of an in-page anchor.
+ * Exported for `<Link>`, which must leave the click alone; not public API.
+ */
+export function isSameDocumentFragment(url: URL): boolean {
+  if (typeof window === 'undefined' || url.hash === '') return false
+  const here = new URL(window.location.href)
+  return url.origin === here.origin && url.pathname === here.pathname && url.search === here.search
+}
+
+/**
+ * Bring the fragment's target into view after a render, or go to the top.
+ *
+ * The element may not exist until React has committed the new tree, so a miss
+ * is retried once on the next frame rather than settled for the top of the
+ * page.
+ */
+function scrollToFragment(hash: string): void {
+  if (!hash || hash === '#') {
+    window.scrollTo(0, 0)
+    return
+  }
+  let id = hash.slice(1)
+  try {
+    id = decodeURIComponent(id)
+  } catch {
+    // A malformed escape is looked up verbatim, as the browser itself would.
+  }
+  const find = () =>
+    typeof document === 'undefined' || typeof document.getElementById !== 'function'
+      ? null
+      : document.getElementById(id)
+  const target = find()
+  if (target) {
+    target.scrollIntoView()
+    return
+  }
+  window.scrollTo(0, 0)
+  const later =
+    typeof window.requestAnimationFrame === 'function'
+      ? window.requestAnimationFrame.bind(window)
+      : (run: () => void) => setTimeout(run, 0)
+  later(() => find()?.scrollIntoView())
 }
 
 /**
@@ -363,6 +431,13 @@ function createRouter(): RouterInstance {
   let navigationId = 0
   let navigationAbort: AbortController | null = null
   const flightCache = new Map<string, FlightEntry>()
+  // The payload the current navigation is waiting on. Eviction never touches it.
+  let activeFlight: FlightEntry | null = null
+  // Path and query of the document showing, for telling a fragment-only
+  // `popstate` from a real one. Kept by `pushHistoryEntry`, the one place every
+  // navigation commits its URL.
+  let documentPath =
+    typeof window === 'undefined' ? '' : window.location.pathname + window.location.search
 
   const initialPathname = globals.__RUVYXA_REQUEST_PATH__ ?? fallbackPathname()
 
@@ -644,18 +719,14 @@ function createRouter(): RouterInstance {
     if (!resolved) return null
     const { key, artifactVersion } = resolved
     const cached = flightCache.get(key)
-    if (cached) {
+    if (cached && !isStale(cached)) {
       flightCache.delete(key)
       flightCache.set(key, cached)
       return cached
     }
+    if (cached) flightCache.delete(key)
 
-    while (flightCache.size >= FLIGHT_CACHE_LIMIT) {
-      const oldest = flightCache.entries().next().value
-      if (!oldest) break
-      oldest[1].controller.abort()
-      flightCache.delete(oldest[0])
-    }
+    evictFlights()
 
     const controller = new AbortController()
     const requestUrl = new URL(FLIGHT_URL, window.location.origin)
@@ -674,15 +745,62 @@ function createRouter(): RouterInstance {
         if (new TextEncoder().encode(payload).byteLength > FLIGHT_BYTE_LIMIT) {
           throw new Error('Flight payload is too large')
         }
-        return decodeFlight(payload, artifactVersion, pathname)
+        const value = decodeFlight(payload, artifactVersion, pathname)
+        flight.settledAt = Date.now()
+        return value
       })
       .catch((error: unknown) => {
-        flightCache.delete(key)
+        if (flightCache.get(key) === flight) flightCache.delete(key)
         throw error
       })
-    const flight = { controller, promise }
+    const flight: FlightEntry = { controller, promise }
     flightCache.set(key, flight)
     return flight
+  }
+
+  function isStale(flight: FlightEntry): boolean {
+    return flight.settledAt !== undefined && Date.now() - flight.settledAt > FLIGHT_STALE_MS
+  }
+
+  /**
+   * Make room for one more entry without touching the navigation in flight.
+   *
+   * Strictly oldest-first eviction aborted whatever it evicted, and the oldest
+   * entry is often the very payload a slow navigation is waiting on — so a
+   * burst of viewport prefetches turned that navigation into a full page load.
+   * Arrived payloads go first (dropping one aborts nothing), then requests
+   * still in flight that nothing is waiting on. The active one is never
+   * evicted; the cache may run one over its limit instead.
+   */
+  function evictFlights(): void {
+    while (flightCache.size >= FLIGHT_CACHE_LIMIT) {
+      const candidates = [...flightCache].filter(([, flight]) => flight !== activeFlight)
+      const victim =
+        candidates.find(([, flight]) => flight.settledAt !== undefined) ?? candidates[0]
+      if (!victim) return
+      if (victim[1].settledAt === undefined) victim[1].controller.abort()
+      flightCache.delete(victim[0])
+    }
+  }
+
+  /**
+   * Drop a payload a navigation has used, so the next visit asks again.
+   *
+   * Only if the cache still holds this very entry: a retry may have replaced it.
+   */
+  function consumeFlight(entry: RouteManifestEntry, pathname: string, flight: FlightEntry): void {
+    if (activeFlight === flight) activeFlight = null
+    const resolved = flightKey(entry, pathname)
+    if (resolved && flightCache.get(resolved.key) === flight) flightCache.delete(resolved.key)
+  }
+
+  function invalidate(): void {
+    for (const flight of flightCache.values()) {
+      if (flight !== activeFlight && flight.settledAt === undefined) flight.controller.abort()
+    }
+    // The navigation in flight keeps its payload: it is out of the cache now,
+    // so nothing later can reuse it, and it lands where it was asked for.
+    flightCache.clear()
   }
 
   /**
@@ -830,7 +948,7 @@ function createRouter(): RouterInstance {
       hardNavigate(url, historyMode)
       return
     }
-    if (options.scroll !== false && historyMode !== 'none') window.scrollTo(0, 0)
+    scrollAfterNavigation(url, historyMode, options.scroll)
   }
 
   /**
@@ -841,6 +959,7 @@ function createRouter(): RouterInstance {
    * time the user pressed Back.
    */
   function pushHistoryEntry(url: URL, history: 'push' | 'replace' | 'none'): void {
+    documentPath = url.pathname + url.search
     if (history === 'push') window.history.pushState({ ruvyxa: true }, '', url.href)
     else if (history === 'replace') window.history.replaceState({ ruvyxa: true }, '', url.href)
   }
@@ -848,6 +967,47 @@ function createRouter(): RouterInstance {
   function hardNavigate(url: URL, history: 'push' | 'replace' | 'none'): void {
     if (history === 'replace') window.location.replace(url.href)
     else window.location.assign(url.href)
+  }
+
+  /**
+   * Answer a navigation that only changes the fragment of the page showing.
+   *
+   * Not a navigation at all: the route on screen is the route at this URL.
+   * Record the fragment and bring its target into view, as the browser would.
+   */
+  function jumpWithinDocument(
+    url: URL,
+    historyMode: 'push' | 'replace' | 'none',
+    scroll: boolean | undefined,
+  ): boolean {
+    if (!isSameDocumentFragment(url)) return false
+    pushHistoryEntry(url, historyMode)
+    if (scroll !== false) scrollToFragment(url.hash)
+    return true
+  }
+
+  /**
+   * Scroll for a navigation that has rendered: to the fragment's target when
+   * the URL has one, otherwise to the top. A `popstate` (`none`) leaves scroll
+   * restoration to the browser.
+   */
+  function scrollAfterNavigation(
+    url: URL,
+    historyMode: 'push' | 'replace' | 'none',
+    scroll: boolean | undefined,
+  ): void {
+    if (scroll !== false && historyMode !== 'none') scrollToFragment(url.hash)
+  }
+
+  /** {@link settleFlight}, then drop the entry so the next visit asks again. */
+  async function settleAndConsume(
+    flight: FlightEntry | null,
+    entry: RouteManifestEntry,
+    pathname: string,
+  ): Promise<{ ok: boolean; value: FlightValue | undefined }> {
+    const settled = await settleFlight(flight)
+    if (flight) consumeFlight(entry, pathname, flight)
+    return settled
   }
 
   async function navigate(
@@ -864,6 +1024,7 @@ function createRouter(): RouterInstance {
     const url = target.url
 
     const historyMode = options.history ?? (options.replace ? 'replace' : 'push')
+    if (jumpWithinDocument(url, historyMode, options.scroll)) return
     const id = ++navigationId
     navigationAbort?.abort()
     navigationAbort = null
@@ -905,6 +1066,9 @@ function createRouter(): RouterInstance {
 
     const flight = startFlight(matched.route, context.pathname)
     navigationAbort = flight?.controller ?? null
+    activeFlight = flight
+    // Whatever happens below, this payload has answered its one navigation.
+    const settledFlight = settleAndConsume(flight, matched.route, context.pathname)
 
     // Set by whichever branch paints the loading shell. Once it is up the URL
     // has already been committed, so the tail of this function must not push a
@@ -933,7 +1097,7 @@ function createRouter(): RouterInstance {
       // behind what the user can see.
       shellPainted = flight ? commitShell(context, url, historyMode) : false
 
-      const settled = await settleFlight(flight)
+      const settled = await settledFlight
       if (id !== navigationId) return
       pendingNavigationId = null
       if (!settled.ok) {
@@ -950,7 +1114,7 @@ function createRouter(): RouterInstance {
         emit()
         // The bundle is already here, so the shell is one render away.
         shellPainted = commitShell(context, url, historyMode)
-        const settled = await settleFlight(flight)
+        const settled = await settledFlight
         if (id !== navigationId) return
         if (!settled.ok) {
           pendingNavigationId = null
@@ -973,9 +1137,7 @@ function createRouter(): RouterInstance {
     }
     emit()
 
-    if (options.scroll !== false && historyMode !== 'none') {
-      window.scrollTo(0, 0)
-    }
+    scrollAfterNavigation(url, historyMode, options.scroll)
   }
 
   /**
@@ -1034,6 +1196,9 @@ function createRouter(): RouterInstance {
    * looked exactly like one that worked.
    */
   function refresh(): void {
+    // A refresh is what a mutation asks for, and the cached payloads are what
+    // the mutation made wrong.
+    invalidate()
     if (!renderRoute(snapshot)) {
       emit()
       throw new Error(
@@ -1074,31 +1239,48 @@ function createRouter(): RouterInstance {
       return
     }
 
-    pendingNavigationId = navigationId
+    // The navigation this retry belongs to. A navigation that starts while the
+    // payload is in flight owns the snapshot and the pending flag from then
+    // on, and the retry's answer is for a page that is no longer showing.
+    const id = navigationId
+    const route = matched.route
+    const pathname = snapshot.pathname
+    pendingNavigationId = id
     emit()
+    let value: FlightValue
     try {
-      const value = await flight.promise
-      // Re-render against a *new* context object. Mutating `snapshot` in place
-      // would leave `getSnapshot()` returning the same reference, and
-      // `useSyncExternalStore` would treat the re-render as a no-op.
-      snapshot = { ...snapshot, flight: value }
+      value = await flight.promise
+    } catch (error) {
+      if (id !== navigationId) return
+      throw error
     } finally {
-      // The clear and the notification are one act. Clearing alone left
-      // `getPending()` answering `false` to a `useSyncExternalStore` that had
-      // never been told to ask again, so the `true` React last rendered stood —
-      // a spinner that never stopped after the retry failed, which is the
-      // moment a user is most likely to press the button again. On the success
-      // path `refresh()` emits a second time and nothing re-renders for it: the
-      // snapshot reference is unchanged by then, so every subscriber bails out
-      // on the read.
-      pendingNavigationId = null
-      emit()
+      consumeFlight(route, pathname, flight)
+      if (pendingNavigationId === id) {
+        // The clear and the notification are one act. Clearing alone left
+        // `getPending()` answering `false` to a `useSyncExternalStore` that had
+        // never been told to ask again, so the `true` React last rendered stood —
+        // a spinner that never stopped after the retry failed, which is the
+        // moment a user is most likely to press the button again. On the success
+        // path `refresh()` emits a second time and nothing re-renders for it: the
+        // snapshot reference is unchanged by then, so every subscriber bails out
+        // on the read.
+        pendingNavigationId = null
+        emit()
+      }
     }
+    if (id !== navigationId) return
+    // Re-render against a *new* context object. Mutating `snapshot` in place
+    // would leave `getSnapshot()` returning the same reference, and
+    // `useSyncExternalStore` would treat the re-render as a no-op.
+    snapshot = { ...snapshot, flight: value }
     refresh()
   }
 
   if (typeof window !== 'undefined') {
     window.addEventListener('popstate', () => {
+      // Back or forward between two fragments of the document showing: the
+      // browser has already scrolled, and there is no route to render.
+      if (window.location.pathname + window.location.search === documentPath) return
       // The browser has already changed the URL; re-pushing it would corrupt
       // the history stack, and restoring scroll is the browser's job here.
       void navigate(window.location.href, { history: 'none', scroll: false })
@@ -1117,6 +1299,7 @@ function createRouter(): RouterInstance {
     navigate,
     prefetch,
     refresh,
+    invalidate,
   }
 }
 

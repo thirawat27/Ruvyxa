@@ -13,7 +13,7 @@
 //! - Values are stored behind `Arc<str>` so concurrent readers share memory
 //!   rather than cloning large HTML/JS strings.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -277,8 +277,8 @@ pub struct RenderCacheSnapshot {
     /// [`MAX_FORCED_REVALIDATIONS`], past which `bypass_prerendered` turns
     /// on for the whole process.
     pub forced_pending: usize,
-    /// True once the bounded claim set overflowed and every prerendered
-    /// artifact is being bypassed until the process restarts.
+    /// True once the bounded claim set overflowed. Every prerendered artifact
+    /// is bypassed until that path's own forced render lands.
     pub bypass_prerendered: bool,
 }
 
@@ -286,14 +286,15 @@ pub struct RenderCacheSnapshot {
 ///
 /// Retaining more strings would let application input grow process memory
 /// without bound. On overflow the cache deliberately fails closed: every
-/// prerendered artifact is bypassed until restart, so correctness is preserved
-/// at the cost of cache performance rather than silently losing invalidations.
+/// prerendered artifact is bypassed until that path's next forced render lands,
+/// so correctness is preserved at the cost of cache performance rather than
+/// silently losing invalidations.
 const MAX_FORCED_REVALIDATIONS: usize = 1_024;
 
 /// Pending-claim count that earns a warning while there is still time to act.
 ///
 /// Reaching [`MAX_FORCED_REVALIDATIONS`] bypasses every prerendered artifact
-/// for the life of the process, and the log line that reports it arrives after
+/// until each path renders again, and the log line that reports it arrives after
 /// the fact. A host whose prerender directory cannot be rewritten — read-only
 /// image, wrong ownership — retires no claims and walks to that limit with no
 /// other symptom than rising render load. `RenderCacheSnapshot` carries the
@@ -319,6 +320,15 @@ struct ForcedRevalidations {
     paths: HashMap<String, u64>,
     next_generation: u64,
     bypass_prerendered: bool,
+    /// Paths whose forced render landed since the bypass began.
+    ///
+    /// The overflow forgets which paths were named, so every path is forced
+    /// until its own render replaces its artifact. That used to be the end of
+    /// it: the bypass lasted for the life of the process. A path recorded here
+    /// is served normally again, until a newer `revalidatePath()` names it.
+    /// Bounded like `paths`, and cleared rather than grown past the bound,
+    /// which only sends those paths through one more forced render.
+    recovered: HashSet<String>,
     /// Set once the high-water warning has been logged, so a server sitting
     /// just above the mark reports it once instead of on every claim.
     warned_high_water: bool,
@@ -327,13 +337,17 @@ struct ForcedRevalidations {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ForcedRevalidationClaim {
     Exact(u64),
-    All,
+    /// The bypass is on. Carries the path's render generation when the claim
+    /// was taken, so a render that began before a newer revalidation of the
+    /// same path cannot mark it recovered.
+    All(RenderGeneration),
 }
 
 impl ForcedRevalidations {
     /// Mark one path, reporting what that did to the bounded state.
     fn mark(&mut self, path: &str) -> MarkOutcome {
         if self.bypass_prerendered {
+            self.recovered.remove(path);
             return MarkOutcome::Recorded;
         }
         if !self.paths.contains_key(path) && self.paths.len() >= MAX_FORCED_REVALIDATIONS {
@@ -354,9 +368,9 @@ impl ForcedRevalidations {
         MarkOutcome::Recorded
     }
 
-    fn claim(&self, path: &str) -> Option<ForcedRevalidationClaim> {
+    fn claim(&self, path: &str, generation: RenderGeneration) -> Option<ForcedRevalidationClaim> {
         if self.bypass_prerendered {
-            Some(ForcedRevalidationClaim::All)
+            (!self.recovered.contains(path)).then_some(ForcedRevalidationClaim::All(generation))
         } else {
             self.paths
                 .get(path)
@@ -365,22 +379,75 @@ impl ForcedRevalidations {
         }
     }
 
-    fn acknowledge(&mut self, path: &str, claim: ForcedRevalidationClaim) {
-        let ForcedRevalidationClaim::Exact(generation) = claim else {
-            return;
-        };
-        if self.paths.get(path) == Some(&generation) {
-            self.paths.remove(path);
+    /// `current` says whether an `All` claim's render generation is still the
+    /// path's own; it is asked under this state's lock, after which a newer
+    /// revalidation can only land behind this acknowledgement.
+    fn acknowledge(
+        &mut self,
+        path: &str,
+        claim: ForcedRevalidationClaim,
+        current: impl FnOnce(RenderGeneration) -> bool,
+    ) {
+        match claim {
+            ForcedRevalidationClaim::Exact(generation) => {
+                if self.paths.get(path) == Some(&generation) {
+                    self.paths.remove(path);
+                }
+            }
+            ForcedRevalidationClaim::All(generation) => {
+                if !self.bypass_prerendered || !current(generation) {
+                    return;
+                }
+                if self.recovered.len() >= MAX_FORCED_REVALIDATIONS {
+                    self.recovered.clear();
+                }
+                self.recovered.insert(path.to_string());
+            }
         }
     }
 
     fn fail_closed(&mut self) {
         self.paths.clear();
+        self.recovered.clear();
         self.bypass_prerendered = true;
         // Nothing left to warn about approaching: the limit is already behind
         // us, and the caller logs the overflow itself.
         self.warned_high_water = true;
     }
+}
+
+/// How many independent generation counters `revalidatePath()` bumps.
+///
+/// A path maps to one by hash, so memory stays fixed whatever URLs an
+/// application revalidates. Two paths sharing a counter only means a
+/// revalidation of one also discards an in-flight render of the other — an
+/// extra render, never a stale document.
+const GENERATION_BUCKETS: usize = 1_024;
+
+/// When a render began, as far as invalidation is concerned.
+///
+/// Captured before a render starts and checked when it is stored. `epoch`
+/// moves on every whole-cache or route invalidation, `path` on every
+/// `revalidatePath()` of a path hashing to `bucket`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct RenderGeneration {
+    epoch: u64,
+    bucket: usize,
+    path: u64,
+}
+
+impl RenderGeneration {
+    /// A key component that changes whenever this generation does.
+    pub(crate) fn stamp(self) -> String {
+        format!("{}.{}.{}", self.epoch, self.bucket, self.path)
+    }
+}
+
+fn generation_bucket(request_path: &str) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    request_path.hash(&mut hasher);
+    (hasher.finish() % GENERATION_BUCKETS as u64) as usize
 }
 
 /// Thread-safe LRU render cache.
@@ -406,6 +473,11 @@ pub struct RenderCache {
     /// flag, so a host that cannot write its prerender directory shows up as a
     /// climbing number rather than as unexplained render load.
     forced: RwLock<ForcedRevalidations>,
+    /// Bumped, under the `entries` write lock, by every invalidation that is
+    /// not path-scoped. See [`RenderGeneration`].
+    epoch: AtomicU64,
+    /// Bumped, under the `entries` write lock, by `revalidatePath()`.
+    path_generations: Box<[AtomicU64]>,
     capacity: usize,
     ttl: Duration,
     hits: AtomicU64,
@@ -418,6 +490,8 @@ impl RenderCache {
             entries: RwLock::new(HashMap::with_capacity(capacity)),
             order: RwLock::new(RecencyList::with_capacity(capacity)),
             forced: RwLock::new(ForcedRevalidations::default()),
+            epoch: AtomicU64::new(0),
+            path_generations: (0..GENERATION_BUCKETS).map(|_| AtomicU64::new(0)).collect(),
             capacity,
             ttl: Duration::from_secs(ttl_secs),
             hits: AtomicU64::new(0),
@@ -542,6 +616,15 @@ impl RenderCache {
     /// the original, which made a second full copy of every rendered page on top
     /// of the one this method has to make to build the `Arc`.
     pub async fn put(&self, key: String, value: String) -> CachedDocument {
+        self.put_inner(key, value, None).await
+    }
+
+    async fn put_inner(
+        &self,
+        key: String,
+        value: String,
+        generation: Option<RenderGeneration>,
+    ) -> CachedDocument {
         let stored: Arc<str> = Arc::from(value);
         let compressed = Arc::new(OnceLock::new());
 
@@ -558,6 +641,12 @@ impl RenderCache {
 
         let key: Arc<str> = Arc::from(key);
         let mut entries = self.entries.write().await;
+        if generation.is_some_and(|generation| !self.is_current(generation)) {
+            return CachedDocument {
+                html: stored,
+                compressed,
+            };
+        }
         let mut order = self.order.write().await;
 
         if entries.contains_key(&*key) {
@@ -591,6 +680,50 @@ impl RenderCache {
         }
     }
 
+    /// The generation a render of `request_path` begins under.
+    ///
+    /// Taken before the render starts and handed to [`Self::put_current`]. The
+    /// epoch is read first: both counters only grow, so a reader that sees a
+    /// bumped path counter has also seen any epoch bump made before it.
+    pub(crate) fn generation(&self, request_path: &str) -> RenderGeneration {
+        let epoch = self.epoch.load(Ordering::Acquire);
+        let bucket = generation_bucket(request_path);
+        RenderGeneration {
+            epoch,
+            bucket,
+            path: self.path_generations[bucket].load(Ordering::Acquire),
+        }
+    }
+
+    /// Whether nothing has invalidated what a render begun at `generation`
+    /// would store.
+    pub(crate) fn is_current(&self, generation: RenderGeneration) -> bool {
+        self.epoch.load(Ordering::Acquire) == generation.epoch
+            && self.path_generations[generation.bucket].load(Ordering::Acquire) == generation.path
+    }
+
+    fn bump_epoch(&self) {
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Store a render, unless an invalidation landed after it began.
+    ///
+    /// `put` had no notion of when its value was produced, so a render already
+    /// in flight when `revalidatePath()` (or a file edit) dropped its path
+    /// finished afterwards and put the invalidated document straight back. The
+    /// check runs under the `entries` write lock every invalidation bumps its
+    /// counter under, so a store and an invalidation cannot interleave. A
+    /// refused value is still returned, uncached, for the caller to serve:
+    /// its request arrived before the invalidation did.
+    pub(crate) async fn put_current(
+        &self,
+        key: String,
+        value: String,
+        generation: RenderGeneration,
+    ) -> CachedDocument {
+        self.put_inner(key, value, Some(generation)).await
+    }
+
     /// Drop every entry the predicate rejects, keeping the index and the
     /// recency order in step. Returns how many entries were removed.
     ///
@@ -614,6 +747,7 @@ impl RenderCache {
     /// Invalidate all entries (called on file change).
     pub async fn invalidate_all(&self) -> usize {
         let mut entries = self.entries.write().await;
+        self.bump_epoch();
         let mut order = self.order.write().await;
         Self::retain_matching(&mut entries, &mut order, |_| true)
     }
@@ -633,6 +767,7 @@ impl RenderCache {
     pub async fn revalidate_path(&self, request_path: &str) -> usize {
         let matches = |key: &str| cache_key_matches_path(key, request_path);
         let mut entries = self.entries.write().await;
+        self.path_generations[generation_bucket(request_path)].fetch_add(1, Ordering::AcqRel);
         let before = entries.len();
         entries.retain(|key, _| !matches(key));
         self.order.write().await.retain(|key| !matches(key));
@@ -667,6 +802,7 @@ impl RenderCache {
     /// could serve stale content.
     pub async fn revalidate_all_paths(&self) -> usize {
         let mut entries = self.entries.write().await;
+        self.bump_epoch();
         let dropped = entries.len();
         entries.clear();
         self.order.write().await.clear();
@@ -681,25 +817,33 @@ impl RenderCache {
     /// Correctness comes first: the claim remains live until one successful
     /// render stores fresh output and acknowledges the exact generation.
     pub(crate) async fn forced_claim(&self, request_path: &str) -> Option<ForcedRevalidationClaim> {
-        self.forced.read().await.claim(request_path)
+        let generation = self.generation(request_path);
+        self.forced.read().await.claim(request_path, generation)
     }
 
     /// Acknowledge a forced render only after its fresh output was stored.
     ///
     /// Generation matching prevents a slow render from clearing a newer
-    /// `revalidatePath()` call for the same URL. Global fail-closed claims are
-    /// intentionally never acknowledged and last until process restart.
+    /// `revalidatePath()` call for the same URL. Under the global bypass an
+    /// acknowledgement recovers that one path, and only if no invalidation of
+    /// it landed after its render began.
     pub(crate) async fn acknowledge_forced(
         &self,
         request_path: &str,
         claim: ForcedRevalidationClaim,
     ) {
-        self.forced.write().await.acknowledge(request_path, claim);
+        self.forced
+            .write()
+            .await
+            .acknowledge(request_path, claim, |generation| {
+                self.is_current(generation)
+            });
     }
 
     /// Invalidate SSR/client entries belonging to a route pattern.
     pub async fn invalidate_route(&self, route_path: &str) -> usize {
         let mut entries = self.entries.write().await;
+        self.bump_epoch();
         let mut order = self.order.write().await;
         Self::retain_matching(&mut entries, &mut order, |key| {
             cache_key_matches_route(key, route_path)
@@ -709,6 +853,7 @@ impl RenderCache {
     /// Blocking invalidation for use in sync contexts (file watcher).
     pub fn invalidate_all_blocking(&self) -> usize {
         let mut entries = self.entries.blocking_write();
+        self.bump_epoch();
         let mut order = self.order.blocking_write();
         Self::retain_matching(&mut entries, &mut order, |_| true)
     }
@@ -721,6 +866,7 @@ impl RenderCache {
     /// and was only ever called from tests.
     pub fn invalidate_route_blocking(&self, route_path: &str) -> usize {
         let mut entries = self.entries.blocking_write();
+        self.bump_epoch();
         let mut order = self.order.blocking_write();
         Self::retain_matching(&mut entries, &mut order, |key| {
             cache_key_matches_route(key, route_path)
@@ -1438,6 +1584,83 @@ mod tests {
         let snapshot = cache.snapshot().await;
         assert!(snapshot.bypass_prerendered);
         assert_eq!(snapshot.forced_pending, 0);
+    }
+
+    /// A render that began before `revalidatePath()` cannot store its result
+    /// after it.
+    ///
+    /// `put` had no notion of when the render it stores began. A render already
+    /// in flight when the path was revalidated landed afterwards and put the
+    /// document the application had just declared out of date back into the
+    /// cache, where every later request was served it until the TTL.
+    #[tokio::test]
+    async fn a_render_begun_before_revalidate_path_is_not_stored_after_it() {
+        let cache = RenderCache::new(32, 60);
+        let before = cache.generation("/blog/hello");
+        cache.revalidate_path("/blog/hello").await;
+
+        let served = cache
+            .put_current("isr:/blog/hello".into(), "v1".into(), before)
+            .await;
+        assert_eq!(
+            &*served.html, "v1",
+            "the caller still serves what it rendered"
+        );
+        assert!(
+            cache.get("isr:/blog/hello").await.is_none(),
+            "a render begun before the revalidation must not be stored after it"
+        );
+
+        let after = cache.generation("/blog/hello");
+        cache
+            .put_current("isr:/blog/hello".into(), "v2".into(), after)
+            .await;
+        assert_eq!(cache.get("isr:/blog/hello").await.as_deref(), Some("v2"));
+    }
+
+    /// The file watcher's invalidation is a revalidation too.
+    #[tokio::test]
+    async fn a_render_begun_before_a_route_invalidation_is_not_stored_after_it() {
+        let cache = RenderCache::new(32, 60);
+        let before = cache.generation("/blog/hello");
+        cache.invalidate_route("/blog/[slug]").await;
+        cache
+            .put_current("ssr:/blog/[slug]::/blog/hello".into(), "v1".into(), before)
+            .await;
+        assert_eq!(cache.snapshot().await.entries, 0);
+        assert!(!cache.is_current(before));
+    }
+
+    /// Past the bounded claim set, a path recovers once its own render lands.
+    ///
+    /// The overflow used to bypass every prerendered artifact for the life of
+    /// the process, so every miss on every path rendered — uncoalesced, since
+    /// a forced render never joined a single flight — until a restart.
+    #[tokio::test]
+    async fn a_bypassed_path_recovers_once_its_forced_render_is_acknowledged() {
+        let cache = RenderCache::new(32, 60);
+        cache.revalidate_all_paths().await;
+
+        let claim = cache.forced_claim("/blog/hello").await.unwrap();
+        cache.acknowledge_forced("/blog/hello", claim).await;
+        assert_eq!(
+            cache.forced_claim("/blog/hello").await,
+            None,
+            "a path whose forced render landed must stop being forced"
+        );
+        assert!(
+            cache.forced_claim("/blog/other").await.is_some(),
+            "a path that has not rendered since the overflow is still forced"
+        );
+
+        // A newer revalidation of a recovered path forces it again, and a
+        // render claimed before that cannot retire it.
+        let stale = cache.forced_claim("/blog/other").await.unwrap();
+        cache.revalidate_path("/blog/hello").await;
+        cache.revalidate_path("/blog/other").await;
+        cache.acknowledge_forced("/blog/other", stale).await;
+        assert!(cache.forced_claim("/blog/hello").await.is_some());
+        assert!(cache.forced_claim("/blog/other").await.is_some());
     }
 
     #[tokio::test]

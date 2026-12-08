@@ -24,6 +24,12 @@ overrides:
   # only moves the workspace's copy; a published install resolves sass's range
   # fresh and already lands on a patched release.
   source-map-js: ^1.2.2
+  # `terser` 5.50.0 leaks an input source map's `sourcesContent` into its output
+  # (GHSA-6jpm-p5cq-9q44, fixed in 5.51.3). It arrives the same way `fast-uri`
+  # does — under the `webpack` peer of `react-server-dom-webpack`, a build tool
+  # this repository never loads — but `pnpm audit --prod` gates a release on it.
+  # The floor is the first patched release.
+  terser: ^5.51.3
 # `react-server-dom-webpack` lists webpack as a peer for one file — its bundler
 # plugin — which Ruvyxa never loads: the entries it does load (`server.edge`,
 # `client.edge`, `client.browser`) reach the framework through two globals and
@@ -37,5 +43,3 @@ allowBuilds:
   # Dart Sass uses this optional native watcher only for its CLI watch mode. Ruvyxa calls the
   # compile API directly, so keep the install deterministic without executing its build script.
   '@parcel/watcher': false
-minimumReleaseAgeExclude:
-  - knip@6.46.1

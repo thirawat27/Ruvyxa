@@ -25,7 +25,9 @@ import {
 } from '../../../packages/ruvyxa/runtime/request-context.mjs'
 import {
   DRAFT_MODE_COOKIE as CORE_DRAFT_COOKIE,
+  clearDraftModeCookie,
   cookies,
+  createDraftModeCookie,
   draftMode,
   headers,
   parseCookieHeader,
@@ -141,18 +143,11 @@ describe('accessors inside a request', () => {
     })
   })
 
-  it('reports draft mode from the cookie', () => {
+  it('reports draft mode off when no draft cookie is present', () => {
     runWithRequestContext(context(), () => {
       assert.equal(draftMode().isEnabled, false)
     })
-    const drafting = requestContext({
-      headerPairs: [['cookie', `theme=dark; ${CORE_DRAFT_COOKIE}=1`]],
-    })
-    runWithRequestContext(drafting, () => {
-      assert.equal(draftMode().isEnabled, true)
-    })
   })
-
   it('survives an await, so a render that suspends keeps its request', async () => {
     await runWithRequestContext(context(), async () => {
       await new Promise((resolve) => setTimeout(resolve, 1))
@@ -174,6 +169,92 @@ describe('accessors inside a request', () => {
       )
 
     assert.deepEqual(await Promise.all([read('a'), read('b')]), ['a', 'b'])
+  })
+})
+
+/**
+ * Draft mode is a signed cookie, not a present one.
+ *
+ * It used to be enabled by the cookie's mere presence, so any visitor could
+ * set `__ruvyxa_draft=1` in their browser and read unpublished content. The
+ * value is now an HMAC token: `createDraftModeCookie()` in core signs it and
+ * `request-context.mjs` verifies it — two files that cannot import each other,
+ * so these tests sign with one and verify with the other.
+ */
+describe('draft mode verification', () => {
+  const SECRET = 'a-draft-secret-that-is-long-enough-0123456789'
+  const OTHER_SECRET = 'another-draft-secret-that-is-long-enough-9876'
+
+  async function withSecret(secret, task) {
+    const previous = process.env.RUVYXA_DRAFT_SECRET
+    if (secret === undefined) delete process.env.RUVYXA_DRAFT_SECRET
+    else process.env.RUVYXA_DRAFT_SECRET = secret
+    try {
+      return await task()
+    } finally {
+      if (previous === undefined) delete process.env.RUVYXA_DRAFT_SECRET
+      else process.env.RUVYXA_DRAFT_SECRET = previous
+    }
+  }
+
+  function cookieValue(setCookie) {
+    const pair = setCookie.split(';')[0]
+    return pair.slice(pair.indexOf('=') + 1)
+  }
+
+  function draftEnabledFor(token) {
+    const store = requestContext({
+      headerPairs: [['cookie', `theme=dark; ${CORE_DRAFT_COOKIE}=${token}`]],
+    })
+    return runWithRequestContext(store, () => draftMode().isEnabled)
+  }
+
+  it('refuses a forged cookie', async () => {
+    await withSecret(SECRET, async () => {
+      assert.equal(await draftEnabledFor('1'), false)
+      assert.equal(await draftEnabledFor('v1.9999999999.AAAA'), false)
+    })
+  })
+
+  it('accepts a cookie signed with the configured secret', async () => {
+    await withSecret(SECRET, async () => {
+      const setCookie = await createDraftModeCookie()
+      assert.match(setCookie, new RegExp(`^${CORE_DRAFT_COOKIE}=`))
+      assert.match(setCookie, /HttpOnly/)
+      assert.match(setCookie, /Secure/)
+      assert.equal(await draftEnabledFor(cookieValue(setCookie)), true)
+    })
+  })
+
+  it('refuses a cookie signed with a different secret', async () => {
+    const setCookie = await createDraftModeCookie({ secret: OTHER_SECRET })
+    await withSecret(SECRET, async () => {
+      assert.equal(await draftEnabledFor(cookieValue(setCookie)), false)
+    })
+  })
+
+  it('refuses an expired cookie', async () => {
+    await withSecret(SECRET, async () => {
+      const setCookie = await createDraftModeCookie({ maxAge: -10 })
+      assert.equal(await draftEnabledFor(cookieValue(setCookie)), false)
+    })
+  })
+
+  it('fails closed when no secret is configured', async () => {
+    const setCookie = await createDraftModeCookie({ secret: SECRET })
+    await withSecret(undefined, async () => {
+      assert.equal(await draftEnabledFor(cookieValue(setCookie)), false)
+    })
+  })
+
+  it('refuses to sign without a secret', async () => {
+    await withSecret(undefined, async () => {
+      await assert.rejects(createDraftModeCookie(), /RUVYXA_DRAFT_SECRET/)
+    })
+  })
+
+  it('clears the cookie', () => {
+    assert.match(clearDraftModeCookie(), new RegExp(`^${CORE_DRAFT_COOKIE}=;.*Max-Age=0`))
   })
 })
 

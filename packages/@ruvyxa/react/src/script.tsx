@@ -30,7 +30,13 @@
  * than a second copy of a script that registers global handlers.
  */
 
-import { useEffect, useRef, type ReactNode, type ScriptHTMLAttributes } from 'react'
+import {
+  useEffect,
+  useInsertionEffect,
+  useRef,
+  type ReactNode,
+  type ScriptHTMLAttributes,
+} from 'react'
 
 /** When a script is fetched and executed. */
 export type ScriptStrategy = 'beforeInteractive' | 'afterInteractive' | 'lazyOnload'
@@ -59,12 +65,40 @@ export interface ScriptProps extends Omit<
 }
 
 /**
- * Scripts this document has already injected, keyed by `id` or `src`.
+ * Scripts this document has already injected, keyed by `id` or `src`, with
+ * where each one has got to.
  *
  * Deliberately per-document rather than per-component: the point is to survive
  * the unmount and remount that a client-side navigation performs.
+ *
+ * A status rather than a bare key: a second `<Script>` for a key still
+ * downloading used to be told "already loaded" at once, so its `onLoad` ran
+ * before the script had executed. Callers that arrive while a key loads are
+ * queued and answered by the one `load` or `error` event. A failed key is
+ * removed, so a later render can retry it.
  */
-const injected = new Set<string>()
+interface InjectedScript {
+  status: 'loading' | 'loaded'
+  waiting: { onLoad: () => void; onError: (error: unknown) => void }[]
+}
+
+const injected = new Map<string, InjectedScript>()
+
+/**
+ * Answer a caller for a key already injected: at once if it has loaded,
+ * after it settles if it is still loading. `false` when the key is unknown.
+ */
+function awaitInjected(
+  key: string,
+  onLoad: () => void,
+  onError: (error: unknown) => void,
+): boolean {
+  const record = injected.get(key)
+  if (!record) return false
+  if (record.status === 'loaded') onLoad()
+  else record.waiting.push({ onLoad, onError })
+  return true
+}
 
 /** Reset the dedupe registry. Exported for tests, which share one document. */
 export function resetInjectedScripts(): void {
@@ -120,8 +154,21 @@ export function injectScript(
   const { key, src, id, inlineCode, attributes, onLoad, onError } = options
   // Re-checked at injection time: `lazyOnload` defers past the point where
   // another render could have claimed the same key.
-  if (injected.has(key)) return
-  injected.add(key)
+  if (awaitInjected(key, onLoad, onError)) return
+  const record: InjectedScript = { status: 'loading', waiting: [{ onLoad, onError }] }
+  injected.set(key, record)
+  const settle = (outcome: 'loaded' | 'error', error?: unknown) => {
+    const waiting = record.waiting.splice(0)
+    if (outcome === 'loaded') {
+      record.status = 'loaded'
+      for (const caller of waiting) caller.onLoad()
+    } else {
+      // A failed third-party script must not leave its key claimed, or a later
+      // render can never retry it.
+      if (injected.get(key) === record) injected.delete(key)
+      for (const caller of waiting) caller.onError(error)
+    }
+  }
 
   const element = doc.createElement('script')
   for (const [attribute, value] of Object.entries(attributes)) {
@@ -141,13 +188,8 @@ export function injectScript(
   }
   if (src) {
     element.src = src
-    element.addEventListener('load', () => onLoad())
-    element.addEventListener('error', (event) => {
-      // A failed third-party script must not leave its key claimed, or a later
-      // render can never retry it.
-      injected.delete(key)
-      onError(event)
-    })
+    element.addEventListener('load', () => settle('loaded'))
+    element.addEventListener('error', (event) => settle('error', event))
   } else if (inlineCode !== null) {
     element.textContent = inlineCode
   }
@@ -155,7 +197,7 @@ export function injectScript(
   doc.body.append(element)
   // An inline script has executed by the time `append` returns; there is no
   // load event to wait for.
-  if (!src) onLoad()
+  if (!src) settle('loaded')
 }
 
 /**
@@ -177,9 +219,14 @@ export function Script({
   ...rest
 }: Readonly<ScriptProps>) {
   // Held in refs so a caller passing a fresh arrow function every render does
-  // not re-run the effect and inject the script twice.
+  // not re-run the effect and inject the script twice. Updated in an insertion
+  // effect rather than during render: a render React discards (concurrent
+  // rendering, a suspended transition) must not leave its handlers behind, and
+  // insertion effects run before the effect below reads them in the same commit.
   const handlers = useRef({ onLoad, onError })
-  handlers.current = { onLoad, onError }
+  useInsertionEffect(() => {
+    handlers.current = { onLoad, onError }
+  })
 
   const inlineCode = typeof children === 'string' ? children : null
 
@@ -194,10 +241,16 @@ export function Script({
       )
       return
     }
-    if (injected.has(key)) {
-      // Already loaded by an earlier render. Report success so a caller waiting
-      // on `onLoad` is not left hanging on a navigation back to this route.
-      handlers.current.onLoad?.()
+    // Already injected by an earlier render or another instance: answered when
+    // that copy has loaded — at once if it already has, so a caller waiting on
+    // `onLoad` is not left hanging on a navigation back to this route.
+    if (
+      awaitInjected(
+        key,
+        () => handlers.current.onLoad?.(),
+        (error) => handlers.current.onError?.(error),
+      )
+    ) {
       return
     }
 
@@ -239,7 +292,7 @@ export function Script({
     // every render. The attributes of a given script are not expected to change,
     // and the dedupe registry makes a missed update a no-op rather than a
     // duplicate injection.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps, react/exhaustive-effect-dependencies
   }, [id, src, strategy, inlineCode])
 
   if (strategy !== 'beforeInteractive') return null

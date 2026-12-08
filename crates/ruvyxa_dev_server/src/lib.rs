@@ -752,7 +752,7 @@ pub(crate) struct AppState {
 struct RealtimeRuntime {
     path: String,
     heartbeat: Duration,
-    tx: broadcast::Sender<String>,
+    tx: broadcast::Sender<Arc<realtime_endpoints::RealtimeEvent>>,
 }
 
 /// `config.realtime` as the renderer emits it: every field decided.
@@ -1082,15 +1082,24 @@ impl RuntimeCache {
             };
 
             let manifest_path = config.client_dir.join("route-manifest.json");
-            let discovered = tokio::task::spawn_blocking(move || {
-                let source = std::fs::read(&manifest_path).ok()?;
-                let manifest: serde_json::Value = serde_json::from_slice(&source).ok()?;
-                let url = manifest.get("styles")?.as_array()?.first()?.as_str()?;
-                Some(Arc::<str>::from(url))
-            })
-            .await
-            .ok()
-            .flatten();
+            let read = tokio::task::spawn_blocking(move || read_built_style_asset(&manifest_path))
+                .await
+                .unwrap_or_else(|error| Err(format!("manifest read task failed: {error}")));
+            // Only an answer is cached. A missing manifest is one — the build
+            // wrote no client assets — but a read or parse failure is not: it
+            // used to be cached as `None` too, so a manifest caught mid-write
+            // dropped the stylesheet from every page until the next
+            // invalidation, and nothing said why.
+            let discovered = match read {
+                Ok(discovered) => discovered,
+                Err(error) => {
+                    warn!(
+                        %error,
+                        "client route manifest could not be read; linking no stylesheet for this render"
+                    );
+                    return None;
+                }
+            };
 
             let mut cached = self.style_asset.write().await;
             if let Some(value) = cached.value.as_ref() {
@@ -1195,6 +1204,28 @@ impl RuntimeCache {
         self.asset_links.write().await.invalidate();
         self.client_routes.write().await.invalidate();
     }
+}
+
+/// The first stylesheet a built client manifest records.
+///
+/// `Ok(None)` for a manifest that does not exist or records no stylesheet —
+/// both real answers about this build. `Err` for one that exists and could not
+/// be read or parsed, which says nothing about the build and must not be
+/// remembered as if it did.
+fn read_built_style_asset(manifest_path: &Path) -> std::result::Result<Option<Arc<str>>, String> {
+    let source = match std::fs::read(manifest_path) {
+        Ok(source) => source,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", manifest_path.display())),
+    };
+    let manifest: serde_json::Value = serde_json::from_slice(&source)
+        .map_err(|error| format!("{}: {error}", manifest_path.display()))?;
+    Ok(manifest
+        .get("styles")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|styles| styles.first())
+        .and_then(serde_json::Value::as_str)
+        .map(Arc::from))
 }
 
 async fn discover_routes_off_thread(config: &ServerConfig) -> Result<RouteManifest> {
@@ -1512,18 +1543,37 @@ impl AdmissionControl {
     /// queue bounds requests parked on memory this process would have to keep
     /// rather than requests it is actually working on.
     async fn acquire(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
-        use std::sync::atomic::Ordering;
-
         if let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() {
             return Some(permit);
         }
-        if self.waiting.fetch_add(1, Ordering::SeqCst) >= self.limits.queue {
-            self.waiting.fetch_sub(1, Ordering::SeqCst);
+        // The guard lowers the count on every exit, including the one where
+        // this future is dropped mid-wait because the client went away. A
+        // decrement after the `.await` never ran on that path, and once
+        // `queue` waiters had leaked, every non-immediate request was refused.
+        let slot = WaiterSlot::enter(&self.waiting);
+        if slot.position >= self.limits.queue {
             return None;
         }
-        let permit = Arc::clone(&self.permits).acquire_owned().await.ok();
-        self.waiting.fetch_sub(1, Ordering::SeqCst);
-        permit
+        Arc::clone(&self.permits).acquire_owned().await.ok()
+    }
+}
+
+/// One counted waiter, released on drop.
+struct WaiterSlot<'a> {
+    count: &'a std::sync::atomic::AtomicUsize,
+    position: usize,
+}
+
+impl<'a> WaiterSlot<'a> {
+    fn enter(count: &'a std::sync::atomic::AtomicUsize) -> Self {
+        let position = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self { count, position }
+    }
+}
+
+impl Drop for WaiterSlot<'_> {
+    fn drop(&mut self) {
+        self.count.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -1635,11 +1685,11 @@ fn admission_control(config: &ServerConfig) -> Option<AdmissionControl> {
 fn build_app_router(config: &ServerConfig, state: Arc<AppState>) -> Router {
     let realtime_path = state.realtime.as_ref().map(|runtime| runtime.path.clone());
     let presence_path = state.presence.as_ref().map(|runtime| runtime.path.clone());
-    let mut app = Router::new()
-        .route("/__ruvyxa/client", get(client_bundle))
-        .route("/__ruvyxa/hydration-loader.js", get(hydration_loader))
-        .route("/__ruvyxa/client/route-manifest.json", get(client_manifest))
-        .route("/__ruvyxa/client/vendor", get(client_vendor))
+    // The framework endpoints that render a route. They run the same work a
+    // page request does, so they wait in the same admission queue: outside it,
+    // a flood of `/__ruvyxa/rsc` or `/__ruvyxa/flight` requests rendered
+    // without bound while page requests were being refused.
+    let rendered = Router::new()
         .route("/__ruvyxa/flight", get(flight_endpoint))
         // The layer is what makes `MAX_SERVER_ACTION_BODY` real. Axum applies
         // `DefaultBodyLimit` while extracting `Bytes`, so without one its 2 MiB
@@ -1654,7 +1704,12 @@ fn build_app_router(config: &ServerConfig, state: Arc<AppState>) -> Router {
                 .layer(DefaultBodyLimit::max(
                     framework_endpoints::MAX_SERVER_ACTION_BODY,
                 )),
-        )
+        );
+    let mut app = Router::new()
+        .route("/__ruvyxa/client", get(client_bundle))
+        .route("/__ruvyxa/hydration-loader.js", get(hydration_loader))
+        .route("/__ruvyxa/client/route-manifest.json", get(client_manifest))
+        .route("/__ruvyxa/client/vendor", get(client_vendor))
         .route("/__ruvyxa/image", get(dynamic_image_endpoint))
         .route(
             "/__ruvyxa/health",
@@ -1693,12 +1748,13 @@ fn build_app_router(config: &ServerConfig, state: Arc<AppState>) -> Router {
     let page = Router::new()
         .fallback(handle_request)
         .with_state(Arc::clone(&state));
-    compose_app_router(app, page, admission_control(config)).with_state(state)
+    compose_app_router(app, rendered, page, admission_control(config)).with_state(state)
 }
 
-/// Put the page fallback behind admission and the framework routes in front.
+/// Put the page fallback and the render endpoints behind admission, and the
+/// other framework routes in front.
 ///
-/// Admission stands in front of the page fallback and nothing else, so
+/// Admission stands in front of route renders and nothing else, so
 /// `/__ruvyxa/health` is answered before it. A probe that queues behind the
 /// renders it exists to report on says "unhealthy" exactly when the process is
 /// merely busy, and the orchestrator restarts something that was working.
@@ -1710,19 +1766,30 @@ fn build_app_router(config: &ServerConfig, state: Arc<AppState>) -> Router {
 /// lands on.
 fn compose_app_router<S>(
     framework: Router<S>,
+    rendered: Router<S>,
     page: Router,
     admission: Option<AdmissionControl>,
 ) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
-    let page = match admission {
-        Some(control) => page.layer(axum::middleware::from_fn(move |request, next| {
-            admit(control.clone(), request, next)
-        })),
-        None => page,
+    let (rendered, page) = match admission {
+        // One control, cloned: the clones share the semaphore and the waiter
+        // count, so a render endpoint and a page compete for the same slots.
+        Some(control) => {
+            let for_rendered = control.clone();
+            (
+                rendered.layer(axum::middleware::from_fn(move |request, next| {
+                    admit(for_rendered.clone(), request, next)
+                })),
+                page.layer(axum::middleware::from_fn(move |request, next| {
+                    admit(control.clone(), request, next)
+                })),
+            )
+        }
+        None => (rendered, page),
     };
-    framework.fallback_service(page)
+    framework.merge(rendered).fallback_service(page)
 }
 
 /// Resolve the configured host and port into one socket address.
@@ -3219,6 +3286,7 @@ mod tests {
         let admitted = Arc::clone(&control.waiting);
         let app = compose_app_router(
             Router::new().route("/__ruvyxa/health", get(async || "ok")),
+            Router::new().route("/__ruvyxa/rsc", get(async || "rendered")),
             page,
             Some(control),
         );
@@ -3268,6 +3336,14 @@ mod tests {
             "a refusal a caller can act on carries Retry-After: {shown}"
         );
 
+        let rendered = probe_path(address, "/__ruvyxa/rsc").await;
+        assert!(
+            rendered.starts_with("HTTP/1.1 503"),
+            "a framework endpoint that renders a route waits in the same queue \
+             as a page, or it renders without bound while pages are refused: {}",
+            single_log_line(&rendered)
+        );
+
         let health = probe_path(address, "/__ruvyxa/health").await;
         assert!(
             health.starts_with("HTTP/1.1 200"),
@@ -3279,6 +3355,41 @@ mod tests {
         release.notify_waiters();
         server.abort();
         let _ = server.await;
+    }
+
+    /// A waiter whose request is cancelled gives its queue slot back.
+    ///
+    /// The count was raised before the wait and lowered after it, so a future
+    /// dropped mid-wait — a client that disconnected while queued — never
+    /// lowered it. Once `queue` of those leaked, every request that could not
+    /// take a permit immediately was refused for the life of the process.
+    #[tokio::test]
+    async fn a_cancelled_waiter_releases_its_queue_slot() {
+        use std::sync::atomic::Ordering;
+
+        let control = AdmissionControl::new(AdmissionLimits {
+            concurrency: 1,
+            queue: 1,
+        });
+        let held = control.acquire().await.expect("the only slot is free");
+        for _ in 0..3 {
+            let waiter = control.acquire();
+            tokio::pin!(waiter);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), &mut waiter)
+                    .await
+                    .is_err(),
+                "the waiter must park while the slot is held"
+            );
+            assert_eq!(control.waiting.load(Ordering::SeqCst), 1);
+        }
+        assert_eq!(
+            control.waiting.load(Ordering::SeqCst),
+            0,
+            "a dropped waiter must lower the count it raised"
+        );
+        drop(held);
+        assert!(control.acquire().await.is_some());
     }
 
     /// Poll a condition rather than sleeping a fixed span against a scheduler.
@@ -5060,6 +5171,41 @@ Host: localhost
             "a manifest read that started before the invalidation must not install"
         );
         assert!(cache.style_asset.read().await.value.is_none());
+    }
+
+    /// Only a missing manifest is cached as "no stylesheet".
+    ///
+    /// Every read or parse failure used to be cached as `None` until the next
+    /// invalidation, so a manifest caught mid-write — or one that was briefly
+    /// unreadable — dropped the stylesheet link from every page for the life
+    /// of the process, and nothing was logged.
+    #[tokio::test]
+    async fn an_unreadable_style_manifest_is_not_cached_as_absent() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = ServerConfig::production(temp.path(), "localhost", 3000);
+        config.client_dir = temp.path().join("client");
+        std::fs::create_dir_all(&config.client_dir).unwrap();
+        let manifest = config.client_dir.join("route-manifest.json");
+        let cache = RuntimeCache::default();
+
+        std::fs::write(&manifest, r#"{"styles":["/assets/app"#).unwrap();
+        assert_eq!(cache.built_style_asset(&config).await, None);
+        std::fs::write(&manifest, r#"{"styles":["/assets/app.css"]}"#).unwrap();
+        assert_eq!(
+            cache.built_style_asset(&config).await.as_deref(),
+            Some("/assets/app.css"),
+            "a malformed manifest must not be remembered as one without styles"
+        );
+
+        let absent = RuntimeCache::default();
+        std::fs::remove_file(&manifest).unwrap();
+        assert_eq!(absent.built_style_asset(&config).await, None);
+        std::fs::write(&manifest, r#"{"styles":["/assets/late.css"]}"#).unwrap();
+        assert_eq!(
+            absent.built_style_asset(&config).await,
+            None,
+            "a build with no manifest is a real answer and stays cached"
+        );
     }
 
     #[tokio::test]

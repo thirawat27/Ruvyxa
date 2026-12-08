@@ -15,7 +15,7 @@ import {
   type Ref,
 } from 'react'
 
-import { classifyNavigationTarget, getRouterInstance } from './router.js'
+import { classifyNavigationTarget, getRouterInstance, isSameDocumentFragment } from './router.js'
 import type { RouteHref } from './route-types.js'
 
 /**
@@ -102,7 +102,12 @@ function shouldLetBrowserHandle(
   if (target && target !== '_self') return true
   // `download` turns the anchor into a file transfer, not a navigation.
   if (download !== undefined) return true
-  return classifyNavigationTarget(href).kind === 'refused'
+  const classified = classifyNavigationTarget(href)
+  if (classified.kind === 'refused') return true
+  // A fragment on the page already showing is an in-page jump: the browser
+  // scrolls to it, records history, and fires `hashchange`. Taken over, it
+  // re-rendered the route and scrolled to the top.
+  return classified.kind === 'internal' && isSameDocumentFragment(classified.url)
 }
 
 /**

@@ -81,6 +81,33 @@ pub struct CachedModuleEntry {
     /// only the derived compiler identity and no hand-maintained counter.
     #[serde(default)]
     pub aliases: Option<BTreeMap<String, PathBuf>>,
+    /// Paths the resolver asked about and found absent while producing these
+    /// edges.
+    ///
+    /// Content freshness says the importer's *question* is unchanged; this is
+    /// what says the *answer* still is. `./lib/util` resolved to
+    /// `lib/util/index.ts` stops being right the moment `lib/util.ts` appears,
+    /// and nothing about the importer's bytes moves. An entry is reusable only
+    /// while every one of these is still absent. `None` is an entry written
+    /// before misses were recorded, and is not reusable, as for `aliases`.
+    #[serde(default)]
+    pub missed_probes: Option<Vec<PathBuf>>,
+    /// Fingerprint of the `tsconfig`/`jsconfig` chain these edges were resolved
+    /// under (`ResolveGraphCache::configuration_hash`).
+    ///
+    /// `paths` and `baseUrl` decide what an aliased specifier names, so an edge
+    /// resolved under one configuration is not evidence under another. `None`
+    /// is an older entry and is not reusable.
+    #[serde(default)]
+    pub resolver_configuration: Option<String>,
+}
+
+/// Edges a fresh entry may hand back, with the record that keeps them valid.
+#[derive(Debug, Clone)]
+pub struct ReusableEdges {
+    pub deps: Vec<PathBuf>,
+    pub aliases: BTreeMap<String, PathBuf>,
+    pub missed_probes: Vec<PathBuf>,
 }
 
 /// The full persisted graph manifest.
@@ -245,7 +272,78 @@ impl IncrementalGraphCache {
             .and_then(|entry| entry.aliases.as_ref())
     }
 
-    /// Record a module in the current build's manifest.
+    /// The previous build's edges for `path`, if they are still the answer a
+    /// cold resolution would give.
+    ///
+    /// Four things must hold, and each one alone has shipped a stale graph:
+    /// the source is byte-identical ([`Self::check_freshness`]); the entry was
+    /// resolved under the same `tsconfig`/`jsconfig` configuration; no path the
+    /// resolver missed on the way to those edges exists now (a new
+    /// `lib/util.ts` outranks the recorded `lib/util/index.ts`); and every
+    /// recorded target still exists — a deleted target used to be followed
+    /// into an I/O error instead of being resolved again.
+    pub fn reusable_edges(
+        &self,
+        path: &Path,
+        source: &str,
+        resolver_configuration: &str,
+    ) -> Option<ReusableEdges> {
+        if self.check_freshness(path, source) != FreshnessStatus::Fresh {
+            return None;
+        }
+        let entry = self.previous.modules.get(path)?;
+        if entry.resolver_configuration.as_deref() != Some(resolver_configuration) {
+            return None;
+        }
+        let aliases = entry.aliases.as_ref()?;
+        let missed_probes = entry.missed_probes.as_ref()?;
+        // `is_file`, the question every probe asked: a miss is a candidate
+        // that was not a file, and `./lib/util` probes the directory
+        // `lib/util` itself before its index — `exists()` would read that
+        // directory as a shadowing file and never reuse anything.
+        if missed_probes.iter().any(|probe| probe.is_file()) {
+            return None;
+        }
+        if !entry.deps.iter().all(|dep| dep.is_file()) {
+            return None;
+        }
+        Some(ReusableEdges {
+            deps: entry.deps.clone(),
+            aliases: aliases.clone(),
+            missed_probes: missed_probes.clone(),
+        })
+    }
+
+    /// Record a module's resolved edges in the current build's manifest,
+    /// together with what keeps them valid — see [`Self::reusable_edges`].
+    pub fn record_module_edges(
+        &self,
+        path: PathBuf,
+        source: &str,
+        edges: ReusableEdges,
+        resolver_configuration: &str,
+    ) {
+        if !self.enabled {
+            return;
+        }
+
+        self.current.insert(
+            path,
+            CachedModuleEntry {
+                content_hash: content_hash(source),
+                size: source.len() as u64,
+                deps: edges.deps,
+                aliases: Some(edges.aliases),
+                missed_probes: Some(edges.missed_probes),
+                resolver_configuration: Some(resolver_configuration.to_string()),
+            },
+        );
+    }
+
+    /// Record a module with no miss record or configuration, which
+    /// [`Self::reusable_edges`] therefore never hands back. For tests of the
+    /// manifest format itself.
+    #[cfg(test)]
     pub fn record_module(
         &self,
         path: PathBuf,
@@ -264,6 +362,8 @@ impl IncrementalGraphCache {
                 size: source.len() as u64,
                 deps,
                 aliases: Some(aliases),
+                missed_probes: None,
+                resolver_configuration: None,
             },
         );
     }

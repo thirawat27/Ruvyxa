@@ -98,25 +98,26 @@ describe('generated standalone server', () => {
   })
 
   /**
-   * The body is read with a render slot in hand, never before one.
+   * The body is read *before* a render slot is asked for, under its own
+   * deadline and its own cap on concurrent reads.
    *
    * The Node transport is the only one that buffers — `node:http` gives it a
-   * stream and `new Request` needs bytes — and it buffered ahead of admission,
-   * so the controller that exists to stop a burst becoming a heap did not bound
-   * the one path that allocates. The behaviour is measured in
-   * `standalone-server-conformance.test.ts`; this is what fails if the two
-   * lines are ever swapped back.
+   * stream and `new Request` needs bytes. It once read ahead of admission with
+   * no bound at all, then inside the slot, which bounded the buffers but let a
+   * client trickling its upload hold a render slot indefinitely: the render
+   * deadline starts only when the handler does. The behaviour is measured in
+   * `standalone-server-conformance.test.ts`; this is what fails if the read is
+   * moved back inside the slot or loses its bounds.
    */
-  it('admits a request before reading its body', () => {
+  it('reads a body under its own bounds before asking for a render slot', () => {
     const node = standaloneServerSource({ runtime: 'node', runtimePolicy: {} })
-    const admitted = node.indexOf('handleAdmitted(async () =>')
+    const admitted = node.indexOf('await handleAdmitted(')
     const read = node.indexOf('await readRequestBody(req)')
     assert.ok(admitted > 0, 'the node transport must run the handler through admission')
     assert.ok(read > 0, 'the node transport still has to buffer a body for `new Request`')
-    assert.ok(
-      read > admitted,
-      'the body must be read inside the admitted work, not before the slot is asked for',
-    )
+    assert.ok(read < admitted, 'a body still arriving must not be holding a render slot')
+    assert.match(node, /bodyReads >= MAX_BODY_READS/, 'concurrent body reads must be capped')
+    assert.match(node, /BODY_IDLE_TIMEOUT_MS/, 'a stalled body must have a deadline')
   })
 
   /**

@@ -315,11 +315,26 @@ async function handleDocumentWrite(request) {
   }
 }
 
+const MAX_REVALIDATIONS_PER_REQUEST = 64
+
+function boundedInvalidations(entries, what) {
+  if (entries.length <= MAX_REVALIDATIONS_PER_REQUEST) return entries
+  console.warn(
+    `[ruvyxa] Received more than ${MAX_REVALIDATIONS_PER_REQUEST} ${what} from one ` +
+      'request; ignoring them rather than doing unbounded work after the response.',
+  )
+  return []
+}
+
 async function settleRequestCaches(context) {
   const revalidate = collectRevalidations(context)
   if (!dataCacheHandler) return revalidate
 
-  const tags = collectRevalidatedTags(context)
+  // Capped as the deployed handler caps them (`MAX_REVALIDATIONS_PER_REQUEST` in
+  // `serverless-handler.mjs`): over the cap, the list is dropped with a warning
+  // rather than handed to the store as unbounded work. `@ruvyxa/core` refuses a
+  // 65th entry itself; this is for a writer that does not.
+  const tags = boundedInvalidations(collectRevalidatedTags(context), 'tag revalidations')
   if (tags.length > 0 && typeof dataCacheHandler.revalidateTag === 'function') {
     try {
       await dataCacheHandler.revalidateTag(tags)
@@ -328,7 +343,7 @@ async function settleRequestCaches(context) {
     }
   }
 
-  const keys = collectCacheInvalidations(context)
+  const keys = boundedInvalidations(collectCacheInvalidations(context), 'cache invalidations')
   if (keys.length > 0 && typeof dataCacheHandler.deleteData === 'function') {
     try {
       await dataCacheHandler.deleteData(keys)
@@ -411,6 +426,54 @@ const bundleFingerprints = new Map()
 // Cache key -> content hash of the emitted bundle. This is the ESM import
 // version token; see `importModule`.
 const bundleVersions = new Map()
+/**
+ * A route's layouts, templates, slots, and special files, per (appDir, route
+ * directory).
+ *
+ * Resolving them walks the directory chain from the app root with
+ * `existsSync` and `readdirSync`, and every render did it again — synchronous
+ * filesystem work on the event loop, per request, for an answer that changes
+ * only when a file is added or removed. Resolved once per route here, and
+ * forgotten by `invalidateBundleCache`, which is what runs when a file is.
+ * Bounded like the bundle cache: past the bound it starts over rather than
+ * growing with every route a crawler names.
+ */
+const routeChainCache = new Map()
+const MAX_ROUTE_CHAIN_ENTRIES = 4096
+
+function routeChain(kind, appDir, routeDir, collect) {
+  const key = `${kind}\0${appDir}\0${routeDir}`
+  let resolved = routeChainCache.get(key)
+  if (resolved === undefined) {
+    resolved = collect(appDir, routeDir)
+    if (routeChainCache.size >= MAX_ROUTE_CHAIN_ENTRIES) routeChainCache.clear()
+    routeChainCache.set(key, resolved)
+  }
+  return resolved
+}
+
+// Copies, so a caller that adjusts its list cannot change the next request's.
+const routeLayouts = (appDir, routeDir) => [
+  ...routeChain('layouts', appDir, routeDir, collectLayouts),
+]
+const routeTemplates = (appDir, routeDir) => [
+  ...routeChain('templates', appDir, routeDir, collectTemplates),
+]
+const routeSlots = (appDir, routeDir) =>
+  routeChain('slots', appDir, routeDir, collectSlots).map((slot) => ({ ...slot }))
+const routeSpecials = (appDir, routeDir) => ({
+  ...routeChain('specials', appDir, routeDir, collectSpecials),
+})
+
+/**
+ * Cache key -> the build running for it: `{ promise, stale }`.
+ *
+ * `stale` is the build's generation, reduced to the one bit anything reads: an
+ * invalidation arrived after this build started, so what it read may predate
+ * the edit. Its result still answers the requests already waiting on it, but
+ * `cacheBundle` does not keep it, and a request arriving afterwards waits for
+ * it to finish and builds again rather than joining it.
+ */
 const buildLocks = new Map()
 
 // Performance: Module import cache — avoids re-parsing JS on every request.
@@ -649,6 +712,10 @@ rl.on('line', async (line) => {
       dispatchRequest(request, cancellation.signal),
       WORKER_REQUEST_TIMEOUT_MS,
       `Request ${request.type}:${id} timed out after ${WORKER_REQUEST_TIMEOUT_MS}ms`,
+      // Answered as an error is not the same as stopped. Without this the work
+      // went on after the host had its answer: an API handler watching
+      // `request.signal` never saw it abort.
+      (error) => cancellation.abort(error),
     )
     if (result?.streamResponse instanceof Response) {
       await emitApiStream(id, result, cancellation.signal)
@@ -757,10 +824,14 @@ async function dispatchRequest(request, signal) {
 }
 
 // --- Timeout Utility ---
-function withTimeout(promise, ms, message) {
+function withTimeout(promise, ms, message, onTimeout) {
   if (!ms || ms <= 0) return promise
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(message)), ms)
+    const timer = setTimeout(() => {
+      const error = new Error(message)
+      onTimeout?.(error)
+      reject(error)
+    }, ms)
     timer.unref()
     promise.then(
       (value) => {
@@ -925,16 +996,38 @@ async function emitApiStream(id, result, signal) {
 
 // --- Build Lock ---
 async function withBuildLock(cacheKey, buildFn) {
-  if (buildLocks.has(cacheKey)) {
-    return buildLocks.get(cacheKey)
+  for (;;) {
+    const running = buildLocks.get(cacheKey)
+    if (!running) break
+    if (!running.stale) return running.promise
+    // Overtaken by an edit: not an answer for a request that arrived after
+    // it, and not something to build beside either — both would write the
+    // same outfile. Wait for it to finish, then look again.
+    await running.promise.catch(() => {})
   }
-  const buildPromise = buildFn()
-  buildLocks.set(cacheKey, buildPromise)
+  const lock = { promise: null, stale: false }
+  buildLocks.set(cacheKey, lock)
+  lock.promise = Promise.resolve().then(buildFn)
   try {
-    return await buildPromise
+    return await lock.promise
   } finally {
-    buildLocks.delete(cacheKey)
+    if (buildLocks.get(cacheKey) === lock) buildLocks.delete(cacheKey)
+    // `cacheBundle` kept the side tables so this build's own callers could
+    // read its inputs; nothing else may.
+    if (lock.stale) deleteBundleCacheEntry(cacheKey)
   }
+}
+
+/**
+ * Mark every running build as overtaken by an invalidation.
+ *
+ * Every one, not only those whose inputs the changed paths name: a build's
+ * inputs are known only when it finishes, so a running build cannot be ruled
+ * out. The cost of a false positive is one rebuild; the cost of a miss is
+ * serving the pre-edit bundle until the next save.
+ */
+function markRunningBuildsStale() {
+  for (const lock of buildLocks.values()) lock.stale = true
 }
 
 /**
@@ -1157,7 +1250,23 @@ async function handleSsrCoalesced(request) {
 function coalesce(coalesceKey, render) {
   const inFlight = renderCoalesceMap.get(coalesceKey)
   if (inFlight) return inFlight
-  const pending = render().finally(() => renderCoalesceMap.delete(coalesceKey))
+  const release = () => {
+    // Only this render's own entry: after a timeout released the key, a newer
+    // render may hold it, and deleting that one would split its callers.
+    if (renderCoalesceMap.get(coalesceKey) === pending) renderCoalesceMap.delete(coalesceKey)
+  }
+  // A render still running when its callers have timed out is not an answer
+  // anyone can wait for. Left in the map, every later request for the same page
+  // joined it and timed out as well, for as long as it hung. The render itself
+  // is bounded by its own abort timer (`renderTimeoutMs`); this only stops new
+  // callers from queueing behind it.
+  const timer =
+    WORKER_REQUEST_TIMEOUT_MS > 0 ? setTimeout(release, WORKER_REQUEST_TIMEOUT_MS) : null
+  timer?.unref()
+  const pending = render().finally(() => {
+    if (timer) clearTimeout(timer)
+    release()
+  })
   renderCoalesceMap.set(coalesceKey, pending)
   return pending
 }
@@ -1175,13 +1284,13 @@ async function handleWarmup(request) {
       try {
         if (route.pageFile) {
           const layouts = route.appDir
-            ? collectLayouts(route.appDir, path.dirname(route.pageFile))
+            ? routeLayouts(route.appDir, path.dirname(route.pageFile))
             : []
           const templates = route.appDir
-            ? collectTemplates(route.appDir, path.dirname(route.pageFile))
+            ? routeTemplates(route.appDir, path.dirname(route.pageFile))
             : []
           const specials = route.appDir
-            ? collectSpecials(route.appDir, path.dirname(route.pageFile))
+            ? routeSpecials(route.appDir, path.dirname(route.pageFile))
             : null
           // Warmup must produce the same bundle a real request will ask for,
           // or the cache key differs and the warm module is never reused.
@@ -1251,10 +1360,10 @@ async function handleSsr(request) {
   ensureReactDeps(resolvedRoot)
   await ensureInstrumentation(resolvedRoot)
 
-  const layouts = collectLayouts(appDir, path.dirname(pageFile))
-  const templates = collectTemplates(appDir, path.dirname(pageFile))
-  const slots = collectSlots(appDir, path.dirname(pageFile))
-  const specials = collectSpecials(appDir, path.dirname(pageFile))
+  const layouts = routeLayouts(appDir, path.dirname(pageFile))
+  const templates = routeTemplates(appDir, path.dirname(pageFile))
+  const slots = routeSlots(appDir, path.dirname(pageFile))
+  const specials = routeSpecials(appDir, path.dirname(pageFile))
   // The route pattern, not the concrete URL: it keys the client-side route
   // registry, and a per-URL key would make every dynamic request a cache miss.
   const { outfile, version, inputsVersion, inputs } = await bundleSsrModule(
@@ -1273,7 +1382,11 @@ async function handleSsr(request) {
     params: params || {},
   })
   const html = await runWithRequestContext(context, () =>
-    mod.render({ path: requestPath, params: params || {} }),
+    mod.render({
+      path: requestPath,
+      params: params || {},
+      renderTimeoutMs: WORKER_REQUEST_TIMEOUT_MS,
+    }),
   )
 
   // `requestScoped` tells the server this HTML belongs to one request and must
@@ -1294,10 +1407,10 @@ async function handleFlight(request) {
   const resolvedRoot = path.resolve(projectRoot || process.cwd())
   await ensureInstrumentation(resolvedRoot)
   ensureReactDeps(resolvedRoot)
-  const layouts = collectLayouts(appDir, path.dirname(pageFile))
-  const templates = collectTemplates(appDir, path.dirname(pageFile))
-  const slots = collectSlots(appDir, path.dirname(pageFile))
-  const specials = collectSpecials(appDir, path.dirname(pageFile))
+  const layouts = routeLayouts(appDir, path.dirname(pageFile))
+  const templates = routeTemplates(appDir, path.dirname(pageFile))
+  const slots = routeSlots(appDir, path.dirname(pageFile))
+  const specials = routeSpecials(appDir, path.dirname(pageFile))
   const { outfile, version, inputsVersion, inputs } = await bundleSsrModule(
     resolvedRoot,
     pageFile,
@@ -1367,10 +1480,10 @@ async function handleSsg(request) {
   await ensureInstrumentation(resolvedRoot)
   ensureReactDeps(resolvedRoot)
 
-  const layouts = collectLayouts(appDir, path.dirname(pageFile))
-  const templates = collectTemplates(appDir, path.dirname(pageFile))
-  const slots = collectSlots(appDir, path.dirname(pageFile))
-  const specials = collectSpecials(appDir, path.dirname(pageFile))
+  const layouts = routeLayouts(appDir, path.dirname(pageFile))
+  const templates = routeTemplates(appDir, path.dirname(pageFile))
+  const slots = routeSlots(appDir, path.dirname(pageFile))
+  const specials = routeSpecials(appDir, path.dirname(pageFile))
   const { outfile, version, dependencyHash, inputsVersion, inputs } = await bundleSsgModule(
     resolvedRoot,
     pageFile,
@@ -1385,7 +1498,11 @@ async function handleSsg(request) {
     fresh ? isolatedVersion(version) : version,
     pageFile,
   )
-  const html = await mod.render({ path: requestPath, params: params || {} })
+  const html = await mod.render({
+    path: requestPath,
+    params: params || {},
+    renderTimeoutMs: WORKER_REQUEST_TIMEOUT_MS,
+  })
 
   return { ok: true, html, dependencyHash, inputsVersion, inputs }
 }
@@ -1638,6 +1755,14 @@ async function handleApi(request, signal) {
   )
   const revalidate = await settleRequestCaches(context)
   const response = normalizeResponse(result, `${upperMethod} ${requestPath}`)
+  // `Response.error()` has status 0, which is no HTTP status. The deployed
+  // handler answers it 500 (`refuseNetworkError` in `serverless-handler.mjs`);
+  // failing the request here gives the native host the same failure to map.
+  if (response.type === 'error' || response.status === 0) {
+    throw new Error(
+      `the handler for ${upperMethod} ${requestPath} returned Response.error(), a network error with no HTTP status`,
+    )
+  }
   const headerPairsResult = responseHeaderPairs(response)
   const headers = Object.fromEntries(headerPairsResult)
 
@@ -1656,6 +1781,9 @@ async function handleApi(request, signal) {
   // A `HEAD` answered by the route's `GET` keeps every header and drops the
   // content. The Rust host strips it again at the socket; doing it here as well
   // costs nothing and means the rule lives in one place across all three hosts.
+  // The dropped body is cancelled rather than abandoned, so a streaming `GET`
+  // stops producing into a stream nobody will read.
+  if (selected.omitBody) await response.body?.cancel()
   const body = selected.omitBody ? '' : await response.text()
 
   return {
@@ -1789,11 +1917,11 @@ async function handleClient(request) {
   const { projectRoot, appDir, pageFile, requestPath, params, routePath } = request
 
   const resolvedRoot = path.resolve(projectRoot || process.cwd())
-  const layouts = collectLayouts(appDir, path.dirname(pageFile))
-  const templates = collectTemplates(appDir, path.dirname(pageFile))
-  const slots = collectSlots(appDir, path.dirname(pageFile))
+  const layouts = routeLayouts(appDir, path.dirname(pageFile))
+  const templates = routeTemplates(appDir, path.dirname(pageFile))
+  const slots = routeSlots(appDir, path.dirname(pageFile))
   const intercepts = collectIntercepts(appDir, path.dirname(pageFile))
-  const specials = collectSpecials(appDir, path.dirname(pageFile))
+  const specials = routeSpecials(appDir, path.dirname(pageFile))
   const { outfile, inputsVersion, inputs } = await bundleClientModule(
     resolvedRoot,
     pageFile,
@@ -1862,6 +1990,9 @@ async function handleClientVendor(request) {
 // --- Bundle Cache Invalidation ---
 function invalidateBundleCache(paths) {
   invalidateCompilerCache(paths)
+  // Whole, whatever the paths: an added or removed file changes the chain of
+  // every route beneath its directory, and the paths do not say which.
+  routeChainCache.clear()
   if (!paths || paths.length === 0) {
     const invalidated = bundleCache.size
     bundleCache.clear()
@@ -1872,9 +2003,13 @@ function invalidateBundleCache(paths) {
     bundleVersions.clear()
     rscBundleReferences.clear()
     moduleCache.clear()
-    buildLocks.clear()
+    // Not cleared: a running build still owns its key. Clearing the lock let
+    // a second build of the same key start beside it, and the first one then
+    // cached what it read before the edit.
+    markRunningBuildsStale()
     return { invalidated }
   }
+  markRunningBuildsStale()
   const normalizedPaths = paths.map(normalizeAbsolutePath)
   let invalidated = 0
   for (const key of bundleCache.keys()) {
@@ -1946,10 +2081,10 @@ function isDirectoryInput(input) {
  * A `Map` beside a bounded cache is only bounded by the cache while every path
  * that forgets the cache entry forgets it too.
  *
- * `buildLocks` is deliberately not here: it belongs to a build that may still
- * be running, and evicting a cache entry must not let a second build of the
- * same key start. `deleteBundleCacheEntry` drops it, because that path is
- * saying the key is gone rather than that its memory is wanted back.
+ * `buildLocks` is deliberately not here, nor in `deleteBundleCacheEntry`: it
+ * belongs to a build that may still be running, and neither an eviction nor an
+ * invalidation may let a second build of the same key start beside it. An
+ * invalidation marks the running build stale instead; see `withBuildLock`.
  */
 function forgetBundleSideTables(cacheKey, outfile) {
   bundleInputs.delete(cacheKey)
@@ -1963,9 +2098,14 @@ function forgetBundleSideTables(cacheKey, outfile) {
 }
 
 function cacheBundle(cacheKey, outfile, projectRoot, inputs, dependencyHash, contentHash) {
-  const evicted = bundleCache.set(cacheKey, outfile)
-  if (evicted) {
-    forgetBundleSideTables(evicted.key, evicted.value)
+  // A build an invalidation overtook still describes itself to its own callers
+  // through the side tables below — `withBuildLock` drops them once it returns
+  // — but it is never a cache hit for anyone else.
+  if (!buildLocks.get(cacheKey)?.stale) {
+    const evicted = bundleCache.set(cacheKey, outfile)
+    if (evicted) {
+      forgetBundleSideTables(evicted.key, evicted.value)
+    }
   }
   if (contentHash) bundleVersions.set(cacheKey, contentHash)
   const normalizedInputs = new Set(
@@ -1995,7 +2135,6 @@ function inputsVersionOf(inputs) {
 
 function deleteBundleCacheEntry(cacheKey, knownOutfile) {
   const outfile = knownOutfile ?? bundleCache.delete(cacheKey)
-  buildLocks.delete(cacheKey)
   forgetBundleSideTables(cacheKey, outfile)
 }
 
@@ -2693,10 +2832,10 @@ async function prepareRscRoute({ projectRoot, appDir, pageFile, requestPath, rou
   await ensureInstrumentation(resolvedRoot)
 
   const routeDir = path.dirname(pageFile)
-  const layouts = collectLayouts(appDir, routeDir)
-  const templates = collectTemplates(appDir, routeDir)
-  const slots = collectSlots(appDir, routeDir)
-  const specials = collectSpecials(appDir, routeDir)
+  const layouts = routeLayouts(appDir, routeDir)
+  const templates = routeTemplates(appDir, routeDir)
+  const slots = routeSlots(appDir, routeDir)
+  const specials = routeSpecials(appDir, routeDir)
 
   const server = await bundleRscServerModule(
     resolvedRoot,
@@ -2952,10 +3091,10 @@ async function handleServerComponentsEntry(request) {
   const resolvedRoot = path.resolve(projectRoot || process.cwd())
   ensureServerComponentDeps(resolvedRoot)
 
-  const layouts = collectLayouts(appDir, path.dirname(pageFile))
-  const templates = collectTemplates(appDir, path.dirname(pageFile))
-  const slots = collectSlots(appDir, path.dirname(pageFile))
-  const specials = collectSpecials(appDir, path.dirname(pageFile))
+  const layouts = routeLayouts(appDir, path.dirname(pageFile))
+  const templates = routeTemplates(appDir, path.dirname(pageFile))
+  const slots = routeSlots(appDir, path.dirname(pageFile))
+  const specials = routeSpecials(appDir, path.dirname(pageFile))
   const server = await bundleRscServerModule(
     resolvedRoot,
     appDir,
@@ -3031,10 +3170,10 @@ async function handleServerComponentsClient(request) {
   const resolvedRoot = path.resolve(projectRoot || process.cwd())
   ensureServerComponentDeps(resolvedRoot)
 
-  const layouts = collectLayouts(appDir, path.dirname(pageFile))
-  const templates = collectTemplates(appDir, path.dirname(pageFile))
-  const slots = collectSlots(appDir, path.dirname(pageFile))
-  const specials = collectSpecials(appDir, path.dirname(pageFile))
+  const layouts = routeLayouts(appDir, path.dirname(pageFile))
+  const templates = routeTemplates(appDir, path.dirname(pageFile))
+  const slots = routeSlots(appDir, path.dirname(pageFile))
+  const specials = routeSpecials(appDir, path.dirname(pageFile))
 
   // The references come from the server graph, so the browser bundle is built
   // from what the payload will actually name rather than from a second scan of

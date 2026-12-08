@@ -78,6 +78,23 @@ export interface VercelAdapterOptions {
 }
 
 /**
+ * `requestUrl(host, target)` for the emitted function: the request's own
+ * origin plus its target, or `null` when either is not what it claims to be.
+ * `standalone-server.ts` and the firebase adapter carry the same rule; the
+ * three are held by a `//attacker.example` request in each suite.
+ */
+const REQUEST_URL_SOURCE = String.raw`const AUTHORITY = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.?|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$/;
+
+function requestUrl(host, target) {
+  const authority = host || 'localhost';
+  const path = String(target ?? '/');
+  if (!AUTHORITY.test(authority) || !path.startsWith('/')) return null;
+  // A run of leading slashes collapses to one, so the target is always a path
+  // on this origin.
+  return new URL('https://' + authority + path.replace(/^\/+/, '/'));
+}`
+
+/**
  * Vercel serverless function handler source code.
  *
  * Wraps the generic Ruvyxa serverless handler into a Vercel Build Output API
@@ -201,8 +218,20 @@ async function readRequestBody(req) {
   return Buffer.concat(chunks);
 }
 
+// Origin plus target, never \`new URL(target, base)\`: a target that begins with
+// \`//\` is scheme-relative to the WHATWG parser, so \`GET //attacker.example/x\`
+// became a \`request.url\` — and a purge origin, and an image redirect — on
+// \`attacker.example\`. The Host header is checked to be an authority for the
+// same reason.
+${REQUEST_URL_SOURCE}
+
 export default async function(req, res, context) {
-  const url = new URL(req.url, \`https://\${req.headers.host || 'localhost'}\`);
+  const url = requestUrl(req.headers.host, req.url);
+  if (!url) {
+    res.statusCode = 400;
+    res.end('Bad Request');
+    return;
+  }
   return requestOrigin.run(url.origin, () => serve(req, res, context, url));
 }
 

@@ -547,7 +547,14 @@ pub(crate) async fn serve_public_file(
         return Ok(None);
     }
 
-    let Some(file) = resolve_public_asset(public_dir, trimmed) else {
+    // The probe is a chain of `is_file`, `exists`, and `canonicalize` calls,
+    // all synchronous syscalls, so it runs on the blocking pool rather than
+    // pinning an async worker thread for every request that reaches it.
+    let root = public_dir.to_path_buf();
+    let relative = trimmed.to_string();
+    let resolved =
+        tokio::task::spawn_blocking(move || resolve_public_asset(&root, &relative)).await;
+    let Ok(Some(file)) = resolved else {
         return Ok(None);
     };
     let metadata = match tokio::fs::metadata(&file).await {
@@ -997,7 +1004,7 @@ pub(crate) fn resolve_public_asset(public_dir: &Path, request_path: &str) -> Opt
 /// Windows host without long-path support -- and in every one of those a
 /// refusal is the answer this function's name promises.
 ///
-/// Containment is decided lexically *before* either `.exists()` call. The
+/// Containment is decided lexically *before* the `.exists()` call. The
 /// canonicalising check below is what proves containment once symlinks are
 /// resolved, but it can only run after the process has already asked the disk
 /// about a path the caller may have had no right to name -- and asking is
@@ -1009,13 +1016,42 @@ pub(crate) fn contained_public_asset(public_dir: &Path, candidate: &Path) -> Opt
     if !lexically_contained(public_dir, candidate) {
         return None;
     }
-    if !public_dir.exists() || !candidate.exists() {
+    if !candidate.exists() {
         return None;
     }
-    let public_root =
-        ruvyxa_diagnostics::without_verbatim_prefix(&fs::canonicalize(public_dir).ok()?);
+    let public_root = canonical_root(public_dir)?;
     let candidate = ruvyxa_diagnostics::without_verbatim_prefix(&fs::canonicalize(candidate).ok()?);
     candidate.starts_with(&public_root).then_some(candidate)
+}
+
+/// Containment roots already resolved, keyed by the path a caller names them by.
+///
+/// The roots are the public, prerender, and client directories of the
+/// project being served — a handful per process — and every asset probe used
+/// to canonicalize its root again. Only a successful resolution is
+/// remembered, so a directory that does not exist yet is asked about again.
+static CANONICAL_ROOTS: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Bound on [`CANONICAL_ROOTS`]; a backstop, since the callers pass config.
+const MAX_CANONICAL_ROOTS: usize = 64;
+
+fn canonical_root(root: &Path) -> Option<PathBuf> {
+    if let Some(resolved) = CANONICAL_ROOTS
+        .lock()
+        .ok()
+        .and_then(|roots| roots.get(root).cloned())
+    {
+        return Some(resolved);
+    }
+    let resolved = ruvyxa_diagnostics::without_verbatim_prefix(&fs::canonicalize(root).ok()?);
+    if let Ok(mut roots) = CANONICAL_ROOTS.lock() {
+        if roots.len() >= MAX_CANONICAL_ROOTS {
+            roots.clear();
+        }
+        roots.insert(root.to_path_buf(), resolved.clone());
+    }
+    Some(resolved)
 }
 
 /// Whether `candidate` names a path under `root` by component text alone.
@@ -1942,6 +1978,54 @@ mod tests {
 
         // A file genuinely inside it still resolves, or the guard would be
         // refusing everything and this test would pass for a new wrong reason.
+        assert!(contained_public_asset(&public, &public.join("logo.svg")).is_some());
+    }
+
+    /// The public-asset probe runs on the blocking pool, not a runtime thread.
+    ///
+    /// `resolve_public_asset` is a chain of `is_file`, `exists`, and two
+    /// `canonicalize` calls — synchronous syscalls — and `serve_public_file`
+    /// ran it inline on the async worker for every request that reached it.
+    /// Read from the source because the property is where the call sits, which
+    /// no response can show.
+    #[test]
+    fn the_public_asset_probe_runs_off_the_async_runtime() {
+        let source = include_str!("static_assets.rs");
+        let (_, body) = source
+            .split_once("pub(crate) async fn serve_public_file(")
+            .expect("serve_public_file must exist");
+        let body = body
+            .split_once(
+                "
+}
+",
+            )
+            .map_or(body, |(function, _)| function);
+        let probe = body
+            .find("resolve_public_asset(")
+            .expect("serve_public_file resolves the asset");
+        let hop = body
+            .find("spawn_blocking")
+            .expect("the probe must move onto the blocking pool");
+        assert!(hop < probe, "the probe must run inside spawn_blocking");
+    }
+
+    /// The root is canonicalized once, not on every request.
+    #[test]
+    fn a_containment_root_is_canonicalized_once() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let public = temp.path().join("public");
+        std::fs::create_dir(&public).expect("mkdir");
+        std::fs::write(public.join("logo.svg"), b"<svg/>").expect("write");
+
+        assert!(contained_public_asset(&public, &public.join("logo.svg")).is_some());
+        assert!(
+            CANONICAL_ROOTS
+                .lock()
+                .unwrap()
+                .contains_key(public.as_path()),
+            "the canonical root must be remembered after the first probe"
+        );
         assert!(contained_public_asset(&public, &public.join("logo.svg")).is_some());
     }
 

@@ -4,6 +4,7 @@ import { chmod, cp, mkdir, readFile, rm } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { cargoTargetDir } from './cargo-target-dir.mjs'
 import { currentPlatform } from './native-platform.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -42,8 +43,7 @@ if (build.status !== 0) {
 await rm(resolve(platformPackageRoot, 'bin'), { recursive: true, force: true })
 await mkdir(resolve(platformPackageRoot, 'bin'), { recursive: true })
 const source = resolve(
-  repoRoot,
-  'target',
+  cargoTargetDir(repoRoot),
   ...(rustTarget ? [rustTarget] : []),
   'release',
   platform.executable,

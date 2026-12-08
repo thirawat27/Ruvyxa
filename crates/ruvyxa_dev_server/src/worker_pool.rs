@@ -139,9 +139,24 @@ const ISOLATED_RENDER_RECYCLE_ENV: &str = "RUVYXA_PRERENDER_RECYCLE_AFTER";
 
 /// Maximum number of decoded response frames waiting for one HTTP consumer.
 /// At 64 KiB per frame this bounds queued raw body data to roughly 1 MiB.
-/// The bounded channel applies backpressure to the Node worker instead of
-/// failing an already-started HTTP response with an incomplete chunked body.
+/// A full channel is given [`STALLED_CONSUMER_BUDGET`] to drain one frame; a
+/// consumer that cannot is failed alone rather than holding the shared stdout
+/// reader, and with it every other request on the worker.
 const MAX_PENDING_RESPONSE_FRAMES: usize = 16;
+
+/// How long the shared stdout reader waits on one consumer whose channel is
+/// full before giving up on that consumer.
+///
+/// The reader serves every request on a process, so this is also the longest a
+/// single unread stream can delay every other response on the same worker —
+/// once, because the stream is failed and cancelled when it elapses. A client
+/// that is merely slow drains at least one frame in this time; one that has
+/// stopped reading does not.
+const STALLED_CONSUMER_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long a stream abandoned for stalling keeps its pending entry while the
+/// worker answers the cancel. Bounds the entry for a worker that never ends it.
+const STALLED_STREAM_DRAIN_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Clone)]
 struct PendingResponse {
@@ -210,6 +225,18 @@ impl PendingResponseSet {
                 });
             }
             Err(_) => warn!(id, "pending worker entry dropped outside a runtime"),
+        }
+    }
+
+    /// Point `id`'s entry at a new sender, leaving the entry (and so the
+    /// in-flight count) in place. `false` when the entry is already gone.
+    async fn redirect(&self, id: &str, sender: mpsc::Sender<WorkerResponse>) -> bool {
+        match self.entries.lock().await.get_mut(id) {
+            Some(entry) => {
+                entry.sender = sender;
+                true
+            }
+            None => false,
         }
     }
 
@@ -579,6 +606,96 @@ impl Drop for WorkerBodyStream {
     }
 }
 
+/// Hand one frame from the shared stdout reader to the request it belongs to.
+///
+/// The reader serves every request on the process, so it must never wait on
+/// one consumer for long: it used to `send(..).await` into the consumer's
+/// bounded channel, and a client that stopped reading an SSE body parked the
+/// reader — and with it every other response on the worker — for as long as
+/// the connection stayed open. A full channel now gets
+/// [`STALLED_CONSUMER_BUDGET`]; past that, this stream alone is failed.
+async fn deliver_frame(
+    pending: &PendingResponses,
+    id: &str,
+    entry: PendingResponse,
+    response: WorkerResponse,
+    cancel: &mpsc::WeakSender<String>,
+) {
+    use tokio::sync::mpsc::error::{SendTimeoutError, TrySendError};
+
+    let terminal = response.is_terminal();
+    let response = match entry.sender.try_send(response) {
+        Ok(()) => return,
+        Err(TrySendError::Closed(_)) => {
+            pending.remove(id).await;
+            return;
+        }
+        Err(TrySendError::Full(response)) => response,
+    };
+    match entry
+        .sender
+        .send_timeout(response, STALLED_CONSUMER_BUDGET)
+        .await
+    {
+        Ok(()) => {}
+        Err(SendTimeoutError::Closed(_)) => {
+            pending.remove(id).await;
+        }
+        Err(SendTimeoutError::Timeout(_)) => {
+            warn!(
+                id,
+                budget_ms = STALLED_CONSUMER_BUDGET.as_millis() as u64,
+                "response stream consumer stopped reading; failing that stream"
+            );
+            drop(entry);
+            abandon_stalled_stream(pending, id, terminal, cancel).await;
+        }
+    }
+}
+
+/// Fail a stream whose consumer stopped reading, without losing its entry.
+///
+/// The consumer's channel closes once its sender is gone, so its body ends in
+/// an error after the frames already queued — never a silently truncated
+/// response. The entry stays until the worker's terminal frame, because
+/// `in_flight` is that map's length and the worker is still producing; its
+/// frames go to a drain that discards them, bounded by
+/// [`STALLED_STREAM_DRAIN_GRACE`] for a worker that never answers `cancel`.
+async fn abandon_stalled_stream(
+    pending: &PendingResponses,
+    id: &str,
+    terminal: bool,
+    cancel: &mpsc::WeakSender<String>,
+) {
+    if terminal {
+        // The reader already removed the entry for this frame; dropping the
+        // last sender is all that is left to do.
+        return;
+    }
+    if let Some(stdin_tx) = cancel.upgrade() {
+        WorkerCancelHandle { stdin_tx }.withdraw(id);
+    }
+    let (drain_tx, mut drain_rx) = mpsc::channel(MAX_PENDING_RESPONSE_FRAMES);
+    if !pending.redirect(id, drain_tx).await {
+        return;
+    }
+    let pending = Arc::clone(pending);
+    let id = id.to_string();
+    tokio::spawn(async move {
+        let ended = tokio::time::timeout(STALLED_STREAM_DRAIN_GRACE, async {
+            while drain_rx.recv().await.is_some() {}
+        })
+        .await;
+        if ended.is_err() {
+            warn!(
+                id,
+                "worker did not end a stalled response stream within its grace"
+            );
+        }
+        pending.remove(&id).await;
+    });
+}
+
 // --- Worker Process ---
 
 /// Log one line of worker stderr at the severity the worker asked for.
@@ -738,7 +855,7 @@ impl Worker {
                             id,
                             "Node worker stdin closed before completing API response stream",
                         );
-                        let _ = pending_response.sender.send(error).await;
+                        let _ = pending_response.sender.try_send(error);
                     }
                     break;
                 }
@@ -777,6 +894,9 @@ impl Worker {
         // Spawn stdout reader task
         let reader_pending = pending.clone();
         let reader_alive = alive.clone();
+        // Weak, so the reader never keeps stdin open after `shutdown` drops
+        // the last strong sender to tell the worker to exit.
+        let reader_cancel = stdin_tx.downgrade();
         tokio::spawn(async move {
             let limit = max_worker_line_bytes();
             let mut reader = BufReader::new(stdout);
@@ -824,9 +944,14 @@ impl Worker {
                     pending_response.streaming.store(true, Ordering::Release);
                 }
 
-                if pending_response.sender.send(response).await.is_err() {
-                    reader_pending.remove(&id).await;
-                }
+                deliver_frame(
+                    &reader_pending,
+                    &id,
+                    pending_response,
+                    response,
+                    &reader_cancel,
+                )
+                .await;
             }
             // Requests that have not started streaming still observe their
             // channel closing and let the pool replace the failed worker.
@@ -843,7 +968,7 @@ impl Worker {
                     id,
                     "Node worker exited before completing API response stream",
                 );
-                let _ = pending_response.sender.send(error).await;
+                let _ = pending_response.sender.try_send(error);
             }
             debug!("worker stdout reader exited");
         });
@@ -4604,6 +4729,61 @@ process.stdin.resume()
         )
         .await
         .expect("the cancelled stream never reached a terminal frame");
+        worker.shutdown().await;
+    }
+
+    /// One consumer that stops reading cannot stall every other request on the
+    /// same worker.
+    ///
+    /// The stdout reader is shared by every request on a process, and it
+    /// `await`ed each frame into its consumer's bounded channel. A connected
+    /// client that never read an SSE body filled that channel, parked the
+    /// reader, and from then on no response from that worker reached anybody.
+    /// The stalled stream is the one that must fail, and the worker is told to
+    /// stop producing it.
+    #[tokio::test]
+    async fn a_stalled_stream_consumer_does_not_block_other_requests_on_the_worker() {
+        let temp = tempfile::tempdir().unwrap();
+        let worker_script = temp.path().join("worker.mjs");
+        write_streaming_worker_script(&worker_script);
+        let worker = Arc::new(
+            Worker::spawn(&worker_script, &BTreeMap::new(), JavaScriptRuntime::Node)
+                .await
+                .unwrap(),
+        );
+
+        let stalled = worker
+            .start_api_response(&api_stream_request(), std::time::Duration::from_secs(30))
+            .await
+            .expect("the first stream starts");
+        let stalled_body = stalled.body.expect("a streamed response carries a body");
+        // Long enough for the 16-frame channel to fill at one chunk per 20ms.
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+
+        let second = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            worker.start_api_response(&api_stream_request(), std::time::Duration::from_secs(30)),
+        )
+        .await
+        .expect("a request on the same worker was stalled behind an unread stream")
+        .expect("the second stream starts");
+
+        // The stalled stream ends in an error rather than a silently
+        // truncated body, and the worker stops producing it.
+        let collected = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            axum::body::to_bytes(stalled_body, usize::MAX),
+        )
+        .await
+        .expect("the stalled stream must end");
+        assert!(collected.is_err(), "a dropped frame must fail the body");
+        drop(second);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            worker.pending.wait_until_idle(),
+        )
+        .await
+        .expect("both streams must reach a terminal frame");
         worker.shutdown().await;
     }
 

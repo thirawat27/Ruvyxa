@@ -1005,6 +1005,8 @@ pub(crate) fn bundle_client_route(
     artifact_fingerprints: &ArtifactFingerprintCache,
     entry_source: Option<&str>,
 ) -> anyhow::Result<ClientBundle> {
+    let input = client_bundle_input(root, app_dir, route, build)?;
+    let cache_variant = &composed_cache_variant(cache_variant, &input, entry_source);
     if let Some(bundle) = load_client_artifact(
         cache_dir,
         dependency_hash,
@@ -1021,7 +1023,6 @@ pub(crate) fn bundle_client_route(
     let output = if let Some(prepared) = prepared {
         ruvyxa_bundler::bundle_prepared(prepared, shared_modules)
     } else {
-        let input = client_bundle_input(root, app_dir, route, build)?;
         match entry_source {
             // A server-components route with no cached plan: the entry the
             // `react-server` graph wrote is the only description of what its
@@ -1249,6 +1250,56 @@ pub(crate) fn client_route_bundle_options(
     })
 }
 
+/// Identity of what a route is composed of: the hash of the entry that wires
+/// its page to every layout, template, special file, slot, and interception
+/// around it.
+///
+/// Every per-route cache mixes this into its key — see
+/// [`composed_cache_variant`] for why the entry is the right thing to hash.
+/// The pre-render and server-components caches use it too: the worker composes
+/// a route from the same files, discovered the same way, and records only the
+/// modules it *read*, so a layout that did not exist last build is in neither
+/// record.
+pub(crate) fn route_composition_hash(
+    root: &Path,
+    app_dir: &Path,
+    route: &RouteEntry,
+    build: &BuildConfigOptions,
+) -> anyhow::Result<String> {
+    let input = client_bundle_input(root, app_dir, route, build)?;
+    Ok(content_hash(
+        &ruvyxa_bundler::output::build_entry_source(&input).0,
+    ))
+}
+
+/// A route's per-route cache key: its path and its composition.
+pub(crate) fn composed_route_key(route_path: &str, composition: &str) -> String {
+    format!("{route_path}\0{composition}")
+}
+
+/// A per-route cache variant extended with what the route is composed of.
+///
+/// The generated entry is what imports the page together with every layout,
+/// template, special file, slot, and interception around it, and it is virtual:
+/// no file of its own is fingerprinted. Keyed by route path and options alone,
+/// a warm build therefore kept serving the plan and bundle it made before
+/// `app/blog/layout.tsx` existed — every file it *had* recorded was unchanged.
+/// The entry's own source is the derived identity: it names exactly the files
+/// the composition reads, in the order it reads them, and changes whenever
+/// that does. A server-components route's entry is the one the `react-server`
+/// graph wrote, which plays the same part.
+pub(crate) fn composed_cache_variant(
+    cache_variant: &str,
+    input: &ruvyxa_bundler::BundleInput,
+    entry_source: Option<&str>,
+) -> String {
+    let composition = match entry_source {
+        Some(source) => content_hash(source),
+        None => content_hash(&ruvyxa_bundler::output::build_entry_source(input).0),
+    };
+    format!("{cache_variant}\0{composition}")
+}
+
 /// The cache identity of a client route plan: the options that produced it.
 ///
 /// Derived rather than stamped. A literal here has to be edited by hand every
@@ -1313,6 +1364,8 @@ pub(crate) fn prepare_client_route_plan(
     fingerprints: &ArtifactFingerprintCache,
     entry_source: Option<&str>,
 ) -> anyhow::Result<ClientRoutePlan> {
+    let input = client_bundle_input(root, app_dir, route, build)?;
+    let cache_variant = &composed_cache_variant(cache_variant, &input, entry_source);
     if let Some(module_paths) = load_client_plan(
         cache_dir,
         dependency_hash,
@@ -1327,7 +1380,6 @@ pub(crate) fn prepare_client_route_plan(
         });
     }
 
-    let input = client_bundle_input(root, app_dir, route, build)?;
     let prepared = Arc::new(
         match entry_source {
             Some(source) => {
@@ -1725,9 +1777,13 @@ pub(crate) async fn collect_server_component_entries(
     let mut collected = ServerComponentEntries::default();
     let mut pending = Vec::new();
     for route in routes {
-        match cache.and_then(|cache| {
-            crate::artifact_cache::load_server_component_entry(cache, &route.path)
-        }) {
+        let key = composed_route_key(
+            &route.path,
+            &route_composition_hash(root, app_dir, &route, build)?,
+        );
+        match cache
+            .and_then(|cache| crate::artifact_cache::load_server_component_entry(cache, &key))
+        {
             Some(entry) => {
                 collected
                     .entries
@@ -1766,6 +1822,7 @@ pub(crate) async fn collect_server_component_entries(
         root,
         app_dir,
         &pending,
+        build,
         cache,
         &mut collected,
     )
@@ -1786,6 +1843,7 @@ async fn collect_pending_server_component_entries(
     root: &Path,
     app_dir: &Path,
     pending: &[RouteEntry],
+    build: &BuildConfigOptions,
     cache: Option<&ServerComponentEntryCache>,
     collected: &mut ServerComponentEntries,
 ) -> anyhow::Result<()> {
@@ -1826,7 +1884,10 @@ async fn collect_pending_server_component_entries(
             // module's source.
             crate::artifact_cache::store_server_component_entry(
                 cache,
-                &route.path,
+                &composed_route_key(
+                    &route.path,
+                    &route_composition_hash(root, app_dir, route, build)?,
+                ),
                 &response.inputs.unwrap_or_default(),
                 &source,
                 &server_references,

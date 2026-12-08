@@ -286,3 +286,59 @@ describe('firebase', () => {
     }
   })
 })
+
+/**
+ * `request.url` is this deployment's origin plus the request target.
+ *
+ * It was `new URL(req.originalUrl, 'https://' + host)`, and a target beginning
+ * with `//` is scheme-relative to the WHATWG parser: `GET //attacker.example/x`
+ * handed the application a `request.url` on `attacker.example`.
+ */
+describe('firebase request URL', () => {
+  const urlEchoModules = [
+    'const api = { GET: ({ request }) => new Response(request.url) }',
+    'export async function loadRouteModule() { return api }',
+    'export async function loadActionModule() { return null }',
+    'export const projectProxy = undefined',
+    'export const documentCacheHandler = null',
+    '',
+  ].join('\n')
+
+  async function invokeWith(url: string, host: string) {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'ruvyxa-firebase-url-'))
+    try {
+      const output = await firebase({ projectConfig: false }).build({ root, outDir: '.ruvyxa' })
+      const artifact = output.artifacts?.find((item) => item.kind === 'function')
+      const bundle = await deployFunction(root, {
+        handlerSource: String(artifact && 'handlerSource' in artifact && artifact.handlerSource),
+        manifest: echoManifest(),
+        routeModules: urlEchoModules,
+        extraFiles: firebaseFunctionsStub,
+      })
+      const invoke = bundle.ruvyxaServer as (request: unknown, response: unknown) => Promise<void>
+      const response = nodeResponse()
+      await invoke(nodeRequest({ url, method: 'GET', headers: { host } }), response.response)
+      return { status: response.response.statusCode, body: response.body().toString() }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  }
+
+  it('keeps a `//` request target on its own origin', async () => {
+    // The target is a path on this origin — `/attacker.example/api/echo`, which
+    // nothing serves — not a URL on another one.
+    const answer = await invokeWith('//attacker.example/api/echo', 'example.test')
+    assert.doesNotMatch(answer.body, /^https:\/\/attacker\.example/)
+    assert.equal(answer.status, 404)
+
+    // And an ordinary target still arrives with the request's own origin.
+    const ordinary = await invokeWith('/api/echo', 'example.test')
+    assert.equal(ordinary.status, 200)
+    assert.equal(new URL(ordinary.body).origin, 'https://example.test')
+  })
+
+  it('refuses a Host header that is not an authority', async () => {
+    const answer = await invokeWith('/api/echo', 'attacker.example/evil?')
+    assert.equal(answer.status, 400)
+  })
+})

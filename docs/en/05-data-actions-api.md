@@ -215,8 +215,40 @@ export default function Dashboard() {
   because not every cookie is encoded and decoding one that is not throws.
 - `headers()` returns a read-only standard `Headers`, so `get`, `has`, and iteration behave exactly
   as they do on a `Request`.
-- `draftMode()` reports whether the `__ruvyxa_draft` cookie is present. Set it from an API route
-  after checking whatever secret your CMS shares with the application.
+- `draftMode()` reports whether the request carries a valid, signed `__ruvyxa_draft` cookie. See
+  [Draft mode](#draft-mode).
+
+### Draft mode
+
+Draft mode is a signed cookie, not a present one. Set `RUVYXA_DRAFT_SECRET` (at least 32 characters)
+in the server's environment — and in `.env` for `ruvyxa dev` — then issue the cookie from an API
+route after checking whatever secret your CMS shares with the application:
+
+```ts
+// app/api/draft/route.ts
+import { clearDraftModeCookie, createDraftModeCookie } from 'ruvyxa/server'
+
+export const GET = async ({ request }: { request: Request }) => {
+  const url = new URL(request.url)
+  if (url.searchParams.get('token') !== process.env.CMS_PREVIEW_TOKEN) {
+    return new Response('Invalid token', { status: 401 })
+  }
+  const cookie = await createDraftModeCookie({ maxAge: 60 * 60 })
+  return new Response(null, { status: 307, headers: { location: '/', 'set-cookie': cookie } })
+}
+
+export const DELETE = () =>
+  new Response(null, { status: 204, headers: { 'set-cookie': clearDraftModeCookie() } })
+```
+
+The cookie value is `v1.<expiry>.<HMAC-SHA256>`. Every host verifies the signature (with
+`crypto.subtle`, so it works on Node, Bun, Deno, and edge runtimes) and the expiry before the render
+starts. A hand-written cookie, one signed with another secret, or an expired one leaves draft mode
+off. With no secret configured draft mode is off for every request, and the server logs a warning
+the first time a draft cookie arrives. `createDraftModeCookie()` throws in that case rather than
+issuing a cookie nobody will accept. Options: `maxAge` (seconds, default one hour), `sameSite`
+(`Lax` by default; `None` for a CMS that previews inside a cross-origin iframe), and `secure`
+(default `true`).
 
 ### These calls change how the page is cached
 

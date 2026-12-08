@@ -32,6 +32,15 @@
 export const DRAFT_MODE_COOKIE = '__ruvyxa_draft'
 
 /**
+ * Environment variable holding the draft-mode signing key. Must match
+ * `DRAFT_MODE_SECRET_ENV` in core, which signs what this verifies.
+ */
+const DRAFT_MODE_SECRET_ENV = 'RUVYXA_DRAFT_SECRET'
+/** Shortest accepted secret. Must match `MIN_DRAFT_SECRET_LENGTH` in core. */
+const MIN_DRAFT_SECRET_LENGTH = 32
+const DRAFT_TOKEN_PREFIX = 'v1'
+
+/**
  * `AsyncLocalStorage`, or a stand-in for runtimes without `node:async_hooks`.
  *
  * Some deployment targets — Cloudflare Workers without `nodejs_compat`, Deno
@@ -145,7 +154,11 @@ export function requestContext({ headerPairs, headers, method = 'GET', url = '/'
     headers: pairs,
     method: String(method).toUpperCase(),
     url: String(url),
-    draft: hasDraftCookie(pairs),
+    // Always false until `runWithRequestContext` has verified the token below.
+    // Presence alone used to switch draft mode on, so any visitor could set
+    // the cookie by hand and read unpublished content.
+    draft: false,
+    draftToken: readDraftCookie(pairs),
     // Only pages carry route parameters. Left undefined elsewhere on purpose:
     // `params()` distinguishes "not a page" from "a page with no parameters",
     // and an empty object here would collapse the two.
@@ -198,6 +211,23 @@ export function collectCacheInvalidations(context) {
  * shape with no `run`, where this copy's storage is the only one there is.
  */
 export function runWithRequestContext(context, task) {
+  // A request carrying a draft cookie verifies it first. Verification is
+  // `crypto.subtle`, which is asynchronous on every runtime, and `draftMode()`
+  // is synchronous — so the answer is settled here, before the task can ask.
+  // Every host awaits this call; a request with no draft cookie (nearly all of
+  // them) still runs synchronously.
+  if (typeof context?.draftToken === 'string') {
+    const token = context.draftToken
+    context.draftToken = undefined
+    return verifyDraftToken(token).then((enabled) => {
+      context.draft = enabled
+      return runInstalled(context, task)
+    })
+  }
+  return runInstalled(context, task)
+}
+
+function runInstalled(context, task) {
   const installed = globalThis.__RUVYXA_REQUEST_CONTEXT__
   return typeof installed?.run === 'function'
     ? installed.run(context, task)
@@ -215,14 +245,76 @@ export function usedRequestContext(context) {
   return Boolean(context?.used)
 }
 
-function hasDraftCookie(pairs) {
+/** The draft cookie's value, or `undefined` when the request carries none. */
+function readDraftCookie(pairs) {
   for (const [name, value] of pairs) {
     if (name.toLowerCase() !== 'cookie') continue
     for (const part of String(value).split(';')) {
       const separator = part.indexOf('=')
       if (separator <= 0) continue
-      if (part.slice(0, separator).trim() === DRAFT_MODE_COOKIE) return true
+      if (part.slice(0, separator).trim() === DRAFT_MODE_COOKIE) {
+        return part.slice(separator + 1).trim()
+      }
     }
   }
-  return false
+  return undefined
+}
+
+let warnedMissingDraftSecret = false
+
+function draftSecret() {
+  const secret = globalThis.process?.env?.[DRAFT_MODE_SECRET_ENV]
+  if (typeof secret === 'string' && secret.length >= MIN_DRAFT_SECRET_LENGTH) return secret
+  if (!warnedMissingDraftSecret) {
+    warnedMissingDraftSecret = true
+    console.warn(
+      `[ruvyxa] A request carried the ${DRAFT_MODE_COOKIE} cookie, but ${DRAFT_MODE_SECRET_ENV} ` +
+        `is not set to at least ${MIN_DRAFT_SECRET_LENGTH} characters, so draft mode stays off. ` +
+        'Draft-mode cookies are signed: set the secret and issue the cookie with ' +
+        'createDraftModeCookie() from ruvyxa/server.',
+    )
+  }
+  return null
+}
+
+/**
+ * Verify a `v1.<expiry>.<signature>` token written by `createDraftModeCookie`.
+ *
+ * Fails closed on everything: no secret, a malformed token, an expired one, a
+ * runtime without `crypto.subtle`. `crypto.subtle.verify` compares the MAC in
+ * constant time, which a string `===` would not.
+ */
+async function verifyDraftToken(token) {
+  const parts = token.split('.')
+  if (parts.length !== 3 || parts[0] !== DRAFT_TOKEN_PREFIX) return false
+  const [, expiry, signature] = parts
+  if (!/^\d{1,12}$/.test(expiry) || Number(expiry) <= Math.floor(Date.now() / 1000)) return false
+  if (!/^[A-Za-z0-9_-]{43}$/.test(signature)) return false
+  const secret = draftSecret()
+  if (!secret) return false
+  try {
+    const encoder = new TextEncoder()
+    const key = await globalThis.crypto.subtle.importKey(
+      'raw',
+      encoder.encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify'],
+    )
+    return await globalThis.crypto.subtle.verify(
+      'HMAC',
+      key,
+      base64UrlBytes(signature),
+      encoder.encode(`${DRAFT_TOKEN_PREFIX}.${expiry}`),
+    )
+  } catch {
+    return false
+  }
+}
+
+function base64UrlBytes(text) {
+  const binary = atob(text.replace(/-/g, '+').replace(/_/g, '/') + '=')
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
+  return bytes
 }

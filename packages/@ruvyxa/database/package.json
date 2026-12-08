@@ -1,6 +1,6 @@
 {
   "name": "@ruvyxa/database",
-  "version": "1.1.6",
+  "version": "1.2.0",
   "description": "Typed database primitives and production adapter contracts for Ruvyxa applications.",
   "license": "Apache-2.0",
   "type": "module",
@@ -57,7 +57,7 @@
     }
   },
   "devDependencies": {
-    "@types/node": "24.13.3"
+    "@types/node": "24.19.4"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

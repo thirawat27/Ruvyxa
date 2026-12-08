@@ -150,8 +150,13 @@ pub(crate) fn start_watcher(
         .map_err(|error| RuvyxaError::Message(format!("Failed to start file watcher: {error}")))?;
 
     for path in watch_paths {
+        // notify 9 reports event paths in the spelling they were registered
+        // with, so a relative `--root` would yield relative event paths, while
+        // everything downstream (`WatchRoots`, HMR classification) expects the
+        // absolute paths notify 8 always produced. Register the canonical form.
+        let registered = canonicalized(path);
         watcher
-            .watch(path, RecursiveMode::Recursive)
+            .watch(&registered, RecursiveMode::Recursive)
             .map_err(|error| {
                 RuvyxaError::Message(format!("Failed to watch {}: {error}", path.display()))
             })?;

@@ -9,6 +9,7 @@
  * host's stage is tested in `crates/ruvyxa_dev_server/src/render_pipeline.rs`.
  */
 import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
 import path from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -181,6 +182,53 @@ describe('rewrites() on the deployed host', () => {
     assert.equal(await response.text(), 'upstream')
     assert.deepEqual(seen, ['https://old.example/blog/hello'])
   })
+
+  /**
+   * The rewrite is a proxy hop, so the upstream's redirect belongs to the
+   * browser. Following it inside the handler turned a `302` login hop carrying
+   * `Set-Cookie` into a `200` with the target's body: the cookie never reached
+   * the browser and the address bar never moved.
+   */
+  it('relays an upstream redirect instead of following it', async () => {
+    const upstream = createServer((req, res) => {
+      if (req.url.startsWith('/login')) {
+        res.writeHead(302, { location: '/home', 'set-cookie': 'session=abc; Path=/' })
+        res.end()
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.end('home')
+    })
+    await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+    try {
+      const { port } = upstream.address()
+      const handler = handlerWith({
+        rewrites: {
+          beforeFiles: [{ source: '/auth/:p*', destination: `http://127.0.0.1:${port}/:p*` }],
+        },
+      })
+      const response = await get(handler, '/auth/login')
+      assert.equal(response.status, 302)
+      assert.equal(response.headers.get('location'), '/home')
+      assert.deepEqual(response.headers.getSetCookie(), ['session=abc; Path=/'])
+      await response.body?.cancel()
+    } finally {
+      upstream.close()
+    }
+  })
+
+  it('answers 504 when the upstream does not answer in time', { timeout: 2000 }, async () => {
+    globalThis.fetch = (request) =>
+      new Promise((_resolve, reject) => {
+        request.signal.addEventListener('abort', () => reject(request.signal.reason))
+      })
+    const handler = handlerWith({
+      externalRewriteTimeoutMs: 20,
+      rewrites: [{ source: '/blog/:slug', destination: 'https://old.example/blog/:slug' }],
+    })
+    const response = await get(handler, '/blog/hello')
+    assert.equal(response.status, 504)
+  })
 })
 
 describe('proxy on the deployed host', () => {
@@ -251,5 +299,49 @@ describe('proxy on the deployed host', () => {
       'beforeFiles reads the path the proxy forwarded',
     )
     assert.deepEqual(seen, ['/about'])
+  })
+})
+
+describe('route rules cost on the request path', () => {
+  /**
+   * A `has`/`missing` value is a regex written once in the config. Compiling it
+   * again for every rule on every request made the rule stage's cost scale with
+   * traffic rather than with the config.
+   */
+  it('compiles condition patterns with the rules, not per request', async () => {
+    const { applyHeaderRules, compileRouteRules, ruleRequestFromUrl } = await import(
+      runtimeUrl('route-rules.mjs')
+    )
+    const rules = compileRouteRules({
+      headers: [
+        {
+          source: '/:path*',
+          has: [
+            { type: 'query', key: 'v', value: '(?<version>[0-9]+)' },
+            { type: 'header', key: 'x-a', value: 'yes' },
+          ],
+          missing: [{ type: 'cookie', key: 'opt', value: 'out' }],
+          headers: [{ key: 'x-version', value: ':version' }],
+        },
+      ],
+    })
+    const url = new URL('https://example.test/a?v=7')
+    const request = ruleRequestFromUrl(url, [['x-a', 'yes']], '/a')
+    const OriginalRegExp = globalThis.RegExp
+    let constructed = 0
+    globalThis.RegExp = new Proxy(OriginalRegExp, {
+      construct(target, args) {
+        constructed++
+        return Reflect.construct(target, args)
+      },
+    })
+    let entries
+    try {
+      for (let index = 0; index < 10; index++) entries = applyHeaderRules(rules.headers, request)
+    } finally {
+      globalThis.RegExp = OriginalRegExp
+    }
+    assert.deepEqual(entries, [['x-version', '7']])
+    assert.equal(constructed, 0)
   })
 })

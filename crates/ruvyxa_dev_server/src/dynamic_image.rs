@@ -54,9 +54,28 @@ impl Default for DynamicImageConfig {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct DynamicImageCache {
     inner: Mutex<CacheInner>,
+    /// How many transforms may read, decode, and encode at once.
+    ///
+    /// A decode may hold `MAX_SOURCE_PIXELS` of RGBA — 200 MB — and every miss
+    /// started one on the blocking pool with nothing bounding how many ran, so
+    /// a caller varying `w` could hold as many as the pool has threads.
+    transforms: tokio::sync::Semaphore,
+    /// One lock per cache key with a transform in progress, so concurrent
+    /// misses for the same answer wait for the first instead of repeating it.
+    flights: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    running: std::sync::atomic::AtomicUsize,
+    /// The most transforms ever observed running at once.
+    peak_transforms: std::sync::atomic::AtomicUsize,
+}
+
+impl Default for DynamicImageCache {
+    fn default() -> Self {
+        Self::with_transform_limit(
+            std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+        )
+    }
 }
 
 /// Recency is a monotonic counter rather than a queue.
@@ -101,6 +120,33 @@ impl CacheInner {
 }
 
 impl DynamicImageCache {
+    pub(crate) fn with_transform_limit(limit: usize) -> Self {
+        Self {
+            inner: Mutex::default(),
+            transforms: tokio::sync::Semaphore::new(limit.max(1)),
+            flights: Mutex::default(),
+            running: std::sync::atomic::AtomicUsize::new(0),
+            peak_transforms: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// The single-flight lock for `key`, shared with every request already
+    /// holding or waiting on it.
+    fn flight(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let Ok(mut flights) = self.flights.lock() else {
+            return Arc::new(tokio::sync::Mutex::new(()));
+        };
+        if let Some(existing) = flights.get(key).and_then(std::sync::Weak::upgrade) {
+            return existing;
+        }
+        // Finished flights leave a dead weak behind; the map holds only keys
+        // in progress, so pruning here keeps it as small as the work itself.
+        flights.retain(|_, flight| flight.strong_count() > 0);
+        let flight = Arc::new(tokio::sync::Mutex::new(()));
+        flights.insert(key.to_string(), Arc::downgrade(&flight));
+        flight
+    }
+
     fn get(&self, key: &str) -> Option<Arc<[u8]>> {
         let mut inner = self.inner.lock().ok()?;
         let stamp = inner.tick();
@@ -130,6 +176,28 @@ impl DynamicImageCache {
         );
         inner.evict_until_within_bounds();
         value
+    }
+}
+
+/// One transform counted as running for as long as it lives.
+struct RunningTransform<'a> {
+    cache: &'a DynamicImageCache,
+}
+
+impl<'a> RunningTransform<'a> {
+    fn enter(cache: &'a DynamicImageCache) -> Self {
+        use std::sync::atomic::Ordering;
+        let now = cache.running.fetch_add(1, Ordering::SeqCst) + 1;
+        cache.peak_transforms.fetch_max(now, Ordering::SeqCst);
+        Self { cache }
+    }
+}
+
+impl Drop for RunningTransform<'_> {
+    fn drop(&mut self) {
+        self.cache
+            .running
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -252,6 +320,25 @@ pub(crate) async fn optimize(
         return Ok(bytes);
     }
 
+    // A settled key is known before the read, so concurrent misses coalesce
+    // here and only the first pays for the read as well as the transform; the
+    // rest find its answer in the cache once it lets go.
+    let _settled_turn = match settled_key.as_deref() {
+        Some(key) => Some(cache.flight(key).lock_owned().await),
+        None => None,
+    };
+    if let Some(key) = settled_key.as_deref()
+        && let Some(bytes) = cache.get(key)
+    {
+        return Ok(bytes);
+    }
+    let _permit = cache
+        .transforms
+        .acquire()
+        .await
+        .map_err(|_| DynamicImageError::Worker)?;
+    let _running = RunningTransform::enter(cache);
+
     // Reading and hashing both move onto the blocking pool. The hash ran on the
     // async worker thread before, pinning it for the length of a 20 MiB digest.
     let read_path = file.clone();
@@ -274,8 +361,18 @@ pub(crate) async fn optimize(
     .map_err(|_| DynamicImageError::Worker)?
     .map_err(DynamicImageError::Io)?;
 
+    let settled = settled_key.is_some();
     let Some(key) = settled_key.or(content_key) else {
         return Err(DynamicImageError::Worker);
+    };
+    // A content key exists only after the read, so this is where its misses
+    // coalesce. A holder of this lock always holds a transform permit already
+    // and needs nothing else, so waiting on it while holding one cannot
+    // deadlock.
+    let _content_turn = if settled {
+        None
+    } else {
+        Some(cache.flight(&key).lock_owned().await)
     };
     // A second lookup: it is the first one for the content-keyed path, and for
     // the settled path it costs a lock to catch a fill that landed while this
@@ -659,5 +756,79 @@ mod tests {
             "quality is part of the key"
         );
         assert_ne!(base.as_ref(), other.as_ref(), "the path is part of the key");
+    }
+
+    /// Concurrent requests for one transform share one decode.
+    ///
+    /// Every miss used to decode and encode on its own, so a burst of requests
+    /// for a cold image — the usual shape when a page full of `<img>` tags is
+    /// first loaded — multiplied the work by the burst size. Each result being
+    /// the same allocation is how this shows one encode produced all of them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_misses_for_one_transform_share_a_single_encode() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("avatar.png");
+        let (bytes, _) = same_length_sources();
+        std::fs::write(&source, &bytes).unwrap();
+        set_modified(
+            &source,
+            std::time::SystemTime::now() - std::time::Duration::from_secs(100),
+        );
+        let config = Arc::new(settled_config());
+        let cache = Arc::new(DynamicImageCache::default());
+        let root = Arc::new(temp.path().to_path_buf());
+
+        let requests = (0..8).map(|_| {
+            let (config, cache, root) =
+                (Arc::clone(&config), Arc::clone(&cache), Arc::clone(&root));
+            tokio::spawn(async move {
+                optimize(&root, &config, &cache, "/avatar.png", 40, Some(80))
+                    .await
+                    .unwrap()
+            })
+        });
+        let results = futures_util::future::join_all(requests).await;
+        let first = results[0].as_ref().unwrap();
+        for result in &results {
+            assert!(
+                Arc::ptr_eq(first, result.as_ref().unwrap()),
+                "every concurrent miss must be answered by the one encode"
+            );
+        }
+    }
+
+    /// No more transforms decode at once than the cap allows.
+    ///
+    /// A decode may hold up to `MAX_SOURCE_PIXELS` of RGBA, so unbounded
+    /// concurrency was unbounded memory for any caller who varied `w`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn distinct_transforms_are_bounded_by_the_transform_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("avatar.png");
+        let (bytes, _) = same_length_sources();
+        std::fs::write(&source, &bytes).unwrap();
+        let config = Arc::new(settled_config());
+        let cache = Arc::new(DynamicImageCache::with_transform_limit(1));
+        let root = Arc::new(temp.path().to_path_buf());
+
+        let requests = (0..8u32).map(|step| {
+            let (config, cache, root) =
+                (Arc::clone(&config), Arc::clone(&cache), Arc::clone(&root));
+            tokio::spawn(async move {
+                optimize(&root, &config, &cache, "/avatar.png", 16 + step, Some(80))
+                    .await
+                    .unwrap()
+            })
+        });
+        for result in futures_util::future::join_all(requests).await {
+            result.unwrap();
+        }
+        assert_eq!(
+            cache
+                .peak_transforms
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a limit of one must never see two transforms running"
+        );
     }
 }

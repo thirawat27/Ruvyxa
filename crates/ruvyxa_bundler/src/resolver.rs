@@ -50,7 +50,7 @@ use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use crate::hooks::{BuildHookContext, BuildHookPipeline, TransformOutput};
-use crate::incremental::{FreshnessStatus, IncrementalGraphCache};
+use crate::incremental::IncrementalGraphCache;
 use crate::{BundleError, BundleTarget, JsxRuntime, Result};
 use crate::{ast, minifier};
 
@@ -125,6 +125,55 @@ pub(crate) fn transform_for_graph(
 struct ResolvedDependencies {
     paths: Vec<PathBuf>,
     aliases: BTreeMap<String, PathBuf>,
+    /// Every path the resolver asked about and found absent while producing
+    /// this answer — sorted, deduplicated.
+    ///
+    /// The other half of the answer's validity. An edge is only still right
+    /// while each candidate that outranked its target is still absent: adding
+    /// `lib/util.ts` next to `lib/util/index.ts` changes what `./lib/util`
+    /// names without touching the importer's bytes, so content freshness alone
+    /// cannot see it. The persistent graph records these and declines to reuse
+    /// an edge once any of them exists.
+    missed_probes: Vec<PathBuf>,
+}
+
+/// Records the paths the resolver probed and found absent.
+///
+/// Thread-local because the probes happen deep inside resolution helpers that
+/// are shared with callers that do not care — threading a log through every
+/// one of them would change a dozen signatures for one consumer. A recording
+/// is a stack frame, so a rayon task stolen onto this thread while a recording
+/// is open starts its own frame and cannot write into the outer one.
+mod probe_log {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    thread_local! {
+        static FRAMES: RefCell<Vec<Vec<PathBuf>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Note that `path` was asked about and does not exist.
+    pub(super) fn missed(path: &Path) {
+        FRAMES.with(|frames| {
+            if let Some(frame) = frames.borrow_mut().last_mut() {
+                frame.push(path.to_path_buf());
+            }
+        });
+    }
+
+    /// Run `body`, returning what it produced and every path it missed —
+    /// sorted and deduplicated, so the record is the same however the probes
+    /// were ordered.
+    pub(super) fn recording<T>(body: impl FnOnce() -> T) -> (T, Vec<PathBuf>) {
+        FRAMES.with(|frames| frames.borrow_mut().push(Vec::new()));
+        let value = body();
+        let mut missed = FRAMES
+            .with(|frames| frames.borrow_mut().pop())
+            .expect("the frame this call pushed is still open");
+        missed.sort();
+        missed.dedup();
+        (value, missed)
+    }
 }
 
 /// Fingerprint for a cached source file: mtime + length.
@@ -156,6 +205,7 @@ struct CachedTsConfig {
 
 /// Resolution cache key: (base_dir, specifier).
 type ResolutionKey = (Arc<str>, Arc<str>);
+type CachedResolution = (Option<PathBuf>, Arc<[PathBuf]>);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct DependencyCacheKey {
@@ -190,8 +240,12 @@ type GlobMatchMemo = Arc<DashMap<(PathBuf, PathBuf), Arc<Vec<PathBuf>>>>;
 /// bundling workers — no mutex contention on hot paths.
 #[derive(Debug, Clone, Default)]
 pub struct ResolveGraphCache {
-    /// Resolution results: (base_dir, specifier) → Option<absolute_path>.
-    resolutions: Arc<DashMap<ResolutionKey, Option<PathBuf>>>,
+    /// Resolution results: (base_dir, specifier) → Option<absolute_path>,
+    /// with the paths that answer missed on the way. The misses are kept so a
+    /// hit can replay them into an open [`probe_log`] recording — a hit
+    /// without them would make a later importer's record claim nothing could
+    /// shadow its edge.
+    resolutions: Arc<DashMap<ResolutionKey, CachedResolution>>,
     /// Source file cache: path → (fingerprint, source_text).
     sources: Arc<DashMap<PathBuf, CachedSource>>,
     /// Parsed tsconfig/jsconfig cache, keyed by canonical project root.
@@ -308,14 +362,26 @@ impl ResolveGraphCache {
     #[inline]
     fn resolution(&self, base_dir: &str, specifier: &str) -> Option<Option<PathBuf>> {
         let key = (Arc::from(base_dir), Arc::from(specifier));
-        self.resolutions.get(&key).map(|entry| entry.clone())
+        self.resolutions.get(&key).map(|entry| {
+            let (resolved, missed) = entry.value();
+            for path in missed.iter() {
+                probe_log::missed(path);
+            }
+            resolved.clone()
+        })
     }
 
     /// Insert a resolution result into the cache.
     #[inline]
-    fn insert_resolution(&self, base_dir: &str, specifier: &str, result: Option<PathBuf>) {
+    fn insert_resolution(
+        &self,
+        base_dir: &str,
+        specifier: &str,
+        result: Option<PathBuf>,
+        missed: Vec<PathBuf>,
+    ) {
         let key = (Arc::from(base_dir), Arc::from(specifier));
-        self.resolutions.insert(key, result);
+        self.resolutions.insert(key, (result, Arc::from(missed)));
     }
 
     /// Read source text for a file, using the cache and mmap for large files.
@@ -402,6 +468,7 @@ impl ResolveGraphCache {
             return entry.manifest.clone();
         }
         let Ok(metadata) = fs::metadata(pkg_json_path) else {
+            probe_log::missed(pkg_json_path);
             // A missing package.json is the common case while walking
             // `node_modules` candidates, but it cannot be fingerprint-cached
             // (there is nothing to stat), so do not poison the map with it.
@@ -493,13 +560,17 @@ impl ResolveGraphCache {
             .resolutions
             .iter()
             .map(|entry| {
-                let ((base, specifier), resolved) = entry.pair();
+                let ((base, specifier), (resolved, missed)) = entry.pair();
                 base.len() as u64
                     + specifier.len() as u64
                     + resolved
                         .as_ref()
                         .map(|path| path.as_os_str().len() as u64)
                         .unwrap_or(0)
+                    + missed
+                        .iter()
+                        .map(|path| path.as_os_str().len() as u64)
+                        .sum::<u64>()
             })
             .sum::<u64>();
         let source_bytes = self
@@ -1632,7 +1703,11 @@ fn resolve_export_target(pkg_dir: &Path, target: &str) -> Option<PathBuf> {
     // so it is taken once. `normalized_canonical_path` cannot stand in for the
     // probe: it falls back to its argument when canonicalization fails, which
     // would admit a subpath that does not exist.
-    let canonical = pkg_dir.join(relative).canonicalize().ok()?;
+    let requested = pkg_dir.join(relative);
+    let Ok(canonical) = requested.canonicalize() else {
+        probe_log::missed(&requested);
+        return None;
+    };
     let candidate = ruvyxa_diagnostics::without_verbatim_prefix(&canonical);
     let package_root = ruvyxa_diagnostics::normalized_canonical_path(pkg_dir);
     candidate.starts_with(package_root).then_some(candidate)
@@ -1910,6 +1985,9 @@ pub(crate) fn resolve_graph_with_incremental(
     // A graph is resolved against a single configuration snapshot. Keeping it
     // local to this run avoids repeated I/O and parsing for every module.
     let tsconfig = cache.tsconfig_paths(&project_root);
+    // What the persistent edges were resolved under: an edge recorded under
+    // one `paths` mapping is no evidence under another.
+    let resolver_configuration = incremental.map(|_| cache.configuration_hash(&project_root));
 
     let mut visited: BTreeMap<PathBuf, ResolvedModule> = BTreeMap::new();
     let mut order: Vec<PathBuf> = Vec::new();
@@ -2081,15 +2159,18 @@ pub(crate) fn resolve_graph_with_incremental(
                     && target == BundleTarget::Client
                     && build_hooks.host_count() == 0
                 {
-                    incremental.and_then(|cache| {
-                        if cache.check_freshness(dep_path, &raw_source) != FreshnessStatus::Fresh {
-                            return None;
-                        }
-                        let paths = cache.cached_deps(dep_path)?.to_vec();
-                        let aliases = cache.cached_aliases(dep_path)?.clone();
-                        cache.record_edge_hit();
-                        Some(ResolvedDependencies { paths, aliases })
-                    })
+                    incremental.zip(resolver_configuration.as_deref()).and_then(
+                        |(cache, configuration)| {
+                            let edges =
+                                cache.reusable_edges(dep_path, &raw_source, configuration)?;
+                            cache.record_edge_hit();
+                            Some(ResolvedDependencies {
+                                paths: edges.deps,
+                                aliases: edges.aliases,
+                                missed_probes: edges.missed_probes,
+                            })
+                        },
+                    )
                 } else {
                     None
                 };
@@ -2135,12 +2216,17 @@ pub(crate) fn resolve_graph_with_incremental(
                 if target == BundleTarget::Client
                     && build_hooks.host_count() == 0
                     && let Some(incremental) = incremental
+                    && let Some(configuration) = resolver_configuration.as_deref()
                 {
-                    incremental.record_module(
+                    incremental.record_module_edges(
                         dep_path.clone(),
                         &raw_source,
-                        dependencies.paths.clone(),
-                        dependencies.aliases.clone(),
+                        crate::incremental::ReusableEdges {
+                            deps: dependencies.paths.clone(),
+                            aliases: dependencies.aliases.clone(),
+                            missed_probes: dependencies.missed_probes.clone(),
+                        },
+                        configuration,
                     );
                 }
 
@@ -2255,8 +2341,40 @@ fn collect_deps_cached(
     )
 }
 
+/// Scan and resolve, recording every path the resolution missed alongside the
+/// answer — see [`ResolvedDependencies::missed_probes`].
 #[allow(clippy::too_many_arguments)]
 fn collect_deps_uncached(
+    source: &str,
+    extension: &str,
+    base_dir: &Path,
+    project_root: &Path,
+    tsconfig: &TsConfigPaths,
+    cache: &ResolveGraphCache,
+    build_hooks: &BuildHookPipeline,
+    target: BundleTarget,
+    jsx_runtime: JsxRuntime,
+) -> Result<ResolvedDependencies> {
+    let (dependencies, missed_probes) = probe_log::recording(|| {
+        scan_and_resolve_dependencies(
+            source,
+            extension,
+            base_dir,
+            project_root,
+            tsconfig,
+            cache,
+            build_hooks,
+            target,
+            jsx_runtime,
+        )
+    });
+    let mut dependencies = dependencies?;
+    dependencies.missed_probes = missed_probes;
+    Ok(dependencies)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_and_resolve_dependencies(
     source: &str,
     extension: &str,
     base_dir: &Path,
@@ -2294,6 +2412,7 @@ fn collect_deps_uncached(
     let mut dependencies = ResolvedDependencies {
         paths: Vec::with_capacity(specifiers.len()),
         aliases: BTreeMap::new(),
+        missed_probes: Vec::new(),
     };
     let base_dir_str = base_dir.to_string_lossy();
 
@@ -2316,8 +2435,12 @@ fn collect_deps_uncached(
             if let Some(cached) = cache.resolution(&base_dir_str, &specifier) {
                 cached
             } else {
-                let result = resolve_specifier(base_dir, &specifier);
-                cache.insert_resolution(&base_dir_str, &specifier, result.clone());
+                let (result, missed) =
+                    probe_log::recording(|| resolve_specifier(base_dir, &specifier));
+                for path in &missed {
+                    probe_log::missed(path);
+                }
+                cache.insert_resolution(&base_dir_str, &specifier, result.clone(), missed);
                 result
             }
         } else if specifier.starts_with('#') {
@@ -2689,11 +2812,20 @@ fn resolve_file_candidate(joined: &Path) -> Option<PathBuf> {
     // repeated the syscall on the path that succeeds — the branch could not
     // change the answer. One call per resolved module, on the hottest path in
     // the resolver.
+    //
+    // Each candidate passed over is a miss the persistent graph has to watch:
+    // it outranks whatever answers, so its appearing changes the answer.
     rewritten
         .chain(std::iter::once(joined.to_path_buf()))
         .chain(appended)
         .chain(indexed)
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| {
+            let found = candidate.is_file();
+            if !found {
+                probe_log::missed(candidate);
+            }
+            found
+        })
         .map(|candidate| ruvyxa_diagnostics::normalized_canonical_path(&candidate))
 }
 
@@ -2853,6 +2985,7 @@ mod tests {
             base,
             "./utils",
             Some(PathBuf::from("/project/src/utils.ts")),
+            Vec::new(),
         );
 
         // Now cached
@@ -2914,7 +3047,7 @@ mod tests {
         let cache = ResolveGraphCache::new();
         let base = "/project/src";
 
-        cache.insert_resolution(base, "./missing", None);
+        cache.insert_resolution(base, "./missing", None, Vec::new());
 
         let cached = cache.resolution(base, "./missing");
         assert!(cached.is_some()); // entry exists
@@ -3357,6 +3490,160 @@ mod tests {
             "the last route to record the module must not overwrite the alias map with an empty \
              one — `Some({{}})` passes the Option guard, so the next build reuses it: {persisted:?}"
         );
+    }
+
+    /// One build of `page` against the persistent graph at `cache_dir`, as a
+    /// fresh process would run it: a new resolver cache, the manifest loaded
+    /// from disk, and saved afterwards. Returns the module paths in the graph.
+    fn incremental_build(
+        root: &Path,
+        page: &Path,
+        cache_dir: &Path,
+    ) -> Result<(BTreeSet<PathBuf>, usize)> {
+        let root = ruvyxa_diagnostics::normalized_canonical_path(root);
+        let incremental = IncrementalGraphCache::at_dir(cache_dir, "test", true);
+        let modules = resolve_graph_with_incremental(
+            &virtual_entry_for(page),
+            "ruvyxa:test.tsx",
+            &root,
+            &root.join("app"),
+            &ResolveGraphCache::new(),
+            &BuildHookPipeline::empty(),
+            BundleTarget::Client,
+            JsxRuntime::Classic,
+            Some(&incremental),
+        )?;
+        incremental.save().unwrap();
+        Ok((
+            modules.into_iter().map(|module| module.path).collect(),
+            incremental.edge_hits(),
+        ))
+    }
+
+    fn has_module(modules: &BTreeSet<PathBuf>, relative: &str) -> bool {
+        modules.iter().any(|path| {
+            path.to_string_lossy()
+                .replace('\\', "/")
+                .ends_with(relative)
+        })
+    }
+
+    /// A file that would have answered *before* the recorded hit must
+    /// invalidate the reused edge.
+    ///
+    /// `./lib/util` resolved to `lib/util/index.ts`; adding `lib/util.ts`
+    /// changes the answer (an appended extension outranks a directory index),
+    /// but the importer's bytes did not change, so the edge was reused and the
+    /// warm build kept the old module while a cold build took the new one.
+    #[test]
+    fn a_new_file_that_outranks_a_cached_edge_invalidates_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("app");
+        fs::create_dir_all(app.join("lib/util")).unwrap();
+        fs::write(app.join("lib/util/index.ts"), "export const label = 'OLD';").unwrap();
+        let page = app.join("page.tsx");
+        fs::write(
+            &page,
+            "import { label } from './lib/util';\nexport default label;",
+        )
+        .unwrap();
+        let cache_dir = temp.path().join(".cache");
+
+        let (cold, _) = incremental_build(temp.path(), &page, &cache_dir).unwrap();
+        assert!(has_module(&cold, "lib/util/index.ts"), "{cold:?}");
+
+        fs::write(app.join("lib/util.ts"), "export const label = 'NEW';").unwrap();
+        let (warm, _) = incremental_build(temp.path(), &page, &cache_dir).unwrap();
+        assert!(
+            has_module(&warm, "lib/util.ts") && !has_module(&warm, "lib/util/index.ts"),
+            "the warm graph must agree with a cold one: {warm:?}"
+        );
+    }
+
+    /// A reused edge whose target is gone is re-resolved, not followed into an
+    /// I/O error.
+    #[test]
+    fn a_cached_edge_whose_target_was_deleted_is_resolved_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("app");
+        fs::create_dir_all(app.join("lib")).unwrap();
+        fs::write(app.join("lib/a.ts"), "export const label = 'TS';").unwrap();
+        let page = app.join("page.tsx");
+        fs::write(
+            &page,
+            "import { label } from './lib/a';\nexport default label;",
+        )
+        .unwrap();
+        let cache_dir = temp.path().join(".cache");
+
+        incremental_build(temp.path(), &page, &cache_dir).unwrap();
+
+        // `a.tsx` ranks *after* `a.ts`, so it was never a missed probe: only
+        // the vanished target can tell the warm build to look again.
+        fs::remove_file(app.join("lib/a.ts")).unwrap();
+        fs::write(app.join("lib/a.tsx"), "export const label = 'TSX';").unwrap();
+        let (warm, _) = incremental_build(temp.path(), &page, &cache_dir)
+            .expect("a vanished edge target must be re-resolved, not read");
+        assert!(has_module(&warm, "lib/a.tsx"), "{warm:?}");
+    }
+
+    /// A `tsconfig` change re-resolves every edge, because the configuration is
+    /// part of what produced them.
+    #[test]
+    fn a_tsconfig_paths_change_invalidates_cached_edges() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("app");
+        fs::create_dir_all(app.join("lib")).unwrap();
+        fs::write(app.join("lib/one.ts"), "export const label = 'ONE';").unwrap();
+        fs::write(app.join("lib/two.ts"), "export const label = 'TWO';").unwrap();
+        let tsconfig = temp.path().join("tsconfig.json");
+        fs::write(
+            &tsconfig,
+            r#"{"compilerOptions":{"paths":{"~label":["./app/lib/one.ts"]}}}"#,
+        )
+        .unwrap();
+        let page = app.join("page.tsx");
+        fs::write(
+            &page,
+            "import { label } from '~label';\nexport default label;",
+        )
+        .unwrap();
+        let cache_dir = temp.path().join(".cache");
+
+        let (cold, _) = incremental_build(temp.path(), &page, &cache_dir).unwrap();
+        assert!(has_module(&cold, "lib/one.ts"), "{cold:?}");
+
+        fs::write(
+            &tsconfig,
+            r#"{"compilerOptions":{"paths":{"~label":["./app/lib/two.ts"]}}}"#,
+        )
+        .unwrap();
+        let (warm, _) = incremental_build(temp.path(), &page, &cache_dir).unwrap();
+        assert!(
+            has_module(&warm, "lib/two.ts") && !has_module(&warm, "lib/one.ts"),
+            "the warm graph must follow the new tsconfig: {warm:?}"
+        );
+    }
+
+    /// Nothing changed, so the edge is still reused: the checks above must not
+    /// cost the warm path its point.
+    #[test]
+    fn an_unchanged_project_still_reuses_its_edges() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("app");
+        fs::create_dir_all(app.join("lib/util")).unwrap();
+        fs::write(app.join("lib/util/index.ts"), "export const label = 'OLD';").unwrap();
+        let page = app.join("page.tsx");
+        fs::write(
+            &page,
+            "import { label } from './lib/util';\nexport default label;",
+        )
+        .unwrap();
+        let cache_dir = temp.path().join(".cache");
+
+        incremental_build(temp.path(), &page, &cache_dir).unwrap();
+        let (_, hits) = incremental_build(temp.path(), &page, &cache_dir).unwrap();
+        assert!(hits >= 2, "page and util edges are reused: {hits}");
     }
 
     /// The [`ResolveGraphCache::for_build`] snapshot skips metadata checks: a

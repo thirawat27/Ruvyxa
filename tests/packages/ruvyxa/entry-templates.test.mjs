@@ -111,6 +111,13 @@ describe('entry-templates route composition', () => {
     // across requests in a long-lived worker.
     assert.doesNotMatch(source, /__RUVYXA_ROUTES__/)
     assert.match(source, /renderToPipeableStream/)
+    // A render that never settles is aborted, on both renderers, instead of
+    // holding the request (and every request coalesced onto it) forever. The
+    // worker passes its request timeout as `renderTimeoutMs`.
+    assert.match(source, /const \{ pipe, abort \} = ReactDomServer\.renderToPipeableStream/)
+    assert.match(source, /setTimeout\(\(\) => \{\s*abort\(/)
+    assert.match(source, /signal: AbortSignal\.timeout\(__ruvyxaRenderTimeout\(ctx\)\)/)
+    assert.match(source, /ctx\?\.renderTimeoutMs/)
   })
 
   it('exports Flight only when a page module namespace is supplied', () => {

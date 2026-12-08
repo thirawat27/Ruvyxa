@@ -1246,10 +1246,15 @@ mod tests {
     /// walking up from its root — the same resolution an installed application
     /// gets. A fixture in the OS temp directory would find nothing.
     fn in_repo_project(label: &str) -> tempfile::TempDir {
-        let target = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target")
+        // `<repo>/target` is only cargo's *default* target directory; a
+        // `build.target-dir` in the user's cargo config moves the build
+        // elsewhere and leaves this path absent. It is gitignored either way,
+        // and all the fixture needs is a directory inside the repository.
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        std::fs::create_dir_all(&target).expect("create <repo>/target for the fixture");
+        let target = target
             .canonicalize()
-            .expect("the cargo target directory exists during a test run");
+            .expect("<repo>/target exists once created");
         tempfile::Builder::new()
             .prefix(&format!("ruvyxa-postcss-{label}-"))
             .tempdir_in(target)
