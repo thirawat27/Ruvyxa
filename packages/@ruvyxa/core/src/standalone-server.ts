@@ -5,6 +5,9 @@ import {
   platformDocumentStoreSource,
 } from './utils.js'
 import { publishedFilesSource } from './standalone-files.js'
+import { fetchTransport } from './standalone-fetch-transport.js'
+import { onDemandImageSource } from './standalone-images.js'
+import { renderSlotSource } from './standalone-render-slots.js'
 
 /**
  * A runtime the standalone server can be emitted for.
@@ -44,6 +47,12 @@ export interface StandaloneServerOptions {
    * @default 'node'
    */
   runtime?: StandaloneServerRuntime
+  /**
+   * Whether the deployment holds the published files beside the server.
+   * On-demand images need them, because their sources are read from disk.
+   * @default true
+   */
+  publicFiles?: boolean
 }
 
 /**
@@ -85,6 +94,7 @@ function sharedServerSource(
   runtime: StandaloneServerRuntime,
 ): string {
   const temporaryIsrCache = options.isrCache === 'tmp'
+  const images = onDemandImageSource(options)
 
   // A name nothing else on the host answers to.
   //
@@ -118,36 +128,28 @@ try {
 `
     : ''
 
-  return `import { clientAddress, createHandler, logRecord, parseTrustedProxies, prerenderRelativePath } from './serverless-handler.mjs';
+  return `// First, so application modules see the project's \`.env\` when they load.
+import './server-env.mjs';
+import { clientAddress, createHandler, logRecord, parseTrustedProxies, prerenderRelativePath } from './serverless-handler.mjs';
 import { parseByteRange } from './static-paths.mjs';
 import { projectProxy, documentCacheHandler, loadActionModule, loadRouteModule } from './route-modules.mjs';
-// The controller the render worker pool already runs on, reused rather than
-// rewritten: bounded FIFO admission is one decision, and two implementations of
-// it would be two overload behaviours for one framework.
 import { WorkerAdmissionController } from './worker-admission.mjs';
-// Imported so the directory stays deployable through any bundler that a host
-// puts in front of it, matching the serverless adapters.
-import manifest from './manifest.mjs';
+${images.imports}import manifest from './manifest.mjs';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFileSync, realpathSync, writeFileSync, mkdirSync, statSync } from 'node:fs';${temporaryIsrCache ? "\n// Only the temporary ISR cache needs one: it is what names the directory.\nimport { createHash } from 'node:crypto';" : ''}
-// Imported by specifier rather than taken from the global scope: \`process\` is a
-// global on Node and on Bun, and on Deno only under its Node compatibility
-// layer, which the specifier is what turns on.
+// A global on Node and Bun, but on Deno only through this specifier.
 import process from 'node:process';
 import os from 'node:os';
 import path from 'node:path';
 
 const runtimePolicy = ${JSON.stringify(options.runtimePolicy ?? {})};
 
-// The runtime this program was emitted for. Reported at startup because a
-// deployment that is being served by a runtime nobody expected is otherwise
-// indistinguishable from one that is.
+// The runtime this program was emitted for, reported at startup.
 const RUVYXA_RUNTIME = ${JSON.stringify(runtime)};
 
 // The message stays \`listening on\` in both formats because it is a readiness
 // signal, not prose: a supervisor, a container healthcheck script, and this
-// repository's own conformance harness all wait for those words on stdout, and
-// renaming it would leave every one of them waiting for twenty seconds and then
-// giving up.
+// repository's own conformance harness all wait for those words on stdout.
 //
 // One object per line for a collector, or the human shape for a terminal. The
 // escaping is structural in the first and applied by hand in the second, so a
@@ -163,20 +165,20 @@ ${isrCacheSetup}const publicDir = path.resolve(here, '..', 'public');
 
 ${platformDocumentStoreSource()}
 
-const handler = createHandler({
+${images.setup}const handler = createHandler({
   routes: manifest.routes,
   middleware: runtimePolicy.middleware,
   headers: runtimePolicy.headers,
   redirects: runtimePolicy.redirects,
   rewrites: runtimePolicy.rewrites,
   i18n: manifest.i18n,
-  importPage: loadRouteModule,
-  importApi: loadRouteModule,
+  importPage: loadAdmittedModule,
+  importApi: loadAdmittedModule,
   importAction: loadActionModule,
   proxy: projectProxy,
   security: runtimePolicy.security,
   logFormat: LOG_FORMAT,
-${documentCacheOptionsSource('platformReadPrerendered', 'platformWritePrerendered')}
+${images.handlerOptions}${documentCacheOptionsSource('platformReadPrerendered', 'platformWritePrerendered')}
   // The project's own not-found page, pre-rendered by the build and carried
   // inline in the manifest: an unmatched URL is answered with the page the
   // application actually wrote, on every host.
@@ -422,6 +424,20 @@ function withVaryAcceptEncoding(existing) {
 
 const port = Number(process.env.PORT || 3000);
 const host = process.env.HOST || '0.0.0.0';
+// \`localhost\` is two addresses, and a client may try either first.
+const LISTEN_HOSTS = host === 'localhost' ? ['127.0.0.1', '::1'] : [host];
+const LISTEN_URL = \`http://\${host === '0.0.0.0' ? 'localhost' : host}:\${port}\`;
+
+/** Start one listener. Only the first is required: a machine may lack IPv6. */
+function listenOn(index, start) {
+  try {
+    return start();
+  } catch (error) {
+    if (index === 0) throw error;
+    log('warn', 'address unavailable', { host: LISTEN_HOSTS[index], error: String(error) });
+    return null;
+  }
+}
 
 function positiveNumber(name, fallback) {
   const raw = Number(process.env[name]);
@@ -716,49 +732,7 @@ function overloaded(reason) {
   });
 }
 
-/**
- * Take a render slot, build the request, run the handler, and give the slot
- * back.
- *
- * The Node transport reads a request body *before* calling this, under its own
- * deadlines and its own cap on concurrent reads (\`MAX_BODY_READS\`). Reading it
- * with a slot in hand bounded the buffers, but let a client trickling its
- * upload hold a render slot with no deadline at all, since the render deadline
- * below only starts when the handler does. What is admitted is the render.
- *
- * The slot is released when the **response** exists, not when its body has
- * finished — the same boundary the render deadline uses, and for a sharper
- * reason here: a server-sent-event stream holds its body open for hours, and a
- * slot held that long would take the pool down to nothing after a handful of
- * subscribers. What is being bounded is the render, which is the part that
- * competes for the CPU.
- *
- * Only a render is admitted. A request for a published file goes through the
- * handler, which may refuse or redirect it, but takes no slot and stays answered
- * under load, so a page that is failing does not take its own stylesheet down
- * with it.
- */
-async function handleAdmitted(buildRequest, pathname, isRead, files) {
-  if (!admission || (isRead && namesPublishedFile(pathname))) {
-    return handleWithTimeout(await buildRequest(), files);
-  }
-  const admitted = await admission.acquire();
-  if (!admitted) {
-    // Either the queue is full or the server is draining. Both mean the same
-    // thing to the caller, and \`Retry-After\` is true of both. Nothing has been
-    // read off the socket yet, so refusing here costs one response and no
-    // memory.
-    return overloaded(
-      \`refused \${pathname}: \${MAX_CONCURRENT_RENDERS} renders running and \${MAX_QUEUED_RENDERS} waiting\`,
-    );
-  }
-  try {
-    return await handleWithTimeout(await buildRequest(), files);
-  } finally {
-    admission.release();
-  }
-}
-
+${renderSlotSource()}
 const RENDER_TIMED_OUT = Symbol('ruvyxa.renderTimedOut');
 
 async function handleWithTimeout(request, files) {
@@ -803,6 +777,17 @@ function onShutdownSignal(handle) {
       // this runtime and platform do not deliver that signal
     }
   }
+  // \`ruvyxa start\` holds this pipe open where it cannot become this process, so
+  // its closing means the command is gone.
+  if (process.env.RUVYXA_STOP_ON_STDIN_CLOSE === '1') {
+    let gone = false;
+    const stop = () => {
+      if (!gone) handle('ruvyxa start exited', 0);
+      gone = true;
+    };
+    // \`end\` rather than \`close\`, which Deno does not emit here.
+    process.stdin.on('end', stop).on('error', stop).resume();
+  }
 }
 
 `
@@ -821,6 +806,7 @@ function onShutdownSignal(handle) {
 function nodeTransport(): string {
   return `import { createServer } from 'node:http';
 import { createReadStream } from 'node:fs';
+import { createServer as createSocketServer } from 'node:net';
 import { Readable } from 'node:stream';
 import { constants, createDeflate, createGzip } from 'node:zlib';
 
@@ -1324,7 +1310,8 @@ function shutdown(reason, exitCode) {
     // Stop accepting new connections and wait for in-flight responses. Without
     // this a deploy kills the process outright and every request being served
     // at that moment fails in the user's browser.
-    server.close(() => {
+    const closed = listeners.map((listener) => new Promise((resolve) => listener.close(resolve)));
+    void Promise.all(closed).then(() => {
       clearTimeout(forceExit);
       log('info', 'shutdown complete');
       process.exit(exitCode);
@@ -1332,8 +1319,12 @@ function shutdown(reason, exitCode) {
 
     // Idle keep-alive sockets hold the close callback for as long as
     // keepAliveTimeout, which would make every deploy wait a full minute for
-    // connections carrying nothing. Requests in progress are unaffected.
-    if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections();
+    // connections carrying nothing. Requests in progress are unaffected, and
+    // their connections go idle as they finish, so this is asked more than once.
+    if (typeof server.closeIdleConnections === 'function') {
+      server.closeIdleConnections();
+      setInterval(() => server.closeIdleConnections(), 50).unref();
+    }
   }, DRAIN_DELAY_MS);
   stopAccepting.unref();
 }
@@ -1358,437 +1349,21 @@ process.on('uncaughtException', (error) => {
   shutdown('uncaught exception', 1);
 });
 
-server.listen(port, host, () => {
-  log('info', 'listening on', {
-    runtime: RUVYXA_RUNTIME,
-    url: \`http://\${host === '0.0.0.0' ? 'localhost' : host}:\${port}\`,
+// A second address hands its sockets to the one HTTP server, which then treats
+// them exactly like its own.
+const listeners = LISTEN_HOSTS.map((address, index) => {
+  if (index === 0) return server;
+  const sockets = createSocketServer({ allowHalfOpen: true, noDelay: true }, (socket) =>
+    server.emit('connection', socket),
+  );
+  sockets.on('error', (error) => {
+    log('warn', 'address unavailable', { host: address, error: error.message });
   });
+  return sockets.listen(port, address);
+});
+
+server.listen(port, LISTEN_HOSTS[0], () => {
+  log('info', 'listening on', { runtime: RUVYXA_RUNTIME, url: LISTEN_URL });
 });
 `
-}
-
-/**
- * The Bun and Deno transport: their native servers, which already speak
- * `Request` and `Response`.
- *
- * `createHandler` *is* a `Request` → `Response` function, so on these two
- * runtimes there is nothing to adapt: no header list to rebuild, no web stream
- * to convert into a Node stream, no body to buffer before the handler can see
- * it. The only runtime-specific piece left is turning a file and a byte range
- * into a body, which is `openStaticBody` below and nothing else.
- */
-function fetchTransport(runtime: 'bun' | 'deno'): string {
-  // Neither runtime puts the peer on the `Request` — it arrives as the handler's
-  // second argument, which is the whole reason this file never had one to weigh.
-  const peerAddress =
-    runtime === 'bun'
-      ? `// Bun hands \`fetch\` its own \`Server\`, and the peer is asked of it by request.
-function peerAddress(request, server) {
-  return server?.requestIP?.(request)?.address ?? '';
-}`
-      : `// Deno's second argument carries the connection the request arrived on.
-function peerAddress(_request, info) {
-  return info?.remoteAddr?.hostname ?? '';
-}`
-
-  const openStaticBody =
-    runtime === 'bun'
-      ? `// \`Bun.file\` hands the socket a file rather than a copy of its bytes, and a
-// slice of one is still a file. This is the path Bun optimizes, and the slice is
-// handed over *as a file* rather than as its \`.stream()\`: measured against Bun
-// 1.4.0, a sliced \`BunFile\` read through \`.text()\`, \`.bytes()\`, or as a
-// response body all give the window, while the same slice's \`.stream()\` served
-// by \`Bun.serve\` sends the whole file — a 206 whose body is the entire video,
-// which is what a seek would have played. Bun fixed that by 1.4.2, where the
-// sliced stream delivers the window, but the floor this server is written
-// against is 1.1.26, so the file is still what gets handed over.
-//
-// Bun leaves a handler's own \`content-range\` and status alone, but only while
-// the handler answers the range. When it *declines* one — \`if-range\` naming a
-// version this is no longer serving — \`Bun.serve\` applies its own range
-// handling and turns the deliberate 200 into a 206 window of the *current*
-// file. That is exactly the corrupt resumed download \`if-range\` exists to
-// prevent, reintroduced one layer below the decision.
-//
-// Measured against Bun 1.4.0 and still true on 1.4.2, a 200 carrying \`Range\`:
-// a \`BunFile\` body is ranged to 206, and so is that file's own \`.stream()\` —
-// Bun recognises its own file stream. A byte array is not ranged, but
-// buffering the file is the peak-memory failure the streaming path exists to
-// prevent. A stream Bun does not own is not ranged and still streams, so the
-// file's stream is handed over through an identity transform. Only requests
-// that actually declined a range pay for it; every other response keeps the
-// sendfile path.
-function openStaticBody(plan) {
-  const file = Bun.file(plan.file);
-  if (plan.declinedRange) return file.stream().pipeThrough(new TransformStream());
-  return plan.partial ? file.slice(plan.partial.start, plan.partial.end + 1) : file;
-}`
-      : `// A whole file is Deno's own readable, which closes its handle when the
-// response is finished or cancelled. A range is read through the Node
-// compatibility stream instead: it takes the window as arguments, where
-// \`Deno.open\` would need a seek and a limiter around a stream that does not
-// know where to stop.
-async function openStaticBody(plan) {
-  if (plan.partial) {
-    const { createReadStream } = await import('node:fs');
-    return Readable.toWeb(
-      createReadStream(plan.file, { start: plan.partial.start, end: plan.partial.end }),
-    );
-  }
-  return (await Deno.open(plan.file, { read: true })).readable;
-}`
-
-  const listen =
-    runtime === 'bun'
-      ? `// Bun retires an idle connection only when asked to: \`idleTimeout\` arrived in
-// Bun 1.1.26 defaulting to ten seconds and has defaulted to 0 — never — since
-// 1.1.27. Zero is already on the safe side of the 502 the Node transport raises
-// \`keepAliveTimeout\` to avoid, and it is what lets a long streamed response
-// stay open, so it is left alone unless an operator asks for a bound. Bun takes
-// seconds where Node takes milliseconds, and caps at 255.
-const idleSeconds = Number(process.env.RUVYXA_KEEP_ALIVE_TIMEOUT);
-const idleTimeout = Number.isFinite(idleSeconds) && idleSeconds > 0
-  ? { idleTimeout: Math.min(255, Math.max(1, Math.round(idleSeconds / 1000))) }
-  : {};
-
-const server = Bun.serve({
-  port,
-  hostname: host,
-  ...idleTimeout,
-  fetch: handleRequest,
-  // Outside \`handleRequest\`, and therefore outside the one place the security
-  // defaults are added to a handler response. The Node transport's equivalent
-  // is a \`catch\` inside a request whose \`res\` already carries them, so without
-  // this the same build answered its own 500 with seven headers on one runtime
-  // and none on another.
-  error: (error) => {
-    log('error', 'request failed', {
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return withSecurityHeaders(
-      new Response('Internal Server Error', {
-        status: 500,
-        headers: { 'content-type': 'text/plain; charset=utf-8' },
-      }),
-    );
-  },
-});
-
-// Stop accepting, let in-flight responses finish, and leave. \`stop(false)\`
-// is the draining form; \`stop(true)\` would cut open responses off, which is
-// the failure a graceful shutdown exists to prevent.
-function closeServer() {
-  return server.stop(false);
-}`
-      : `const server = Deno.serve(
-  {
-    port,
-    hostname: host,
-    onListen: ({ hostname, port: boundPort }) => {
-      log('info', 'listening on', {
-        runtime: RUVYXA_RUNTIME,
-        url: \`http://\${hostname === '0.0.0.0' ? 'localhost' : hostname}:\${boundPort}\`,
-      });
-    },
-    // Outside \`handleRequest\`, for the reason the Bun transport's \`error\` hook
-    // gives.
-    onError: (error) => {
-      log('error', 'request failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return withSecurityHeaders(
-        new Response('Internal Server Error', {
-          status: 500,
-          headers: { 'content-type': 'text/plain; charset=utf-8' },
-        }),
-      );
-    },
-  },
-  handleRequest,
-);
-
-// Deno's shutdown already waits for in-flight responses, which is exactly the
-// drain the Node transport builds by hand.
-function closeServer() {
-  return server.shutdown();
-}`
-
-  const banner =
-    runtime === 'bun'
-      ? `log('info', 'listening on', {
-  runtime: RUVYXA_RUNTIME,
-  url: \`http://\${host === '0.0.0.0' ? 'localhost' : host}:\${port}\`,
-});
-`
-      : ''
-
-  return `import { Readable, pipeline } from 'node:stream';
-import { constants, createDeflate, createGzip } from 'node:zlib';
-
-${peerAddress}
-
-${openStaticBody}
-
-/**
- * Add the security defaults a response has not set for itself.
- *
- * Rebuilt rather than mutated, because \`Response.redirect\` produces immutable
- * headers and the handler returns one for every middleware redirect — setting a
- * header on that throws. \`Set-Cookie\` is carried across explicitly: it is the
- * one header that can legitimately appear more than once, and a session that
- * silently loses its second cookie is not a failure anyone sees in testing.
- */
-function withSecurityHeaders(response) {
-  if (!SECURITY_HEADERS_ENABLED) return response;
-  const missing = Object.entries(DEFAULT_SECURITY_HEADERS).filter(
-    ([name]) => !response.headers.has(name),
-  );
-  if (missing.length === 0) return response;
-  const setCookies = response.headers.getSetCookie?.() ?? [];
-  const headers = new Headers(response.headers);
-  for (const [name, value] of missing) headers.set(name, value);
-  if (setCookies.length > 0) {
-    headers.delete('set-cookie');
-    for (const cookie of setCookies) headers.append('set-cookie', cookie);
-  }
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
-}
-
-async function staticResponse(plan, method, headers = new Headers(plan.headers)) {
-  if (SECURITY_HEADERS_ENABLED) {
-    // Added only where the plan is silent, which is what \`applySecurityHeaders\`
-    // does on the Node transport and what \`apply_security_headers\` does on the
-    // Axum host. Setting them over the plan agreed with both only because no
-    // name collides today — a default that outranked a deliberate per-file
-    // header would have been a divergence nobody could see until the day
-    // something in \`staticResponsePlan\` set one.
-    for (const [name, value] of Object.entries(DEFAULT_SECURITY_HEADERS)) {
-      if (!headers.has(name)) headers.set(name, value);
-    }
-  }
-  // A 416 carries no body, and a HEAD asks for the headers of the body it
-  // would have received — including its \`content-length\`, which is why the
-  // plan's headers are sent unchanged rather than recomputed for an empty one.
-  if (plan.status === 416 || plan.status === 304 || method === 'HEAD') {
-    return new Response(null, { status: plan.status, headers });
-  }
-  return new Response(await openStaticBody(plan), { status: plan.status, headers });
-}
-
-/**
- * Compress a body of unknown length, sending each chunk as it arrives.
- *
- * \`CompressionStream\` has no way to flush, so it held a streamed page's shell
- * until about 16 KB had accumulated or the page was finished. \`node:zlib\` can,
- * and both runtimes implement it.
- */
-function flushedCompression(body, encoding) {
-  const options = { flush: constants.Z_SYNC_FLUSH };
-  const encoder = encoding === 'gzip' ? createGzip(options) : createDeflate(options);
-  pipeline(Readable.fromWeb(body), encoder, (error) => {
-    // A visitor who leaves closes the stream early; that is not a failure.
-    if (error && error.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
-      log('error', 'response stream failed', { error: String(error) });
-    }
-  });
-  return Readable.toWeb(encoder);
-}
-
-/**
- * Encode the body if the client asked for it and the payload is worth it.
- *
- * \`CompressionStream\` rather than a runtime-specific encoder: it is the one
- * API both Bun and Deno implement, so these two transports cannot disagree
- * about what a build compresses. The response is rebuilt because its headers
- * may be immutable — every middleware redirect is a \`Response.redirect\` —
- * and \`Set-Cookie\` is carried across by hand for the reason
- * \`withSecurityHeaders\` gives just above.
- */
-function withCompression(response, request) {
-  const contentType = response.headers.get('content-type');
-  const cacheControl = response.headers.get('cache-control');
-  if (!isCompressibleType(contentType, cacheControl)) return response;
-
-  const encoding = compressionFor(
-    response.status,
-    request.method,
-    contentType,
-    contentLengthOf(response.headers.get('content-length')),
-    response.headers.get('content-encoding'),
-    cacheControl,
-    request.headers.get('accept-encoding'),
-  );
-
-  if (!encoding) {
-    // Nothing to encode, so the headers are adjusted in place rather than by
-    // rebuilding. Constructing a new Response means taking \`response.body\`,
-    // and on Bun taking the stream of a sliced \`BunFile\` yields the whole
-    // file — which turned every range over a compressible asset into the
-    // entire asset behind a 206.
-    try {
-      response.headers.set('vary', withVaryAcceptEncoding(response.headers.get('vary')));
-    } catch {
-      // \`Response.redirect\` has immutable headers, and it carries no body for
-      // a cache to key wrong, so there is nothing lost by leaving it alone.
-    }
-    return response;
-  }
-
-  const setCookies = response.headers.getSetCookie?.() ?? [];
-  const headers = new Headers(response.headers);
-  headers.set('vary', withVaryAcceptEncoding(response.headers.get('vary')));
-  if (setCookies.length > 0) {
-    headers.delete('set-cookie');
-    for (const cookie of setCookies) headers.append('set-cookie', cookie);
-  }
-
-  // Negotiation said yes but there is nothing to encode. The rebuild still
-  // happens so \`Vary\` survives; \`content-encoding\` does not, because an
-  // empty body is not gzip.
-  if (response.body === null) {
-    return new Response(null, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
-  }
-
-  headers.set('content-encoding', encoding);
-  // Nothing knows the encoded length until the stream ends, and a stale one
-  // would truncate the response at the client.
-  headers.delete('content-length');
-  const body =
-    contentLengthOf(response.headers.get('content-length')) === null
-      ? flushedCompression(response.body, encoding)
-      : response.body.pipeThrough(new CompressionStream(encoding));
-  return new Response(body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
-}
-
-/**
- * The request as the handler is allowed to see it.
- *
- * Attributed to the peer it arrived from by \`attributeToPeer\`, which the Node
- * transport applies too. Rebuilt rather than mutated: a \`Request\` these
- * runtimes hand a fetch handler does not promise mutable headers, and only
- * \`init.headers\` is replaced, so the body is carried across untouched and
- * unread.
- */
-function admissibleRequest(request, peer) {
-  const headers = new Headers(request.headers);
-  if (!attributeToPeer(headers, peer)) return request;
-  return new Request(request, { headers });
-}
-
-async function handleRequest(request, connection) {
-  const url = new URL(request.url);
-  const isRead = request.method === 'GET' || request.method === 'HEAD';
-
-  // Ahead of everything, for the reason the Node transport gives — and through
-  // \`withSecurityHeaders\` for the reason it does not have to: the Node
-  // transport sets the defaults on \`res\` before it looks at the URL, so every
-  // path it answers carries them, while here the only two places they were
-  // added were the static and handler responses below. That left this
-  // deployment's \`/__ruvyxa/health\` without a single one of them while the
-  // identical build on Node, and the same path under \`ruvyxa start\`, carried
-  // all seven.
-  if (url.pathname === HEALTH_PATH) return withSecurityHeaders(healthResponse(request.method));
-  if (url.pathname === METRICS_PATH) {
-    const metrics = metricsResponse(request.method, request.headers.get('authorization') ?? '');
-    if (metrics) return withSecurityHeaders(metrics);
-  }
-
-  const clientFile = isRead ? clientFilePlan(url.pathname, request.headers) : null;
-  if (clientFile) return withCompression(await staticResponse(clientFile, request.method), request);
-
-  // The request goes to the handler as it arrived, attributed to its peer
-  // rather than to a forwarded identity nothing in front of this server
-  // vouched for. Its own \`security.apiLimit\`
-  // check reads \`content-length\` and answers 413 before a body is consumed,
-  // so there is nothing for this transport to buffer or bound — the Node one
-  // buffers only because \`node:http\` gave it a stream and not a \`Request\`.
-  const files = publishedFiles();
-  const response = await handleAdmitted(
-    () => admissibleRequest(request, peerAddress(request, connection)),
-    url.pathname,
-    isRead,
-    files,
-  );
-  if (files.plan) {
-    const headers = new Headers(response.headers);
-    return withCompression(await staticResponse(files.plan, request.method, headers), request);
-  }
-  return withCompression(withSecurityHeaders(response), request);
-}
-
-${listen}
-
-let shuttingDown = false;
-
-async function shutdown(reason, exitCode) {
-  // A second signal means now. An operator pressing Ctrl-C twice, or a platform
-  // escalating, must not be held for a window that exists for a load balancer.
-  if (shuttingDown) {
-    log('warn', 'shutdown forced', { reason });
-    process.exit(exitCode);
-  }
-  shuttingDown = true;
-  log('info', 'draining connections', { reason, delay_ms: DRAIN_DELAY_MS });
-
-  // A request that never finishes must not outlive the platform's own grace
-  // period, or the process is SIGKILLed and the drain was pointless.
-  const forceExit = setTimeout(() => {
-    log('error', 'drain timed out', { detail: 'exiting with requests still open' });
-    process.exit(exitCode);
-  }, SHUTDOWN_GRACE_MS);
-  if (typeof forceExit?.unref === 'function') forceExit.unref();
-
-  // Still listening, and still answering, for this window: the readiness probe
-  // reads 503 and stops routing here before the socket goes away.
-  if (DRAIN_DELAY_MS > 0) {
-    await new Promise((resolve) => setTimeout(resolve, DRAIN_DELAY_MS));
-  }
-  // A request parked in the queue during a drain would wait for a slot this
-  // process is about to stop handing out. Settling them refuses them instead,
-  // which is an answer the caller can retry against the next instance.
-  admission?.close();
-
-  try {
-    await closeServer();
-  } catch (error) {
-    log('error', 'shutdown failed', { error: String(error) });
-  }
-  clearTimeout(forceExit);
-  log('info', 'shutdown complete');
-  process.exit(exitCode);
-}
-
-onShutdownSignal(shutdown);
-
-// One route that rejects outside the request's own try/catch would otherwise
-// terminate the process and take every other in-flight request down with it. A
-// single bad request must not be able to do that, so this is reported and the
-// server keeps serving.
-process.on('unhandledRejection', (reason) => {
-  log('error', 'unhandled promise rejection', { reason: String(reason) });
-});
-
-// An uncaught exception is different: the process state after it is undefined,
-// so continuing to serve from it is not trustworthy. Drain what is in flight,
-// then leave with a non-zero code so the supervisor restarts a clean process.
-process.on('uncaughtException', (error) => {
-  log('error', 'uncaught exception', {
-    error: error instanceof Error ? error.message : String(error),
-  });
-  void shutdown('uncaught exception', 1);
-});
-
-${banner}`
 }

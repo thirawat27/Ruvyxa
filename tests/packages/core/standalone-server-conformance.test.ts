@@ -22,9 +22,9 @@ import { pathToFileURL } from 'node:url'
 import { repoPath } from '../../repo-root.js'
 import { standaloneServerSource } from '../../../packages/@ruvyxa/core/dist/standalone-server.js'
 
-const { HANDLER_RUNTIME_FILES } = (await import(
-  pathToFileURL(repoPath('packages/ruvyxa/runtime/serverless-handler.mjs')).href
-)) as { HANDLER_RUNTIME_FILES: readonly string[] }
+const { runtimeFilesFor } = (await import(
+  pathToFileURL(repoPath('packages/ruvyxa/runtime/deployment-files.mjs')).href
+)) as { runtimeFilesFor: (entrySource: string) => string[] }
 
 /**
  * The bytes `public/clip.mp4` is written with. Ranges are asserted against the
@@ -109,10 +109,6 @@ function stageDeployment(
   mkdirSync(server, { recursive: true })
   mkdirSync(path.join(publicDir, '__ruvyxa', 'client'), { recursive: true })
 
-  for (const file of HANDLER_RUNTIME_FILES) {
-    cpSync(repoPath('packages/ruvyxa/runtime', file), path.join(server, file))
-  }
-
   const security: Record<string, unknown> = {}
   if (!securityHeaders) security.headers = false
   if (trustedProxyIps) security.trustedProxyIps = trustedProxyIps
@@ -120,11 +116,11 @@ function stageDeployment(
   const runtimePolicy: Record<string, unknown> = { ...policy }
   if (Object.keys(security).length > 0) runtimePolicy.security = security
   if (rewrites) runtimePolicy.rewrites = rewrites
-  writeFileSync(
-    path.join(server, 'index.mjs'),
-    standaloneServerSource({ runtime, runtimePolicy }),
-    'utf8',
-  )
+  const serverSource = standaloneServerSource({ runtime, runtimePolicy })
+  writeFileSync(path.join(server, 'index.mjs'), serverSource, 'utf8')
+  for (const file of runtimeFilesFor(serverSource)) {
+    cpSync(repoPath('packages/ruvyxa/runtime', file), path.join(server, file))
+  }
   writeFileSync(
     path.join(server, 'manifest.mjs'),
     'export default ' +
@@ -351,6 +347,11 @@ async function startProcessServer(
 
   const deadline = Date.now() + 20_000
   while (!output.includes('listening on')) {
+    // Another test file was handed the same port after this one let go of it.
+    if (output.includes('EADDRINUSE')) {
+      child.kill()
+      return startProcessServer(executable, args, server, extraEnv, { drainable })
+    }
     if (child.exitCode !== null) {
       throw new Error(`the standalone server exited before listening:\n${output}`)
     }
@@ -1386,14 +1387,16 @@ describe('generated standalone server temporary ISR cache', () => {
   function stageTmpIsrDeployment(server: string, buildId: string): void {
     mkdirSync(server, { recursive: true })
     mkdirSync(path.resolve(server, '..', 'public'), { recursive: true })
-    for (const file of HANDLER_RUNTIME_FILES) {
+    const source = standaloneServerSource({
+      runtime: 'node',
+      isrCache: 'tmp',
+      buildId,
+      runtimePolicy: {},
+    })
+    writeFileSync(path.join(server, 'index.mjs'), source, 'utf8')
+    for (const file of runtimeFilesFor(source)) {
       cpSync(repoPath('packages/ruvyxa/runtime', file), path.join(server, file))
     }
-    writeFileSync(
-      path.join(server, 'index.mjs'),
-      standaloneServerSource({ runtime: 'node', isrCache: 'tmp', buildId, runtimePolicy: {} }),
-      'utf8',
-    )
     writeFileSync(
       path.join(server, 'manifest.mjs'),
       'export default ' +

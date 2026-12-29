@@ -254,8 +254,20 @@ describe('serverless handler dynamic image bounds', () => {
       'ruvyxa build stopped publishing image.quality, so every deployment falls back to the constant',
     )
 
+    const standaloneImages = readFileSync(
+      path.join(workspaceRoot, 'packages/@ruvyxa/core/src/standalone-images.ts'),
+      'utf8',
+    )
     for (const { name } of adaptersServingImages()) {
       const source = adapterSource(name)
+      if (source.includes('standaloneServerSource(')) {
+        // The server is generated in core, once for all of these.
+        assert.match(
+          standaloneImages,
+          /optimizeImage,\n\s*imageQuality: runtimePolicy\.image\.quality/,
+        )
+        continue
+      }
       const optimizers = source.match(/optimizeImage: runtimePolicy\.image\?\.onDemand/g) ?? []
       const forwarded = source.match(/imageQuality: runtimePolicy\.image\?\.quality/g) ?? []
       assert.equal(
@@ -282,7 +294,10 @@ describe('serverless handler dynamic image bounds', () => {
         `adapter ${adapter.name} must declare onDemandImages`,
       )
       const source = adapterSource(adapter.name)
-      const passesOptimizer = source.includes('optimizeImage: runtimePolicy.image?.onDemand')
+      // The standalone server resizes by itself, from the published files.
+      const passesOptimizer =
+        source.includes('optimizeImage: runtimePolicy.image?.onDemand') ||
+        (source.includes('standaloneServerSource(') && !source.includes('publicFiles: false'))
       assert.equal(
         adapter.onDemandImages,
         passesOptimizer,

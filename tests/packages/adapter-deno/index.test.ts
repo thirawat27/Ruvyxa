@@ -53,7 +53,7 @@ describe('deno', () => {
     assert.doesNotMatch(source, /response\.arrayBuffer\(\)/)
     // `server.shutdown()` waits for in-flight responses, which is the drain the
     // Node transport has to build by hand.
-    assert.match(source, /server\.shutdown\(\)/)
+    assert.match(source, /server\?\.shutdown\(\)/)
     assert.equal(
       output.artifacts?.find((artifact) => artifact.kind === 'static-site')?.optional,
       true,

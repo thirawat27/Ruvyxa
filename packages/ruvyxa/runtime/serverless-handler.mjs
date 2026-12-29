@@ -150,8 +150,8 @@ const MAX_IMAGE_WIDTH = 8192
  * @property {string} buildDir - Absolute path to the build output directory
  * @property {string} [basePath] - Optional base path prefix
  * @property {(routeId: string) => Promise<{render: (ctx: object) => Promise<string>, flight?: (ctx: object) => Promise<unknown>}>} importPage
- *   Import a pre-compiled page module. Adapters supply this to abstract away
- *   platform-specific module resolution.
+ *   Import a pre-compiled page module. A host out of capacity rejects with a
+ *   `RenderRefusedError`, which the page and API paths hand back to it.
  * @property {(routeId: string) => Promise<Record<string, Function>>} importApi
  *   Import a pre-compiled API route module.
  * @property {(routeId: string) => Promise<Record<string, Function>>} [importAction]
@@ -1086,22 +1086,22 @@ export function createHandler(options) {
       if (response.status !== 404) return response
       return publishedFile(request, pathname, runtimeContext, false) ?? response
     } catch (error) {
-      // A handler that read past the body cap surfaces here as a stream error.
-      // Reporting it as 413 rather than 500 keeps the answer identical to the
-      // declared-length rejection above, so a client cannot tell which of the
-      // two bounds caught it.
-      if (isBodyLimitError(error)) {
-        return textResponse(413, 'Request body is too large')
-      }
-      const message = error instanceof Error ? error.message : String(error)
-      console.error(`[ruvyxa] Error handling ${logValue(pathname)}:`, logValue(message))
-      // Log the detail server-side only: serverless is production, and the
-      // dev server likewise never exposes internal error text to clients.
-      return new Response('Internal Server Error', {
-        status: 500,
-        headers: { 'content-type': 'text/plain; charset=utf-8' },
-      })
+      return failedRequest(error, pathname)
     }
+  }
+
+  /** The answer to a request whose page or API route threw. */
+  function failedRequest(error, pathname) {
+    if (error?.name === 'RenderRefusedError') throw error // The host answers it.
+    // A handler that read past the body cap surfaces here as a stream error.
+    // Reporting it as 413 rather than 500 keeps the answer identical to the
+    // declared-length rejection above, so a client cannot tell which of the
+    // two bounds caught it.
+    if (isBodyLimitError(error)) return textResponse(413, 'Request body is too large')
+    const message = error instanceof Error ? error.message : String(error)
+    console.error(`[ruvyxa] Error handling ${logValue(pathname)}:`, logValue(message))
+    // Logged and never sent: internal error text is not for clients.
+    return textResponse(500, 'Internal Server Error')
   }
 
   async function handleApi(route, request, params) {
@@ -2060,7 +2060,7 @@ export function createHandler(options) {
     const revalidation = Promise.resolve().then(async () => {
       try {
         const began = nextRevalidationGeneration
-        const mod = await importPage(route.id)
+        const mod = await importPage(route.id, { background: true })
         // No request context on purpose: there is no visitor, so `cookies()`
         // throws rather than caching a page built from nobody's session.
         const rendered = await mod.render({ path: pathname, params: params ?? {} })

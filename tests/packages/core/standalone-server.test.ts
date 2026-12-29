@@ -196,7 +196,7 @@ describe('generated standalone server', () => {
     assert.ok(generated.includes("'SIGTERM'"), 'SIGTERM is what orchestrators send')
     assert.ok(generated.includes("'SIGINT'"), 'SIGINT is what a local operator sends')
     assert.ok(
-      generated.includes('server.close('),
+      generated.includes('listener.close('),
       'must stop accepting and wait for in-flight work',
     )
     assert.ok(

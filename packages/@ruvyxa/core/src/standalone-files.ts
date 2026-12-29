@@ -6,6 +6,8 @@ import {
   STATIC_CONTENT_TYPES,
 } from './utils.js'
 
+/** Where `<Image>` asks for a resized copy; `serverless-handler.mjs` answers it. */
+
 /**
  * The part of the standalone server that finds a published file and decides its
  * status, headers, and byte range.
@@ -294,6 +296,9 @@ function clientFilePlan(pathname, requestHeaders) {
 function publishedFiles() {
   const served = {
     plan: null,
+    // This process outlives the response, so a stale page is answered at once
+    // and its refresh, which reports its own failure, finishes behind it.
+    waitUntil() {},
     publicFile(request, pathname, exact) {
       const plan = staticResponsePlan(pathname, request.headers, exact);
       if (!plan) return null;
@@ -302,16 +307,6 @@ function publishedFiles() {
     },
   };
   return served;
-}
-
-/** Whether a read names a published file, so it needs no render slot. */
-function namesPublishedFile(pathname) {
-  if (!pathname.slice(pathname.lastIndexOf('/') + 1).includes('.')) return false;
-  try {
-    return resolveStaticFile(decodeURIComponent(pathname), true) !== null;
-  } catch {
-    return false;
-  }
 }
 `
 }
