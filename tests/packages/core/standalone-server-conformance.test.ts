@@ -2322,3 +2322,28 @@ describe('published files and the request pipeline', () => {
     })
   }
 })
+
+describe('streamed responses under compression', () => {
+  for (const runtime of runtimes) {
+    const launcher = executables[runtime]
+    if (!launcher) continue
+    it(`sends each chunk as it is produced (${runtime})`, async () => {
+      const server = stageDeployment(runtime)
+      const started = await startProcessServer(launcher.executable, launcher.args, server)
+      try {
+        const response = await started.client('/slow', { headers: { 'accept-encoding': 'gzip' } })
+        assert.equal(response.headers.get('content-encoding'), 'gzip')
+        assert.ok(response.body)
+        const reader = response.body.getReader()
+        const first = await Promise.race([
+          reader.read().then(({ value }) => new TextDecoder().decode(value)),
+          new Promise<string>((resolve) => setTimeout(() => resolve('nothing arrived'), 2_000)),
+        ])
+        assert.match(first, /first/)
+        await reader.cancel()
+      } finally {
+        await started.stop()
+      }
+    })
+  }
+})

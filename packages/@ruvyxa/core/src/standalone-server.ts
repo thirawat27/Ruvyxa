@@ -822,7 +822,7 @@ function nodeTransport(): string {
   return `import { createServer } from 'node:http';
 import { createReadStream } from 'node:fs';
 import { Readable } from 'node:stream';
-import { createDeflate, createGzip } from 'node:zlib';
+import { constants, createDeflate, createGzip } from 'node:zlib';
 
 /**
  * Insert the encoder for \`encoding\` between a body and the response.
@@ -831,9 +831,15 @@ import { createDeflate, createGzip } from 'node:zlib';
  * works in Node streams end to end, and routing a file through a web stream and
  * back is the copying the transport exists to avoid. The *decision* is shared
  * with the other two runtimes; only the mechanism is Node's.
+ *
+ * \`flush\` sends each chunk as it arrives. An encoder otherwise holds small
+ * writes until it has about 16 KB, so a streamed page's shell waited for the
+ * slowest part of the page. A file has nothing to wait for and compresses
+ * better without it.
  */
-function pipeCompressed(source, res, encoding) {
-  const encoder = encoding === 'gzip' ? createGzip() : createDeflate();
+function pipeCompressed(source, res, encoding, flush) {
+  const options = flush ? { flush: constants.Z_SYNC_FLUSH } : {};
+  const encoder = encoding === 'gzip' ? createGzip(options) : createDeflate(options);
   // The status and headers are already committed, so a failure here can only
   // become a dropped connection — but unhandled it would take the process down.
   encoder.on('error', (error) => {
@@ -927,7 +933,7 @@ function sendStatic(req, res, plan, headers = new Headers(plan.headers)) {
   // closing it stops the file descriptor and the buffering behind it.
   res.on('close', () => file.destroy());
   if (encoding) {
-    pipeCompressed(file, res, encoding);
+    pipeCompressed(file, res, encoding, false);
     return;
   }
   file.pipe(res);
@@ -1186,7 +1192,7 @@ const server = createServer(async (req, res) => {
     // navigation keeps the render running to completion for nobody.
     res.on('close', () => body.destroy());
     if (encoding) {
-      pipeCompressed(body, res, encoding);
+      pipeCompressed(body, res, encoding, true);
       return;
     }
     body.pipe(res);
@@ -1414,7 +1420,6 @@ function openStaticBody(plan) {
 async function openStaticBody(plan) {
   if (plan.partial) {
     const { createReadStream } = await import('node:fs');
-    const { Readable } = await import('node:stream');
     return Readable.toWeb(
       createReadStream(plan.file, { start: plan.partial.start, end: plan.partial.end }),
     );
@@ -1506,7 +1511,10 @@ function closeServer() {
 `
       : ''
 
-  return `${peerAddress}
+  return `import { Readable, pipeline } from 'node:stream';
+import { constants, createDeflate, createGzip } from 'node:zlib';
+
+${peerAddress}
 
 ${openStaticBody}
 
@@ -1558,6 +1566,25 @@ async function staticResponse(plan, method, headers = new Headers(plan.headers))
     return new Response(null, { status: plan.status, headers });
   }
   return new Response(await openStaticBody(plan), { status: plan.status, headers });
+}
+
+/**
+ * Compress a body of unknown length, sending each chunk as it arrives.
+ *
+ * \`CompressionStream\` has no way to flush, so it held a streamed page's shell
+ * until about 16 KB had accumulated or the page was finished. \`node:zlib\` can,
+ * and both runtimes implement it.
+ */
+function flushedCompression(body, encoding) {
+  const options = { flush: constants.Z_SYNC_FLUSH };
+  const encoder = encoding === 'gzip' ? createGzip(options) : createDeflate(options);
+  pipeline(Readable.fromWeb(body), encoder, (error) => {
+    // A visitor who leaves closes the stream early; that is not a failure.
+    if (error && error.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+      log('error', 'response stream failed', { error: String(error) });
+    }
+  });
+  return Readable.toWeb(encoder);
 }
 
 /**
@@ -1623,7 +1650,11 @@ function withCompression(response, request) {
   // Nothing knows the encoded length until the stream ends, and a stale one
   // would truncate the response at the client.
   headers.delete('content-length');
-  return new Response(response.body.pipeThrough(new CompressionStream(encoding)), {
+  const body =
+    contentLengthOf(response.headers.get('content-length')) === null
+      ? flushedCompression(response.body, encoding)
+      : response.body.pipeThrough(new CompressionStream(encoding));
+  return new Response(body, {
     status: response.status,
     statusText: response.statusText,
     headers,
