@@ -4,6 +4,8 @@
 
 ### Removed
 
+- **`ruvyxa adds auth`:** the scaffold imported `@ruvyxa/auth`. `form`, `data-table`, and `axum`
+  stay.
 - **`@ruvyxa/database`:** call your ORM or driver from a server module. `requireDatabaseEnv()`
   becomes a check in `register()`. Importing the 1.x package from client code is still refused.
 - **`@ruvyxa/testing`:** an action or a loader is a function a unit test calls directly, passing the

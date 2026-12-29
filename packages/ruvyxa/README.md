@@ -67,7 +67,6 @@ npm run routes:json                # Machine-readable route tree
 npm run analyze:html               # Interactive self-contained bundle report
 npm run adds -- form              # Scaffold form + validated Server Action
 npm run adds -- data-table        # Scaffold a typed client data table
-npm run adds -- auth              # Scaffold an @ruvyxa/auth flow
 npm run doctor                    # Check project health and environment
 npm run trace -- <path>           # Inspect route matching
 npm run bench                     # Benchmark discovery, validation, builds

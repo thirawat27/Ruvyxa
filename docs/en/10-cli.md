@@ -36,28 +36,25 @@ order and Deno permission model.
 
 ## Scaffold a starter feature with `adds`
 
-`adds` accepts one or more of exactly `form`, `data-table`, `auth`, and `axum`. The three
-application scaffolds write below the configured `appDir` (normally `app/`), not beside
-`package.json`; `axum` is the exception, because a Cargo manifest belongs at the project root. Use
-the generated `adds` npm script: its plural name distinguishes this scaffold from package-install
-commands such as `npm add`.
+`adds` accepts one or more of exactly `form`, `data-table`, and `axum`. The two application
+scaffolds write below the configured `appDir` (normally `app/`), not beside `package.json`; `axum`
+is the exception, because a Cargo manifest belongs at the project root. Use the generated `adds` npm
+script: its plural name distinguishes this scaffold from package-install commands such as `npm add`.
 
 ```bash
 npm run adds -- form
 npm run adds -- data-table
-npm run adds -- auth
 npm run adds -- axum
 
 # Add independent examples in one operation.
-npm run adds -- form data-table auth
+npm run adds -- form data-table
 ```
 
-| Scaffold     | Created files                                                                         | What it demonstrates                                                                                           | What you must supply before production                                                                                |
-| ------------ | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `form`       | `app/form-example/page.tsx`, `app/form-example/action.ts`                             | A native POST form, server-side email/message validation, an action handler, and `invalidate('contacts')`.     | Replace the example action with your persistence, authorization, anti-abuse controls, and success/error UX.           |
-| `data-table` | `app/_components/ruvyxa/data-table.tsx`                                               | A generic client component with text filtering, click-to-sort columns, a row key, and optional cell renderers. | Provide real rows and columns; add pagination, server filtering, authorization, and mutations if your app needs them. |
-| `auth`       | `app/_server/auth.ts`, `app/__ruvyxa/auth/[...path]/route.ts`, `app/sign-in/page.tsx` | Credentials sign-in UI, GET/POST auth route, and a development-only in-memory auth/rate-limit store.           | Install `@ruvyxa/auth`, set the required environment values, and replace demo credentials and memory stores.          |
-| `axum`       | `Cargo.toml`, `src/main.rs` (project root)                                            | A Rust binary that serves the static build and its own `/api/health` route from one port.                      | Build with `@ruvyxa/adapter-static`, write your API routes in Rust, and deploy the binary with the publish directory. |
+| Scaffold     | Created files                                             | What it demonstrates                                                                                           | What you must supply before production                                                                                |
+| ------------ | --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `form`       | `app/form-example/page.tsx`, `app/form-example/action.ts` | A native POST form, server-side email/message validation, an action handler, and `invalidate('contacts')`.     | Replace the example action with your persistence, authorization, anti-abuse controls, and success/error UX.           |
+| `data-table` | `app/_components/ruvyxa/data-table.tsx`                   | A generic client component with text filtering, click-to-sort columns, a row key, and optional cell renderers. | Provide real rows and columns; add pagination, server filtering, authorization, and mutations if your app needs them. |
+| `axum`       | `Cargo.toml`, `src/main.rs` (project root)                | A Rust binary that serves the static build and its own `/api/health` route from one port.                      | Build with `@ruvyxa/adapter-static`, write your API routes in Rust, and deploy the binary with the publish directory. |
 
 ### Form: what the generated action accepts
 
@@ -96,31 +93,6 @@ export default function UsersPage() {
   return <DataTable rows={rows} columns={columns} rowKey="id" />
 }
 ```
-
-### Auth: make the scaffold safe to run
-
-After adding auth, install its package and register the generated runtime with your configuration.
-The scaffold itself does **not** install a package or edit `ruvyxa.config.ts`.
-
-```bash
-npm install @ruvyxa/auth
-```
-
-The scaffolded `app/__ruvyxa/auth/[...path]/route.ts` mounts the endpoints by re-exporting
-`auth.handlers`; nothing in `ruvyxa.config.ts` changes.
-
-```dotenv
-# .env — never commit these values
-RUVYXA_AUTH_SECRET=replace-with-a-secret-of-at-least-32-characters
-RUVYXA_AUTH_ORIGIN=https://app.example.com
-RUVYXA_DEMO_USER=demo@example.com
-RUVYXA_DEMO_PASSWORD=replace-this-demo-password
-```
-
-The generated credentials provider accepts only the email/password values above. It is a runnable
-demonstration, not a user database or password-hashing system. Before a production build, replace
-the development-only memory auth and rate-limit stores with `redisAuthStore`/`redisRateLimitStore`
-or another durable atomic implementation; otherwise the auth package fails closed with `RUV3105`.
 
 ### Axum: one binary for the site and the API
 

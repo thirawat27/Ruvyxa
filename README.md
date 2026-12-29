@@ -281,8 +281,8 @@ project is in your world at all. The rest of this section is the feature catalog
 - **`analyze`** — human, JSON, SARIF 2.1.0, or a self-contained interactive HTML validation report
   for routes, imports, and server/client boundaries (`--format sarif --output reports/ruvyxa.sarif`;
   `--html`).
-- **`adds`** — scaffold an additive, framework-native `form`, `data-table`, or `auth` flow, or an
-  `axum` host: a `Cargo.toml` and `src/main.rs` that serve the static build from a Rust binary.
+- **`adds`** — scaffold an additive, framework-native `form` or `data-table` flow, or an `axum`
+  host: a `Cargo.toml` and `src/main.rs` that serve the static build from a Rust binary.
 - **`doctor`** — project health plus deploy-target inspection: adapter runtime, platform,
   capabilities, and every route unsupported by the selected adapter (`--json` for CI).
 - **`bench`** — benchmark route discovery, analysis, validation, and production builds.
@@ -727,7 +727,7 @@ Fourteen commands. Project commands accept `--root <dir>` (default `.`) and
 | `ruvyxa preview`       | Preview an existing production build locally (same server as `start`)           | `--host`, `--port`                                                     |
 | `ruvyxa routes`        | Print the discovered route table                                                | `--json`                                                               |
 | `ruvyxa analyze`       | Validate routes, imports, and server/client boundaries                          | `--format auto\|human\|json\|sarif\|html`, `--output`, `--html`        |
-| `ruvyxa adds <flow…>`  | Scaffold a `form`, `data-table`, or `auth` flow                                 | `--force`                                                              |
+| `ruvyxa adds <flow…>`  | Scaffold a `form`, `data-table`, or `axum` host                                 | `--force`                                                              |
 | `ruvyxa doctor`        | Project health plus deploy-target inspection                                    | `--target`, `--adapter`, `--json`                                      |
 | `ruvyxa trace <route>` | Inspect one route manifest entry                                                | —                                                                      |
 | `ruvyxa bench`         | Benchmark route discovery, analysis, validation, and production builds          | `--runtime`, `--samples <n>` (default 3), `--json`, `--baseline`       |

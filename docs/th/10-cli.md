@@ -34,27 +34,25 @@ project command ที่รัน JavaScript รับ `--runtime node|bun|deno
 
 ## Scaffold starter feature ด้วย `adds`
 
-`adds` รับได้หนึ่งตัวหรือหลายตัวจาก `form`, `data-table`, `auth` และ `axum` เท่านั้น scaffold
-ฝั่งแอปสามตัวเขียนไฟล์ใต้ `appDir` ที่ตั้งค่าไว้ (โดยทั่วไปคือ `app/`) ไม่ใช่ข้าง `package.json` ส่วน `axum` เป็นข้อยกเว้น
-เพราะ Cargo manifest ต้องอยู่ที่ root ของ project ให้เรียกผ่าน npm script `adds` ที่ starter สร้างไว้
-ชื่อพหูพจน์ช่วยแยก scaffold นี้ออกจากคำสั่งติดตั้ง package อย่าง `npm add`
+`adds` รับได้หนึ่งตัวหรือหลายตัวจาก `form`, `data-table` และ `axum` เท่านั้น scaffold ฝั่งแอปสองตัวเขียนไฟล์ใต้
+`appDir` ที่ตั้งค่าไว้ (โดยทั่วไปคือ `app/`) ไม่ใช่ข้าง `package.json` ส่วน `axum` เป็นข้อยกเว้น เพราะ Cargo
+manifest ต้องอยู่ที่ root ของ project ให้เรียกผ่าน npm script `adds` ที่ starter สร้างไว้ ชื่อพหูพจน์ช่วยแยก scaffold
+นี้ออกจากคำสั่งติดตั้ง package อย่าง `npm add`
 
 ```bash
 npm run adds -- form
 npm run adds -- data-table
-npm run adds -- auth
 npm run adds -- axum
 
 # เพิ่มตัวอย่างที่เป็นอิสระต่อกันในครั้งเดียว
-npm run adds -- form data-table auth
+npm run adds -- form data-table
 ```
 
-| Scaffold     | ไฟล์ที่สร้าง                                                                              | สิ่งที่แสดงให้เห็น                                                                                                  | สิ่งที่ต้องเติมก่อน production                                                                             |
-| ------------ | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `form`       | `app/form-example/page.tsx`, `app/form-example/action.ts`                             | native POST form, การ validate email/message ฝั่ง server, action handler และ `invalidate('contacts')`           | แทน action ตัวอย่างด้วย persistence, authorization, anti-abuse control และ success/error UX ของคุณ      |
-| `data-table` | `app/_components/ruvyxa/data-table.tsx`                                               | generic client component ที่ filter ข้อความ, click เพื่อ sort column, ระบุ row key และ custom cell renderer ได้      | ส่ง row/column จริงเข้าไป; เพิ่ม pagination, server filtering, authorization และ mutation เมื่อแอปต้องใช้    |
-| `auth`       | `app/_server/auth.ts`, `app/__ruvyxa/auth/[...path]/route.ts`, `app/sign-in/page.tsx` | UI credentials sign-in, auth route สำหรับ GET/POST และ in-memory auth/rate-limit store สำหรับ development เท่านั้น | ติดตั้ง `@ruvyxa/auth`, ตั้ง environment ที่ต้องใช้ และแทน demo credential กับ memory store                   |
-| `axum`       | `Cargo.toml`, `src/main.rs` (root ของ project)                                        | Rust binary ที่ serve static build และ route `/api/health` ของตัวเองจาก port เดียว                                | build ด้วย `@ruvyxa/adapter-static` เขียน API route เป็น Rust แล้ว deploy binary พร้อม publish directory |
+| Scaffold     | ไฟล์ที่สร้าง                                                  | สิ่งที่แสดงให้เห็น                                                                                             | สิ่งที่ต้องเติมก่อน production                                                                             |
+| ------------ | --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `form`       | `app/form-example/page.tsx`, `app/form-example/action.ts` | native POST form, การ validate email/message ฝั่ง server, action handler และ `invalidate('contacts')`      | แทน action ตัวอย่างด้วย persistence, authorization, anti-abuse control และ success/error UX ของคุณ      |
+| `data-table` | `app/_components/ruvyxa/data-table.tsx`                   | generic client component ที่ filter ข้อความ, click เพื่อ sort column, ระบุ row key และ custom cell renderer ได้ | ส่ง row/column จริงเข้าไป; เพิ่ม pagination, server filtering, authorization และ mutation เมื่อแอปต้องใช้    |
+| `axum`       | `Cargo.toml`, `src/main.rs` (root ของ project)            | Rust binary ที่ serve static build และ route `/api/health` ของตัวเองจาก port เดียว                           | build ด้วย `@ruvyxa/adapter-static` เขียน API route เป็น Rust แล้ว deploy binary พร้อม publish directory |
 
 ### Form: action ที่สร้างรับค่าอะไร
 
@@ -93,31 +91,6 @@ export default function UsersPage() {
   return <DataTable rows={rows} columns={columns} rowKey="id" />
 }
 ```
-
-### Auth: ทำให้ scaffold ปลอดภัยก่อนใช้งาน
-
-หลังเพิ่ม auth ให้ติดตั้ง package และ register runtime ที่สร้างใน configuration scaffold เอง **ไม่ได้** ติดตั้ง
-package หรือแก้ `ruvyxa.config.ts` ให้
-
-```bash
-npm install @ruvyxa/auth
-```
-
-`app/__ruvyxa/auth/[...path]/route.ts` ที่ scaffold ให้ mount endpoint ด้วยการ re-export
-`auth.handlers`; ไม่มีอะไรใน `ruvyxa.config.ts` ต้องเปลี่ยน
-
-```dotenv
-# .env — ห้าม commit ค่าเหล่านี้
-RUVYXA_AUTH_SECRET=replace-with-a-secret-of-at-least-32-characters
-RUVYXA_AUTH_ORIGIN=https://app.example.com
-RUVYXA_DEMO_USER=demo@example.com
-RUVYXA_DEMO_PASSWORD=replace-this-demo-password
-```
-
-credentials provider ที่สร้างยอมรับเฉพาะ email/password ที่ตั้งข้างบน เป็นตัวอย่างที่รันได้ ไม่ใช่ user database
-หรือระบบ hash password ก่อน production build ให้แทน in-memory auth/rate-limit store สำหรับ development
-ด้วย `redisAuthStore`/`redisRateLimitStore` หรือ durable atomic implementation อื่น มิฉะนั้น auth package
-จะ fail closed ด้วย `RUV3105`
 
 ### Axum: binary เดียวสำหรับ site และ API
 

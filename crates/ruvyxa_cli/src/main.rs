@@ -212,7 +212,6 @@ struct AddArgs {
 enum AddTemplate {
     Form,
     DataTable,
-    Auth,
     /// A Rust binary serving the static build and its own API from one port.
     Axum,
 }

@@ -210,7 +210,7 @@ The `blog`, `crud`, and `api` starters add their own routes on top of this shape
 | `ruvyxa preview`     | Preview an existing production build locally                  |
 | `ruvyxa routes`      | Print route table (`--json` emits its manifest)               |
 | `ruvyxa analyze`     | Validate routes/imports/boundaries; can emit interactive HTML |
-| `ruvyxa adds`        | Scaffold a form, data table, or authentication flow           |
+| `ruvyxa adds`        | Scaffold a form, a data table, or an axum host                |
 | `ruvyxa doctor`      | Check environment and project setup                           |
 | `ruvyxa clean`       | Remove generated Ruvyxa build output                          |
 | `ruvyxa trace`       | Inspect one route manifest entry by path                      |
@@ -474,7 +474,7 @@ in a sibling module, and the modules reach each other through crate-root re-expo
 | `prerender`                                        | static HTML generation, job planning, path safety                                |
 | `artifact_cache`                                   | content-addressed caching of every build artifact                                |
 | `worker`                                           | the build-owned project worker session (MDX, React compiler, content engine)     |
-| `add`                                              | the `adds` command's form, data-table, and authentication scaffolding            |
+| `add`                                              | the `adds` command's form, data-table, and axum scaffolding                      |
 | `config`                                           | `ruvyxa.config.*` loading and validation                                         |
 | `runtime_config`                                   | args + config → `ServerConfig`, adapter and runtime selection                    |
 | `cli_args`                                         | argument spelling normalization                                                  |
