@@ -194,18 +194,18 @@ function visible({ headers, body }) {
   )
 }
 
-/** Repeated, because removing one element can join the text around it into another. */
+/** What lies outside the elements each host links, read once from left to right as a browser does. */
 function withoutAssets(html) {
-  let text = html
-  let previous
-  do {
-    previous = text
-    text = text
-      .replace(/<script\b[\s\S]*?<\/script\b[^>]*>/gi, '')
-      .replace(/<style\b[\s\S]*?<\/style\b[^>]*>/gi, '')
-      .replace(/<link\b[^>]*>/gi, '')
-  } while (text !== previous)
-  return text
+  const assets =
+    /<(?:script\b[\s\S]*?<\/script\b[^>]*|style\b[\s\S]*?<\/style\b[^>]*|link\b[^>]*)>/gi
+  const kept = []
+  let end = 0
+  for (const asset of html.matchAll(assets)) {
+    kept.push(html.slice(end, asset.index))
+    end = asset.index + asset[0].length
+  }
+  kept.push(html.slice(end))
+  return kept.join('')
 }
 
 async function ready(port) {
