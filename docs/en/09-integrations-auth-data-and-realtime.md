@@ -67,25 +67,10 @@ export const auth = createAuth({
 
 ## Database
 
-`@ruvyxa/database` is a typed normalized-operation layer, not an ORM migration system.
-`createDatabase<TSchema>(adapter)` creates model delegates for `findMany`, `findFirst`,
-`findUnique`, `create`, `createMany`, `update`, `updateMany`, `delete`, `deleteMany`, and `count`.
-It supplies `prismaAdapter`, `dynamoAdapter`, and `defineDatabaseAdapter`; adapter errors use
-`RUV3001`–`RUV3003`.
-
-```ts
-import { createDatabase, defineDatabaseAdapter } from '@ruvyxa/database'
-const adapter = defineDatabaseAdapter({
-  name: 'example',
-  execute: async (operation) => {
-    throw new Error(`implement ${operation.kind}`)
-  },
-})
-const db = createDatabase<{ todo: { id: string; title: string } }>(adapter)
-```
-
-The framework does not ship a database server, migration engine, or backup service. Those remain
-application/infrastructure responsibilities.
+Ruvyxa ships no database layer. Call your ORM or driver from a module that starts with
+`import 'server-only'`, and check its environment in `register()`; see
+[recipe 8](21-practical-recipes.md#8-add-release-controls-that-fail-early). Migrations and backups
+are your application's.
 
 ## Realtime and adapters
 

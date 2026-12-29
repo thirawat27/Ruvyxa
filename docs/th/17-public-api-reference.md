@@ -107,7 +107,6 @@ React tree เช่น custom server หรือ adapter
 | Package             | Integration ที่ export                                                                                                                |
 | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `@ruvyxa/auth`      | `createAuth` (มี `handlers` สำหรับ `route.ts`), provider, store, client entry point, auth type/error และ `forwardedClientIp(request)` |
-| `@ruvyxa/database`  | `createDatabase`, `requireDatabaseEnv`, operation/type, `prismaAdapter`, `dynamoAdapter`, `defineDatabaseAdapter`                   |
 | `@ruvyxa/realtime`  | type `RealtimeConfig`/`CollabConfig`; `client` export `createRealtimeClient`, `collab` และ `react` คือ room client                   |
 | `@ruvyxa/adapter-*` | typed build adapter package                                                                                                         |
 

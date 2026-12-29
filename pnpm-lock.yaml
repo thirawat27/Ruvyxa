@@ -467,12 +467,6 @@ importers:
 
   packages/@ruvyxa/core: {}
 
-  packages/@ruvyxa/database:
-    devDependencies:
-      '@types/node':
-        specifier: 24.19.4
-        version: 24.19.4
-
   packages/@ruvyxa/react:
     dependencies:
       '@ruvyxa/core':

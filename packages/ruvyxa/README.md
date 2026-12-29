@@ -202,10 +202,10 @@ Anything that used to generate a file is a `route.ts` under `app/`; startup work
 
 ## Content engine and state packages
 
-For production stateful features, Ruvyxa also ships `@ruvyxa/database`, `@ruvyxa/auth`, and
-`@ruvyxa/realtime`. Database and auth use explicit durable adapters rather than process-global
-state. Native realtime is action-driven and served by the Axum host; every adapter build reports
-`RUV2205` because no build artifact serves the socket.
+For production stateful features, Ruvyxa also ships `@ruvyxa/auth` and `@ruvyxa/realtime`. Auth uses
+explicit durable adapters rather than process-global state. Native realtime is action-driven and
+served by the Axum host; every adapter build reports `RUV2205` because no build artifact serves the
+socket.
 
 `content: true` turns the content engine on: `/content.json`, the search index, the RSS feed, and
 `/llms.txt` are derived from the same Markdown/MDX graph, served live under `ruvyxa dev` and written

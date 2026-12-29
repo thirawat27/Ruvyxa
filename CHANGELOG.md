@@ -4,6 +4,8 @@
 
 ### Removed
 
+- **`@ruvyxa/database`:** call your ORM or driver from a server module. `requireDatabaseEnv()`
+  becomes a check in `register()`. Importing the 1.x package from client code is still refused.
 - **`@ruvyxa/testing`:** an action or a loader is a function a unit test calls directly, passing the
   parts of its context it cares about. The 1.x package stays on npm and does not support 2.0.
 

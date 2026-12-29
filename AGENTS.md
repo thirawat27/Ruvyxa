@@ -51,7 +51,7 @@ work in the repository.
   - `@ruvyxa/core` — primitives both the Rust host and a deployed build need: `route-match`,
     `origin-policy`, the standalone server, shared server utilities.
   - `@ruvyxa/react` — the client router, `not-found`, and the React-facing surface.
-  - `@ruvyxa/auth`, `@ruvyxa/database`, `@ruvyxa/realtime` — optional integrations.
+  - `@ruvyxa/auth`, `@ruvyxa/realtime` — optional integrations.
   - `@ruvyxa/adapter-*` — eleven deploy adapters; `@ruvyxa/cli-*` — five prebuilt CLI binaries.
 - `examples/demo/` is the broad integration fixture, and it **is** deployable — `RUV2213` is gone,
   along with the refusal of a dynamic server-components route. A failure there is usually a question

@@ -201,11 +201,8 @@ test('a write records its invalidation', async () => {
 
 ```ts
 // instrumentation.ts
-import { requireDatabaseEnv } from '@ruvyxa/database'
-
 export function register() {
-  requireDatabaseEnv(['DATABASE_URL'])
-  for (const name of ['RUVYXA_AUTH_SECRET']) {
+  for (const name of ['DATABASE_URL', 'RUVYXA_AUTH_SECRET']) {
     if (!process.env[name]?.trim()) throw new Error(`${name} is required`)
   }
 }

@@ -64,24 +64,8 @@ export const auth = createAuth({
 
 ## Database
 
-`@ruvyxa/database` เป็น typed normalized-operation layer ไม่ใช่ ORM migration system
-`createDatabase<TSchema>(adapter)` สร้าง model delegate สำหรับ `findMany`, `findFirst`, `findUnique`,
-`create`, `createMany`, `update`, `updateMany`, `delete`, `deleteMany` และ `count` มันมี
-`prismaAdapter`, `dynamoAdapter` และ `defineDatabaseAdapter`; adapter error ใช้ `RUV3001`–`RUV3003`
-
-```ts
-import { createDatabase, defineDatabaseAdapter } from '@ruvyxa/database'
-const adapter = defineDatabaseAdapter({
-  name: 'example',
-  execute: async (operation) => {
-    throw new Error(`implement ${operation.kind}`)
-  },
-})
-const db = createDatabase<{ todo: { id: string; title: string } }>(adapter)
-```
-
-framework ไม่มี database server, migration engine หรือ backup service ส่วนเหล่านี้เป็นความรับผิดชอบของ
-application/infrastructure
+Ruvyxa ไม่มีชั้นฐานข้อมูลของตัวเอง ให้เรียก ORM หรือ driver จากโมดูลที่ขึ้นต้นด้วย `import 'server-only'` และตรวจ
+environment ใน `register()` ดู[ตัวอย่างที่ 8](21-practical-recipes.md) migration และ backup เป็นหน้าที่ของแอป
 
 ## Realtime และ adapter
 

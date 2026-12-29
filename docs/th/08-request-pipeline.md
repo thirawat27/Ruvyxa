@@ -182,7 +182,7 @@ export default config({
 | `/content.json`, search index, RSS, `llms.txt` | `content: true` — ดู [Configuration](07-configuration.md#content-artifact)                      |
 | `security.txt`, feed, manifest, OpenAPI        | `app/.well-known/security.txt/route.ts`, `app/feed.xml/route.ts` และอื่น ๆ                       |
 | Health endpoint                                | `/__ruvyxa/health` บน Axum host และ standalone server หรือ `route.ts` ของคุณเอง                  |
-| Environment ที่ต้องมีตอนเริ่ม                        | `register()` ใน `instrumentation.ts`; `@ruvyxa/database` มี `requireDatabaseEnv()`              |
+| Environment ที่ต้องมีตอนเริ่ม                        | `register()` ใน `instrumentation.ts`                                                           |
 | Import alias                                   | `paths` ใน `tsconfig.json` ซึ่งทั้งสอง compiler เคารพ                                              |
 | Realtime และ collaboration socket              | `realtime: true` และ `collab: true` — ดู [การเชื่อมต่อ](09-integrations-auth-data-and-realtime.md) |
 

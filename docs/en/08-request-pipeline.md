@@ -191,7 +191,7 @@ or a config key the build already understands:
 | `/content.json`, search index, RSS, `llms.txt` | `content: true` — see [Configuration](07-configuration.md#content-artifacts)                        |
 | `security.txt`, a feed, a manifest, OpenAPI    | `app/.well-known/security.txt/route.ts`, `app/feed.xml/route.ts`, and so on                         |
 | A health endpoint                              | `/__ruvyxa/health` on the Axum host and the standalone server, or your own `route.ts`               |
-| Required environment at startup                | `register()` in `instrumentation.ts`; `@ruvyxa/database` ships `requireDatabaseEnv()`               |
+| Required environment at startup                | `register()` in `instrumentation.ts`                                                                |
 | Import aliases                                 | `paths` in `tsconfig.json`, honoured by both compilers                                              |
 | Realtime and collaboration sockets             | `realtime: true` and `collab: true` — see [Integrations](09-integrations-auth-data-and-realtime.md) |
 

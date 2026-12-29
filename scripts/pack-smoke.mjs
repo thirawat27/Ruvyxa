@@ -156,7 +156,7 @@ async function main() {
     assert(!serialized.includes('workspace:'), `${file} contains workspace protocol`)
     assert(!listing.includes('.test.'), `${file} includes test files`)
 
-    if (['@ruvyxa/auth', '@ruvyxa/database', '@ruvyxa/realtime'].includes(packageJson.name)) {
+    if (['@ruvyxa/auth', '@ruvyxa/realtime'].includes(packageJson.name)) {
       assert(listing.includes('package/dist/index.js'), `${packageJson.name} missing dist/index.js`)
       assert(
         listing.includes('package/dist/index.d.ts'),
@@ -243,7 +243,6 @@ async function main() {
   const createRuvyxaTgz = packedTarball('create-ruvyxa')
   const reactTgz = packedTarball('@ruvyxa/react')
   const authTgz = packedTarball('@ruvyxa/auth')
-  const databaseTgz = packedTarball('@ruvyxa/database')
   const realtimeTgz = packedTarball('@ruvyxa/realtime')
   const currentPlatformTgz = packedTarball(currentPlatformPackage)
 
@@ -282,7 +281,6 @@ async function main() {
     packageJson.dependencies.ruvyxa = scaffoldTarball(ruvyxaTgz)
     packageJson.dependencies['@ruvyxa/react'] = scaffoldTarball(reactTgz)
     packageJson.dependencies['@ruvyxa/auth'] = scaffoldTarball(authTgz)
-    packageJson.dependencies['@ruvyxa/database'] = scaffoldTarball(databaseTgz)
     packageJson.dependencies['@ruvyxa/realtime'] = scaffoldTarball(realtimeTgz)
     writeFileSync(packageJsonPath, JSON.stringify(packageJson, null, 2) + '\n')
     writeFileSync(`${appDir}/app/type-check.module.scss`, '.typeCheck {}\n')
@@ -293,21 +291,18 @@ async function main() {
         "import 'ruvyxa/config'",
         "import 'ruvyxa/server'",
         "import type { AuthSession } from '@ruvyxa/auth/client'",
-        "import { requireDatabaseEnv } from '@ruvyxa/database'",
         "import type { RealtimeConfig } from '@ruvyxa/realtime'",
         "import { createRealtimeClient } from '@ruvyxa/realtime/client'",
         "import type { AnswerProps, SeoProps } from '@ruvyxa/react'",
         "import styles from './type-check.module.scss'",
         'const moduleClass: string = styles.typeCheck',
         "const realtimeConfig: RealtimeConfig = { path: '/__ruvyxa/realtime' }",
-        'const requireEnv: typeof requireDatabaseEnv = requireDatabaseEnv',
         'const realtimeClient = createRealtimeClient()',
         'const authSession: AuthSession | null = null',
         "const answerProps: AnswerProps = { question: 'Is it typed?', answer: 'Yes.' }",
         "const seoProps: SeoProps = { title: 'Guide', article: { authors: [{ name: 'Ada' }] } }",
         'void moduleClass',
         'void realtimeConfig',
-        'void requireEnv',
         'void realtimeClient',
         'void authSession',
         'void answerProps',
