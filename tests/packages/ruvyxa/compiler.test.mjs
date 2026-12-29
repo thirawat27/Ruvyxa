@@ -538,6 +538,9 @@ describe('runtime compiler', () => {
     const source = `export function Counter({ count }: { count: number }) {
       return <span>{count}</span>
     }`
+    // Named external, or a React in a `node_modules` above the temporary
+    // directory is bundled and the import asserted below disappears.
+    const external = ['react', 'react/jsx-runtime', 'react/compiler-runtime']
     const baselineFile = path.join(root, 'baseline.js')
     const compiledFile = path.join(root, 'compiled.js')
     const repeatedFile = path.join(root, 'compiled-again.js')
@@ -548,6 +551,7 @@ describe('runtime compiler', () => {
       sourcefile: 'app/Counter.tsx',
       outfile: baselineFile,
       platform: 'browser',
+      external,
     })
     await compileBundleWithMetadata({
       projectRoot: root,
@@ -555,6 +559,7 @@ describe('runtime compiler', () => {
       sourcefile: 'app/Counter.tsx',
       outfile: compiledFile,
       platform: 'browser',
+      external,
       reactCompiler: true,
     })
     await compileBundleWithMetadata({
@@ -563,6 +568,7 @@ describe('runtime compiler', () => {
       sourcefile: 'app/Counter.tsx',
       outfile: repeatedFile,
       platform: 'browser',
+      external,
       reactCompiler: true,
     })
 
