@@ -186,15 +186,26 @@ function visible({ headers, body }) {
     .replace(/\b\d{1,2}:\d\d:\d\d( [AP]M)?\b/g, 'TIME')
   if (!String(headers['content-type']).includes('text/html')) return text
   return (
-    text
-      .replace(/<script\b[\s\S]*?<\/script>/g, '')
-      .replace(/<style\b[\s\S]*?<\/style>/g, '')
-      .replace(/<link\b[^>]*>/g, '')
+    withoutAssets(text)
       // React says why a boundary failed only in development.
       .replace(/<template data-(?:msg|dgst|stck)[^>]*>/g, '<template>')
       .replace(/\.[0-9a-f]{8,}\./g, '.HASH.')
       .trim()
   )
+}
+
+/** Repeated, because removing one element can join the text around it into another. */
+function withoutAssets(html) {
+  let text = html
+  let previous
+  do {
+    previous = text
+    text = text
+      .replace(/<script\b[\s\S]*?<\/script\b[^>]*>/gi, '')
+      .replace(/<style\b[\s\S]*?<\/style\b[^>]*>/gi, '')
+      .replace(/<link\b[^>]*>/gi, '')
+  } while (text !== previous)
+  return text
 }
 
 async function ready(port) {

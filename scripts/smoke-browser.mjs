@@ -133,7 +133,11 @@ async function openPage(profile) {
   const handlers = new Map()
   socket.addEventListener('message', (event) => {
     const message = JSON.parse(String(event.data))
-    if (message.id === undefined) return handlers.get(message.method)?.(message.params)
+    if (message.id === undefined) {
+      const handler = handlers.get(message.method)
+      if (typeof handler === 'function') handler(message.params)
+      return
+    }
     const { resolve, reject } = waiting.get(message.id)
     waiting.delete(message.id)
     if (message.error) reject(new Error(message.error.message))
