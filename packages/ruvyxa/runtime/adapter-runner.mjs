@@ -1,4 +1,4 @@
-import { cp, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync, writeSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
@@ -35,7 +35,8 @@ import {
   clientRegistrySource,
   mergeServerReferences,
 } from './client-references.mjs'
-import { HANDLER_RUNTIME_FILES, prerenderRelativePath } from './serverless-handler.mjs'
+import { prerenderRelativePath } from './serverless-handler.mjs'
+import { copyRuntimeFiles, linkOrCopy } from './deployment-files.mjs'
 import { actionReferenceId } from './action-runtime.mjs'
 
 // Declared above the top-level `await` this file runs, not beside the function
@@ -171,27 +172,29 @@ try {
   const adapter = adapterNameArg
     ? await loadNamedAdapter(projectRoot, adapterNameArg, adapterOptionsFor(config))
     : configuredAdapter(config)
-  if (adapter === undefined) {
-    writeResponse(success(runnerMode === 'inspect' ? null : []))
-  } else if (!adapter || typeof adapter !== 'object' || typeof adapter.build !== 'function') {
+  if (
+    adapter !== undefined &&
+    (!adapter || typeof adapter !== 'object' || typeof adapter.build !== 'function')
+  ) {
     writeResponse(failure('RUV2200', 'config.adapter must provide a build(context) function.'))
     process.exitCode = 1
   } else {
-    const buildInfo = await loadBuildInfo(outputDir)
-    const deployManifest = await loadDeployManifest(outputDir)
-    projectBuildId = typeof deployManifest?.buildId === 'string' ? deployManifest.buildId : ''
-    const output = await adapter.build({
+    const context = {
       root: projectRoot,
       outDir: outputDir,
-      buildInfo,
-      deployManifest,
-    })
+      buildInfo: await loadBuildInfo(outputDir),
+      deployManifest: await loadDeployManifest(outputDir),
+    }
+    const buildId = context.deployManifest?.buildId
+    projectBuildId = typeof buildId === 'string' ? buildId : ''
+    const output = await adapter?.build(context)
     if (runnerMode === 'inspect') {
-      writeResponse(success(inspectAdapter(adapter, output)))
+      writeResponse(success(adapter ? inspectAdapter(adapter, output) : null))
     } else if (runnerMode === 'build') {
-      await assertCapabilitiesSupported(adapter, outputDir, config)
-      const artifacts = await materializeArtifacts(output, outputDir)
-      writeResponse(success(artifacts))
+      if (adapter) await assertCapabilitiesSupported(adapter, outputDir, config)
+      const artifacts = adapter ? await materializeArtifacts(output, outputDir) : []
+      const server = await materializeStartServer(context, artifacts)
+      writeResponse({ ...success(artifacts), server })
     } else {
       writeResponse(failure('RUV2200', `Unsupported adapter runner mode: ${runnerMode}.`))
       process.exitCode = 1
@@ -630,30 +633,31 @@ async function writeFunctionAliasArtifact(artifact, { scope, destination, destin
 }
 
 /**
- * Point `destination` at `source`, falling back until something works.
+ * Write the server `ruvyxa start` runs, whatever the deploy target is.
  *
- * Relative first, so the deployment directory can be moved or archived and
- * still resolve — a junction stores an absolute path, which stops being true
- * the moment the output is packaged somewhere else. Windows refuses a directory
- * symlink without Developer Mode and takes the junction instead, and a
- * filesystem that takes neither gets a copy: a working deployment that is
- * larger beats a build that stops.
+ * It is the one the node, bun, and deno adapters emit, so a project that
+ * already deploys through the adapter for its own runtime has it.
+ *
+ * @returns the runtime it is for and its entry, relative to the build output,
+ *   or null when there is no build to serve.
  */
-async function linkOrCopy(source, destination) {
-  try {
-    await symlink(path.relative(path.dirname(destination), source), destination, 'dir')
-    return true
-  } catch {
-    // a directory symlink is not always permitted
+async function materializeStartServer(context, artifacts) {
+  if (!context.deployManifest) return null
+  const runtime = process.env.RUVYXA_RUNTIME ?? 'node'
+  const directory = `deploy/${runtime}/server`
+  const emitted = artifacts.some(
+    (artifact) => artifact.kind === 'function' && !artifact.scope && artifact.path === directory,
+  )
+  if (!emitted) {
+    const adapter = await loadNamedAdapter(projectRoot, runtime)
+    const output = await adapter.build(context)
+    await rm(path.join(context.outDir, 'deploy', runtime), { recursive: true, force: true })
+    await materializeArtifacts(
+      { ...output, artifacts: output.artifacts.filter((artifact) => artifact.kind !== 'file') },
+      context.outDir,
+    )
   }
-  try {
-    await symlink(source, destination, 'junction')
-    return true
-  } catch {
-    // and a junction exists only on Windows
-  }
-  await cp(source, destination, { recursive: true })
-  return false
+  return { runtime, entry: `${directory}/index.mjs` }
 }
 
 async function materializeArtifacts(output, buildDir) {
@@ -804,24 +808,7 @@ async function materializeFunction(buildDir, destination, handlerSource, target,
   // Write the platform-specific handler entry point
   await writeFile(path.join(destination, 'index.mjs'), handlerSource, 'utf8')
 
-  // Copy the generic serverless handler runtime.
-  //
-  // `route-match.mjs` and `request-context.mjs` travel with it: the handler
-  // imports both as siblings, and a function directory resolves no bare
-  // specifiers. A missing file here would surface as a broken deployment on the
-  // first request rather than a failed build, so the set is required rather
-  // than copied opportunistically.
-  for (const runtimeFile of HANDLER_RUNTIME_FILES) {
-    const source = path.join(runtimeDir, runtimeFile)
-    if (!existsSync(source)) {
-      throw new Error(
-        `RUV2201 The Ruvyxa runtime file ${runtimeFile} is missing from ${runtimeDir}. ` +
-          'Reinstall the ruvyxa package, or run `pnpm --filter ruvyxa build` in a checkout ' +
-          'to regenerate it.',
-      )
-    }
-    await cp(source, path.join(destination, runtimeFile))
-  }
+  await copyRuntimeFiles(handlerSource, runtimeDir, destination)
 
   // Compile every route into executable JavaScript and expose it through a
   // static import registry. Static imports let edge bundlers discover all
@@ -1563,8 +1550,9 @@ function pageRouteDefinition(
   { clientAssets = null, serverComponents = null } = {},
 ) {
   const appDir = projectAppDir()
-  const layouts = collectLayouts(appDir, path.dirname(pageFile))
-  const specials = collectSpecials(appDir, path.dirname(pageFile))
+  const routeDir = path.dirname(pageFile)
+  const layouts = collectLayouts(appDir, routeDir)
+  const specials = collectSpecials(appDir, routeDir)
   const pageName = `Page${routeIndex}`
   const moduleName = `PageModule${routeIndex}`
   const renderName = `renderPage${routeIndex}`
@@ -1577,12 +1565,18 @@ function pageRouteDefinition(
   const imports = [
     `import ${pageName}, * as ${moduleName} from ${JSON.stringify(toImportPath(pageFile))}`,
   ]
-  const wrappers = []
-  layouts.forEach((layoutFile, index) => {
-    const layoutName = `Layout${routeIndex}_${index}`
-    imports.push(`import ${layoutName} from ${JSON.stringify(toImportPath(layoutFile))}`)
-    wrappers.push(layoutName)
-  })
+  const {
+    imports: wrapperImports,
+    layoutNames,
+    levels,
+  } = wrapperEntryParts(
+    layouts,
+    collectTemplates(appDir, routeDir),
+    collectSlots(appDir, routeDir),
+    [],
+    `Route${routeIndex}_`,
+  )
+  imports.push(...wrapperImports)
 
   // Unique identifiers per route: every page shares one registry module, so
   // reusing `RouteError` across routes would collide.
@@ -1748,7 +1742,8 @@ async function ${actionName}({ reference, body }) {
   const definition = `${routeTreeFunction({
     name: treeName,
     pageName,
-    layoutNames: wrappers,
+    layoutNames,
+    levels,
     routePath,
     metaNames,
     ...specialNames,

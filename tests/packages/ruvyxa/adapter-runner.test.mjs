@@ -188,6 +188,49 @@ describe('adapter runner', () => {
     }
   })
 
+  it('writes the server for ruvyxa start, whatever the deploy target is', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'ruvyxa-adapter-runner-'))
+    const outputDir = path.join(root, '.ruvyxa')
+    const server = { runtime: 'node', entry: 'deploy/node/server/index.mjs' }
+    try {
+      await mkdir(outputDir, { recursive: true })
+      await writeFile(path.join(root, 'ruvyxa.config.mjs'), 'export default {}')
+
+      assert.equal((await runRunner(root, outputDir)).server, null, 'there is no build to serve')
+
+      await writeFile(
+        path.join(outputDir, 'manifest.json'),
+        JSON.stringify({
+          routes: [],
+          deploy: { version: 1, framework: 'ruvyxa', routes: [], staticPaths: [] },
+        }),
+      )
+      await mkdir(path.join(outputDir, 'prerender'))
+      await writeFile(path.join(outputDir, 'prerender/index.html'), '<main>home</main>')
+      // Left over from the build before, which published a file since deleted.
+      const stale = path.join(outputDir, 'deploy/node/public/stale.txt')
+      await mkdir(path.dirname(stale), { recursive: true })
+      await writeFile(stale, 'stale')
+
+      // No adapter, one for somewhere else, and the one that emits this server.
+      for (const name of [undefined, 'static', 'node']) {
+        const response = await runRunner(root, outputDir, name)
+        assert.deepEqual(response.server, server, String(name))
+        assert.equal(response.result.length > 0, name !== undefined, 'it is not a deploy artifact')
+        await readFile(path.join(outputDir, server.entry))
+        await assert.rejects(readFile(stale), /ENOENT/)
+      }
+      // The node adapter's own output, not a second copy over it.
+      await readFile(path.join(outputDir, 'deploy/node/start.mjs'))
+
+      const bun = await runRunner(root, outputDir, undefined, { RUVYXA_RUNTIME: 'bun' })
+      assert.deepEqual(bun.server, { runtime: 'bun', entry: 'deploy/bun/server/index.mjs' })
+      assert.match(await readFile(path.join(outputDir, bun.server.entry), 'utf8'), /Bun\.serve/)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('materializes static deployment artifacts from a static-only build', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'ruvyxa-adapter-runner-'))
     const outputDir = path.join(root, '.ruvyxa-staging')
@@ -893,6 +936,67 @@ export default handler
         `${new URL(`file://${functionDir.replaceAll('\\', '/')}/manifest.mjs`).href}?t=${Date.now()}`
       )
       assert.deepEqual(bundledManifest.routes, manifest.routes)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  // A page rendered at request time by a build lost both: the registry composed
+  // the layouts alone, while `ruvyxa dev` and the pre-render composed all three.
+  it('wraps a rendered page in its templates and parallel slots', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'ruvyxa-adapter-runner-'))
+    const outputDir = path.join(root, '.ruvyxa-staging')
+    try {
+      await installFakeReact(root)
+      const app = path.join(root, 'app')
+      for (const directory of ['one', 'two', '@panel']) {
+        await mkdir(path.join(app, directory), { recursive: true })
+      }
+      await mkdir(outputDir, { recursive: true })
+      const sources = {
+        'layout.tsx':
+          'export default function Layout({ children, panel }) { return <body>{children}<aside>{panel}</aside></body> }',
+        'template.tsx':
+          'export default function Template({ children }) { return <section>{children}</section> }',
+        '@panel/default.tsx': 'export default function Panel() { return <p>Panel</p> }',
+        'one/page.tsx': 'export default function One() { return <main>One</main> }',
+        'two/page.tsx': 'export default function Two() { return <main>Two</main> }',
+        'two/template.tsx':
+          'export default function Inner({ children }) { return <article>{children}</article> }',
+      }
+      for (const [file, source] of Object.entries(sources)) {
+        await writeFile(path.join(app, file), source)
+      }
+      const routes = ['one', 'two'].map((name) => ({
+        id: `app/${name}/page`,
+        kind: 'page',
+        path: `/${name}`,
+        file: `app/${name}/page.tsx`,
+        layoutChain: ['app/layout'],
+        render: { strategy: 'ssr' },
+      }))
+      await writeFile(path.join(outputDir, 'manifest.json'), JSON.stringify({ routes }))
+      const handlerSource = `export { loadRouteModule } from './route-modules.mjs'\n`
+      await writeFile(
+        path.join(root, 'ruvyxa.config.mjs'),
+        `export default { adapter: { build() { return {
+          target: 'node',
+          artifacts: [{ kind: 'function', path: 'deploy/function', handlerSource: ${JSON.stringify(handlerSource)} }]
+        } } } }`,
+      )
+      await runRunner(root, outputDir)
+
+      const registry = path.join(outputDir, 'deploy', 'function', 'index.mjs')
+      const { loadRouteModule } = await import(pathToFileURL(registry).href)
+      const render = async (name) =>
+        (await loadRouteModule(`app/${name}/page`)).render({ path: `/${name}`, params: {} })
+      const panel = '<aside><p>Panel</p></aside></body>'
+      assert.ok((await render('one')).endsWith(`<section><main>One</main></section>${panel}`))
+      assert.ok(
+        (await render('two')).endsWith(
+          `<section><article><main>Two</main></article></section>${panel}`,
+        ),
+      )
     } finally {
       await rm(root, { recursive: true, force: true })
     }

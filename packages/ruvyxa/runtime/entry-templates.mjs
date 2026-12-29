@@ -884,11 +884,11 @@ export function routeContextPrelude() {
  *
  * Mirrors `route_wrapper_levels()` in `crates/ruvyxa_bundler/src/output.rs`.
  *
- * @param {string[]} layoutPaths Layout files, root first.
- * @param {string[]} templatePaths `template.tsx` files, root first.
+ * @param {string[]} layouts Layout files, root first.
+ * @param {string[]} templates `template.tsx` files, root first.
  * @returns {{ layout: string|null, template: string|null }[]}
  */
-export function wrapperLevels(layoutPaths = [], templatePaths = [], slots = [], intercepts = []) {
+export function wrapperLevels(layouts = [], templates = [], slots = [], intercepts = [], id = '') {
   const normalize = (value) => value.replace(/\\/g, '/').replace(/\/+$/, '')
   const directory = (file) => normalize(file).replace(/\/[^/]*$/, '')
   const levels = new Map()
@@ -899,18 +899,18 @@ export function wrapperLevels(layoutPaths = [], templatePaths = [], slots = [], 
     return levels.get(key)
   }
 
-  layoutPaths.forEach((file, index) => {
-    at(directory(file)).layout = `Layout${index}`
+  layouts.forEach((file, index) => {
+    at(directory(file)).layout = `${id}Layout${index}`
   })
-  templatePaths.forEach((file, index) => {
-    at(directory(file)).template = `Template${index}`
+  templates.forEach((file, index) => {
+    at(directory(file)).template = `${id}Template${index}`
   })
   // A slot names the directory holding its `@name` folder, which is the level
   // whose layout receives it — the same key the two chains merge on.
   slots.forEach((slot, index) => {
     const level = at(normalize(slot.level))
     level.slots ??= {}
-    level.slots[slot.name] = `Slot${index}`
+    level.slots[slot.name] = `${id}Slot${index}`
   })
   // An interception merges on the same key a slot does: it replaces that slot's
   // content while the page underneath stays mounted, so it belongs to the level
@@ -956,24 +956,22 @@ export function wrapperLevels(layoutPaths = [], templatePaths = [], slots = [], 
  * together is what keeps `Layout0`/`Template0` pointing at the files
  * `wrapperLevels()` names.
  *
- * Lives here rather than in `worker-pool.mjs` because two hosts now generate a
- * server-components entry — that worker for `ruvyxa dev`/`start`, and
- * `adapter-runner.mjs` for a deployed function — and a route whose wrappers are
- * numbered differently in the two produces a document that hydrates against a
- * tree it does not match.
+ * Shared by the development worker and the build's registry, because a document
+ * hydrates against the tree it was rendered from. The registry holds every route
+ * in one module, so it passes an `id` that keeps their names apart.
  */
-export function wrapperEntryParts(layouts, templates, slots = [], intercepts = []) {
+export function wrapperEntryParts(layouts, templates, slots = [], intercepts = [], id = '') {
   const imports = []
   const layoutNames = []
   layouts.forEach((file, index) => {
-    imports.push(`import Layout${index} from ${JSON.stringify(toImportPath(file))}`)
-    layoutNames.push(`Layout${index}`)
+    imports.push(`import ${id}Layout${index} from ${JSON.stringify(toImportPath(file))}`)
+    layoutNames.push(`${id}Layout${index}`)
   })
   templates.forEach((file, index) => {
-    imports.push(`import Template${index} from ${JSON.stringify(toImportPath(file))}`)
+    imports.push(`import ${id}Template${index} from ${JSON.stringify(toImportPath(file))}`)
   })
   slots.forEach((slot, index) => {
-    imports.push(`import Slot${index} from ${JSON.stringify(toImportPath(slot.file))}`)
+    imports.push(`import ${id}Slot${index} from ${JSON.stringify(toImportPath(slot.file))}`)
   })
   intercepts.forEach((intercept, index) => {
     imports.push(`import Intercept${index} from ${JSON.stringify(toImportPath(intercept.file))}`)
@@ -981,7 +979,7 @@ export function wrapperEntryParts(layouts, templates, slots = [], intercepts = [
   return {
     imports,
     layoutNames,
-    levels: wrapperLevels(layouts, templates, slots, intercepts),
+    levels: wrapperLevels(layouts, templates, slots, intercepts, id),
   }
 }
 
