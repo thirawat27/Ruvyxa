@@ -818,15 +818,7 @@ pub(crate) async fn test_parity(args: ProjectArgs) -> anyhow::Result<()> {
             },
             &config,
         )?,
-        &production_server_config(
-            &ServerArgs {
-                root: args.root.clone(),
-                host: None,
-                port: None,
-                runtime: None,
-            },
-            &config,
-        )?,
+        &ProductionServer::locate(&args.root, &config)?.launch()?,
         &dev_manifest,
     ));
 
@@ -1000,7 +992,7 @@ pub(crate) fn capability_parity(config: &ProjectConfig, manifest: &RouteManifest
             if *id == "images@1" {
                 // Actionable, because this one is a choice: the capability follows the adapter, and the reader can change it.
                 println!(
-                    "    {} the vercel and cloudflare adapters forward this to their platform optimizer",
+                    "    {} the node, bun, deno, railway, and render adapters resize images themselves, and vercel and cloudflare forward to their platform's optimizer",
                     label("note"),
                 );
             }
@@ -1024,22 +1016,16 @@ fn action_file_for_route(route: &RouteEntry) -> Option<PathBuf> {
 
 pub(crate) fn smoke_render_parity(
     dev_config: &ServerConfig,
-    prod_config: &ServerConfig,
+    production: &RunningServer,
     manifest: &RouteManifest,
 ) -> Vec<String> {
     let mut failures = Vec::new();
 
-    // One context per config. Each must discover its own route graph: the dev
-    // config points at the source app directory and the production config at
-    // the built one, and the two disagree on every route's module paths.
-    // Rendering through `render_request` instead would redo that discovery,
-    // recompile the router, and re-collect every stylesheet twice per route.
-    let (dev_context, prod_context) = match (
-        RenderContext::new(dev_config),
-        RenderContext::new(prod_config),
-    ) {
-        (Ok(dev), Ok(prod)) => (dev, prod),
-        (Err(error), _) | (_, Err(error)) => {
+    // One context for every route: rendering through `render_request` instead
+    // would repeat route discovery and style collection each time.
+    let dev_context = match RenderContext::new(dev_config) {
+        Ok(context) => context,
+        Err(error) => {
             failures.push(format!("route discovery failed for smoke render: {error}"));
             return failures;
         }
@@ -1058,20 +1044,20 @@ pub(crate) fn smoke_render_parity(
 
     for route in pages {
         let request_path = parity_smoke_path(&route.path);
-        let dev = smoke_render_side(
+        let dev = smoke_render_passed(
             "dev",
-            dev_config,
-            &dev_context,
             &route.path,
             &request_path,
+            render_request_with_context(dev_config, &dev_context, &request_path, "GET")
+                .map(|response| response.status().as_u16())
+                .map_err(anyhow::Error::from),
             &mut failures,
         );
-        let prod = smoke_render_side(
+        let prod = smoke_render_passed(
             "prod",
-            prod_config,
-            &prod_context,
             &route.path,
             &request_path,
+            production.get(&request_path),
             &mut failures,
         );
 
@@ -1132,32 +1118,24 @@ fn serves_mark(serves: bool) -> String {
     )
 }
 
-/// Renders one side of a parity smoke test, recording a failure rather than
-/// returning it so the caller can report both sides of a route together.
-fn smoke_render_side(
+/// Whether one side of a parity smoke test rendered, recording a failure rather
+/// than returning it so the caller can report both sides of a route together.
+fn smoke_render_passed(
     side: &str,
-    config: &ServerConfig,
-    context: &RenderContext,
     route_path: &str,
     request_path: &str,
+    status: anyhow::Result<u16>,
     failures: &mut Vec<String>,
 ) -> bool {
-    match render_request_with_context(config, context, request_path, "GET") {
-        Ok(response) if !response.status().is_server_error() => true,
-        Ok(response) => {
-            failures.push(format!(
-                "Page {route_path} {side} runtime render returned {} for {request_path}",
-                response.status()
-            ));
-            false
-        }
-        Err(error) => {
-            failures.push(format!(
-                "Page {route_path} {side} runtime render failed for {request_path}: {error}"
-            ));
-            false
-        }
-    }
+    let problem = match status {
+        Ok(status) if status < 500 => return true,
+        Ok(status) => format!("returned {status}"),
+        Err(error) => format!("failed: {error}"),
+    };
+    failures.push(format!(
+        "Page {route_path} {side} runtime render of {request_path} {problem}"
+    ));
+    false
 }
 
 pub(crate) fn parity_smoke_path(route_path: &str) -> String {

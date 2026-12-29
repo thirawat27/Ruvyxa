@@ -7,8 +7,8 @@ use std::process::Command;
 use ruvyxa_diagnostics::{Diagnostic, Result, RuvyxaError};
 use tokio::net::TcpListener;
 
-use crate::ServerConfig;
 use crate::cli_output::{accent, dim, warn_text};
+use crate::{ServerConfig, resolve_bind_address};
 
 /// Highest port offset tried past the requested port before giving up.
 pub(crate) const PORT_FALLBACK_SCAN_LIMIT: u16 = 100;
@@ -31,6 +31,14 @@ pub(crate) fn port_fallback_scan_limit(config: &ServerConfig) -> u16 {
     } else {
         0
     }
+}
+
+/// Fail with `RUV1201`, naming the owner, when a production server could not
+/// take `port` on every address `host` answers to.
+pub async fn ensure_port_is_free(host: &str, port: u16) -> Result<()> {
+    let config = ServerConfig::production(".", host, port);
+    bind_listeners(&config, resolve_bind_address(&config)?).await?;
+    Ok(())
 }
 
 /// Bind every address the configured host answers to, on one shared port.

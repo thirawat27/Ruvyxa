@@ -164,6 +164,16 @@ export const REGISTRY = [
     why: 'A local scratch name, not one fact: `compiler.rs` marks `import.meta.env` and `glob.mjs` marks `import.meta.glob`. Nothing is meant to agree.',
   },
   {
+    name: 'MAX_CACHE_BYTES',
+    kind: 'sameValue',
+    why: 'How much memory resized images may hold. `ruvyxa dev` and the self-hosted server each keep their own cache of the same images.',
+  },
+  {
+    name: 'MAX_CACHE_ENTRIES',
+    kind: 'sameValue',
+    why: 'How many resized images are kept, beside `MAX_CACHE_BYTES` and for the same reason.',
+  },
+  {
     name: 'MAX_IMAGE_QUALITY',
     kind: 'fixture',
     held: 'tests/fixtures/dynamic-image-conformance.json',
@@ -173,6 +183,11 @@ export const REGISTRY = [
     name: 'MAX_NODE_TIMEOUT_MS',
     kind: 'sameValue',
     why: "Node's own ceiling on a timer delay (2^31-1), not a Ruvyxa policy — but both halves schedule against it, and a host that clamped differently would silently fire immediately.",
+  },
+  {
+    name: 'MAX_SOURCE_BYTES',
+    kind: 'sameValue',
+    why: 'The largest image file that is resized on request. A split answers 413 in production for an image that worked in development, or the reverse.',
   },
   {
     name: 'MAX_TRACKED_RATE_LIMIT_KEYS',

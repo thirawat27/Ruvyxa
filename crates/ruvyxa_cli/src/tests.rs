@@ -418,11 +418,13 @@ build() {
     assert_eq!(inspection.supports, ["ssg", "api"]);
     assert!(!staging.join("deploy/health.txt").exists());
 
-    let artifacts = run_adapter_runner(root, &staging, JavaScriptRuntime::Node, None).unwrap();
+    let (artifacts, server) =
+        run_adapter_runner(root, &staging, JavaScriptRuntime::Node, None).unwrap();
 
     assert_eq!(artifacts.len(), 1);
     assert_eq!(artifacts[0].kind, "file");
     assert_eq!(artifacts[0].path, "deploy/health.txt");
+    assert!(server.is_none(), "there is no build here to serve");
     assert_eq!(
         fs::read_to_string(staging.join("deploy/health.txt")).unwrap(),
         "ready\\n"
@@ -1209,10 +1211,8 @@ fn server_configs_apply_action_security_options() {
     }))
     .unwrap();
 
-    for server in [
-        dev_server_config(&args, &config).unwrap(),
-        production_server_config(&args, &config).unwrap(),
-    ] {
+    {
+        let server = dev_server_config(&args, &config).unwrap();
         assert_eq!(server.action_body_limit_bytes, 8192);
         assert_eq!(server.api_body_limit_bytes, 16384);
         assert_eq!(server.action_rate_limit_max, 240);
@@ -2541,8 +2541,8 @@ fn a_shell_public_env_value_reaches_the_client_and_its_cache_key() {
         "only public values are in the client's environment: {effective:?}"
     );
 
-    // The precedence the workers get from `Command::envs`: the file overlays
-    // the shell.
+    // `project_env` has already given the shell the last word, so its values
+    // are taken as they are, the way `Command::envs` passes them to a worker.
     assert_eq!(
         crate::runtime_config::layer_public_env(
             [(
@@ -4121,14 +4121,22 @@ fn the_on_demand_image_report_follows_the_adapter() {
     enabled.images.on_demand = crate::image_optimizer::OnDemandImageOptions::Enabled(true);
 
     assert!(
-        crate::build::should_report_native_only_images(&enabled, Some("node")),
-        "the node artifact carries no image pipeline, so /__ruvyxa/image answers 404 there"
+        crate::build::should_report_native_only_images(&enabled, Some("netlify")),
+        "nothing resizes images there, so /__ruvyxa/image answers 404"
     );
-    for adapter in ["vercel", "cloudflare"] {
+    for adapter in [
+        "vercel",
+        "cloudflare",
+        "node",
+        "bun",
+        "deno",
+        "railway",
+        "render",
+    ] {
         assert!(
             !crate::build::should_report_native_only_images(&enabled, Some(adapter)),
-            "{adapter} forwards to its platform optimizer, so warning tells the reader to \
-             disable a feature that works"
+            "{adapter} serves resized images, so warning tells the reader to disable a \
+             feature that works"
         );
     }
 
@@ -5081,93 +5089,5 @@ async fn a_fully_cached_server_component_pass_starts_no_worker() {
     assert_eq!(
         entries.entries.get("/live").map(String::as_str),
         Some("export default 1")
-    );
-}
-
-/// `cache.handler` becomes an absolute module the render workers can import.
-///
-/// The path is project-relative in the config and becomes a module URL inside a
-/// Node process, so it is resolved and checked here rather than in the worker:
-/// the pool is several processes, and a path naming no file would otherwise
-/// fail once per worker, after the server reported itself up, in a message
-/// about a module specifier rather than about the setting that names it.
-#[test]
-fn a_configured_cache_handler_resolves_to_a_real_module() {
-    let temp = tempfile::tempdir().unwrap();
-    let config = |value: Option<&str>| -> crate::config::ProjectConfig {
-        serde_json::from_value(serde_json::json!({
-            "cache": match value {
-                Some(handler) => serde_json::json!({ "handler": handler }),
-                None => serde_json::json!({}),
-            }
-        }))
-        .expect("the fixture config must deserialize")
-    };
-
-    assert_eq!(
-        crate::runtime_config::resolve_data_cache_handler(temp.path(), &config(None)).unwrap(),
-        None,
-        "a project that declares nothing loads nothing"
-    );
-
-    let missing = crate::runtime_config::resolve_data_cache_handler(
-        temp.path(),
-        &config(Some("./absent.mjs")),
-    );
-    assert!(
-        missing.is_err(),
-        "a handler naming no file must fail at startup, not once per worker"
-    );
-
-    std::fs::write(temp.path().join("cache-handler.mjs"), "export {}\n").unwrap();
-    let resolved = crate::runtime_config::resolve_data_cache_handler(
-        temp.path(),
-        &config(Some("./cache-handler.mjs")),
-    )
-    .unwrap()
-    .expect("a handler naming a real file resolves");
-    assert!(resolved.is_absolute());
-    assert!(resolved.ends_with("cache-handler.mjs"));
-    assert!(
-        !resolved.to_string_lossy().starts_with(r"\?\"),
-        "the extended-length prefix is not a path `pathToFileURL` accepts"
-    );
-}
-
-/// Every key this server hands the shared store carries the build id.
-///
-/// The same shape `documentCacheHandlerPrelude` writes into a deployed build's
-/// registry, so one project deployed two ways addresses one store the same way.
-/// A missing id is an error rather than an empty prefix: the empty prefix is
-/// not a smaller answer, it is the collision the prefix exists to prevent, and
-/// it surfaces as two deployments serving each other's cached values.
-#[test]
-fn the_shared_cache_key_prefix_comes_from_the_build_id() {
-    let temp = tempfile::tempdir().unwrap();
-
-    assert!(
-        crate::runtime_config::data_cache_key_prefix(temp.path()).is_err(),
-        "no manifest at all cannot answer with an unprefixed key"
-    );
-
-    std::fs::write(
-        temp.path().join("manifest.json"),
-        r#"{"deploy":{"buildId":""}}"#,
-    )
-    .unwrap();
-    assert!(
-        crate::runtime_config::data_cache_key_prefix(temp.path()).is_err(),
-        "an empty build id is the collision, not a shorter prefix"
-    );
-
-    std::fs::write(
-        temp.path().join("manifest.json"),
-        r#"{"deploy":{"buildId":"abc123"}}"#,
-    )
-    .unwrap();
-    assert_eq!(
-        crate::runtime_config::data_cache_key_prefix(temp.path()).unwrap(),
-        "abc123:",
-        "the same `<build id>:` a deployed build's registry writes"
     );
 }

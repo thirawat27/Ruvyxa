@@ -28,8 +28,12 @@ import { gunzipSync } from 'node:zlib'
  * exactly what has never been exercised. The four serverless adapters share
  * `createHandler`, which node/bun/deno already prove; what they do not share is
  * how a request reaches it and how a response leaves.
+ *
+ * `start` is `ruvyxa start` over a built project, which must answer every
+ * question here exactly as the deployment it stands in for.
  */
 const RUNTIMES = [
+  'start',
   'node',
   'bun',
   'deno',
@@ -43,7 +47,7 @@ const RUNTIMES = [
   'static',
   'axum',
 ]
-const SPAWNED = new Set(['node', 'bun', 'deno', 'aws', 'railway', 'render'])
+const SPAWNED = new Set(['start', 'node', 'bun', 'deno', 'aws', 'railway', 'render'])
 /**
  * Spawned lanes whose program is Node rather than a runtime of the same name.
  *
@@ -79,6 +83,7 @@ if (!RUNTIMES.includes(runtime) || !deploymentDirectory || !portArg || !APPS.inc
     `usage: node scripts/smoke-runtime-adapter.mjs <${RUNTIMES.join('|')}> <deployment-dir> <port>` +
       ' [publish-dir] [platform-config]',
   )
+  console.error('  start takes the project directory, and the CLI from RUVYXA_CLI.')
   console.error(
     '  edge takes the worker directory; assets default to <deployment-dir>/../assets, which is',
   )
@@ -202,6 +207,7 @@ else {
 
 /** Spawn the emitted standalone server, which is a program on these runtimes. */
 function startRuntimeProcess() {
+  if (runtime === 'start') return startThroughCli()
   // Amplify's compute bundle is the same standalone server, emitted at the root
   // of the compute directory rather than under `server/` — its `server.js`
   // entrypoint is one line that imports `./index.mjs`. So the aws lane differs
@@ -212,6 +218,24 @@ function startRuntimeProcess() {
   child = spawn(runtimeExecutable(executable), args, {
     cwd: path.resolve(deploymentDirectory),
     env: { ...process.env, HOST: '127.0.0.1', PORT: String(innerPort) },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  child.stdout.on('data', (chunk) => (output += chunk))
+  child.stderr.on('data', (chunk) => (output += chunk))
+}
+
+/** Run `ruvyxa start`; the directory is the project rather than a deployment. */
+function startThroughCli() {
+  const cli = process.env.RUVYXA_CLI
+  if (!cli) throw new Error('RUVYXA_CLI must name the built ruvyxa binary')
+  child = spawn(cli, ['start', '--root', path.resolve(deploymentDirectory)], {
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: String(innerPort),
+      // Killing the command below leaves nothing for a load balancer to notice.
+      RUVYXA_DRAIN_DELAY: '0',
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   child.stdout.on('data', (chunk) => (output += chunk))

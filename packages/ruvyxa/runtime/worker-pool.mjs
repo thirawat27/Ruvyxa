@@ -192,9 +192,8 @@ installDataCacheBounds()
  * declared a shared store and got per-instance caching — the exact arrangement
  * `cache.handler` exists for.
  *
- * `RUVYXA_DATA_CACHE_HANDLER` is an absolute path that
- * `resolve_data_cache_handler` in `crates/ruvyxa_cli/src/runtime_config.rs`
- * has already checked names a file, so a failure to import it here is the
+ * `RUVYXA_DATA_CACHE_HANDLER` is an absolute path the host has already checked
+ * names a file, so a failure to import it here is the
  * module itself failing and belongs to the operator, not to a render. It is
  * absent under `ruvyxa dev` on purpose: a development server has no build id to
  * namespace keys with, and unprefixed keys in the project's real store are

@@ -341,9 +341,18 @@ pub(crate) struct ConfigCacheKey {
 pub(crate) struct AdapterRunnerOutput {
     pub(crate) ok: bool,
     pub(crate) result: Option<serde_json::Value>,
+    pub(crate) server: Option<BuiltServer>,
     pub(crate) code: Option<String>,
     pub(crate) message: Option<String>,
     pub(crate) stack: Option<String>,
+}
+
+/// The server a build wrote for `ruvyxa start`, as `build.json` records it.
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub(crate) struct BuiltServer {
+    pub(crate) runtime: JavaScriptRuntime,
+    /// Relative to the build output.
+    pub(crate) entry: String,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]

@@ -250,11 +250,6 @@ fn route_types_observer(root: PathBuf) -> ruvyxa_dev_server::RouteManifestObserv
 /// path in its `File:` line. Both instructions are wrong for the one mistake
 /// every project makes at least once — running `start` before `build` — and
 /// they send the reader to edit a `page.tsx` that is already there.
-///
-/// Deliberately not inside `production_server_config`: that function maps
-/// configuration to a `ServerConfig` and is also called by `test:parity`, which
-/// has just built. A mapper that reads the filesystem is a mapper that cannot
-/// be tested without one.
 pub(crate) fn ensure_build_output_exists(
     args: &ServerArgs,
     config: &ProjectConfig,
@@ -282,53 +277,30 @@ pub(crate) fn ensure_build_output_exists(
     if out_dir.join("server").join(config.app_dir()).exists() {
         return Ok(());
     }
+    Err(missing_build(
+        &args.root,
+        &out_dir,
+        "does not contain a compiled app",
+    ))
+}
+
+/// `RUV1015`: there is no build here that `start` could serve, and why.
+pub(crate) fn missing_build(root: &Path, out_dir: &Path, reason: &str) -> anyhow::Error {
     let diagnostic = ruvyxa_diagnostics::Diagnostic::new("RUV1015", "Build output was not found")
         .explain(format!(
-            "`ruvyxa start` and `ruvyxa preview` serve what `ruvyxa build` writes, and `{}` does not contain a compiled app.",
+            "`ruvyxa start` and `ruvyxa preview` serve what `ruvyxa build` writes, and `{}` {reason}.",
             out_dir.display()
         ))
-        .at_file(&out_dir)
+        .at_file(out_dir)
         .suggest(format!(
             "Run `ruvyxa build --root {}` first. Use `ruvyxa dev` to serve the project from source instead.",
-            args.root.display()
+            root.display()
         ));
-    Err(ruvyxa_diagnostics::RuvyxaError::from(diagnostic).into())
+    ruvyxa_diagnostics::RuvyxaError::from(diagnostic).into()
 }
 
-pub(crate) fn production_server_config(
-    args: &ServerArgs,
-    config: &ProjectConfig,
-) -> anyhow::Result<ServerConfig> {
-    let (host, port) = resolve_bind_address(
-        args,
-        config,
-        |key| std::env::var(key).ok(),
-        PRODUCTION_DEFAULT_HOST,
-    )?;
-    let mut server = ServerConfig::production(&args.root, host, port);
-    let out_dir = args.root.join(config.out_dir());
-    server.app_dir = out_dir.join("server").join(config.app_dir());
-    server.public_dir = out_dir.join("assets");
-    server.client_dir = out_dir.join("client");
-    server.prerender_dir = out_dir.join("prerender");
-    if let Some(handler) = resolve_data_cache_handler(&args.root, config)? {
-        server.data_cache_key_prefix = Some(data_cache_key_prefix(&out_dir)?);
-        server.data_cache_handler = Some(handler);
-    }
-    server.style_entries = config.style_entries(&out_dir.join("server"));
-    apply_project_settings(&mut server, config)?;
-    Ok(server)
-}
-
-/// The settings `ruvyxa.config.ts` decides the same way for both hosts.
-///
-/// `dev_server_config` and `production_server_config` differ in where the
-/// project's files are — the working tree against the build output — and in
-/// what only one of them runs: the overlay and edit traces, the discovery
-/// observer, `cache.handler`. Everything else is one list, and it was written
-/// out twice, so a setting added to one host was a setting the other silently
-/// left at its default with nothing to say so. It is one list now; a setting
-/// that genuinely differs by host stays beside the host that owns it.
+/// The settings `ruvyxa.config.ts` decides, apart from where the project's files
+/// are and what the dev server adds of its own.
 fn apply_project_settings(server: &mut ServerConfig, config: &ProjectConfig) -> anyhow::Result<()> {
     server.cache_route_manifest = config.cache.route_manifest.unwrap_or(true);
     server.cache_css = config.cache.css.unwrap_or(true);
@@ -392,99 +364,6 @@ fn apply_project_settings(server: &mut ServerConfig, config: &ProjectConfig) -> 
     server.dynamic_images.max_width = config.images.on_demand.max_width();
     server.dynamic_images.default_quality = config.images.quality.clamp(1, 100);
     Ok(())
-}
-
-/// Resolve `cache.handler` to the absolute module this host will load.
-///
-/// `None` when the project declared none, which is every project that has not
-/// asked for a shared store.
-///
-/// Validated here rather than in the worker for the reason every startup check
-/// exists: the pool is several processes, so a path that names no file would
-/// otherwise fail once per worker, after the server had reported itself up, in
-/// a message about a module specifier rather than about the setting that names
-/// it. `RUV2200` is the same code `documentCacheHandlerPrelude` refuses a bad
-/// `cache.handler` with, so the two hosts answer one question one way.
-///
-/// Normalized because the value becomes a module URL inside a Node process:
-/// `canonicalize` alone returns the Windows extended-length prefix, which
-/// `pathToFileURL` does not accept.
-pub(crate) fn resolve_data_cache_handler(
-    root: &Path,
-    config: &ProjectConfig,
-) -> anyhow::Result<Option<PathBuf>> {
-    let Some(handler) = crate::build::project_document_store(config) else {
-        return Ok(None);
-    };
-    let candidate = root.join(handler);
-    if !candidate.is_file() {
-        let diagnostic = ruvyxa_diagnostics::Diagnostic::new(
-            "RUV2200",
-            "cache.handler does not name a file under the project root",
-        )
-        .explain(format!(
-            "`cache.handler` is `{handler}`, which resolves to `{}` — and there is no file there.",
-            candidate.display()
-        ))
-        .at_file(&candidate)
-        .suggest(
-            "Point cache.handler at a module exporting read/write, readData/writeData, or both.",
-        );
-        return Err(ruvyxa_diagnostics::RuvyxaError::from(diagnostic).into());
-    }
-    Ok(Some(ruvyxa_diagnostics::normalized_canonical_path(
-        &candidate,
-    )))
-}
-
-/// The prefix every key this server hands the shared store carries.
-///
-/// `<build id>:`, read from the manifest `ruvyxa build` wrote, because that is
-/// where the deployed half gets it too — `documentCacheHandlerPrelude` takes
-/// `deployManifest.buildId` and appends the same colon. One project deployed
-/// two ways then addresses one store the same way, and two deployments pointed
-/// at one managed store cannot read each other's `cache('user:1')`.
-///
-/// An unreadable manifest or a missing id is an error rather than an empty
-/// prefix. The empty prefix is not a smaller version of this answer, it is the
-/// collision the prefix exists to prevent, and it would appear as two
-/// deployments quietly serving each other's cached values — which is a data
-/// leak before it is a caching bug. A build output this server has already
-/// accepted always has one; not having one means the output is not what it
-/// claims to be, and rebuilding is the fix.
-pub(crate) fn data_cache_key_prefix(out_dir: &Path) -> anyhow::Result<String> {
-    let manifest_path = out_dir.join("manifest.json");
-    let build_id = fs::read_to_string(&manifest_path)
-        .ok()
-        .and_then(|source| serde_json::from_str::<serde_json::Value>(&source).ok())
-        .and_then(|manifest| {
-            manifest
-                .get("deploy")?
-                .get("buildId")?
-                .as_str()
-                .map(str::to_string)
-        })
-        .filter(|id| !id.is_empty());
-
-    let Some(build_id) = build_id else {
-        // Its own code rather than `RUV2200`. That one means "cache.handler
-        // names no file", which is what `documentCacheHandlerPrelude` refuses a
-        // deployed build with; this is a complete setting against an incomplete
-        // build output, and a code that carries two meanings is a search term
-        // that finds the wrong one.
-        let diagnostic = ruvyxa_diagnostics::Diagnostic::new(
-            "RUV2208",
-            "cache.handler needs a build id and this build output has none",
-        )
-        .explain(format!(
-            "`{}` does not carry `deploy.buildId`, which is what namespaces this deployment's keys in the shared store. Without it this server would write unprefixed keys that another deployment pointed at the same store reads as its own.",
-            manifest_path.display()
-        ))
-        .at_file(&manifest_path)
-        .suggest("Run `ruvyxa build` again to write a complete manifest, then start the server.");
-        return Err(ruvyxa_diagnostics::RuvyxaError::from(diagnostic).into());
-    };
-    Ok(format!("{build_id}:"))
 }
 
 pub(crate) fn load_project_config(root: &Path) -> anyhow::Result<ProjectConfig> {
@@ -781,7 +660,7 @@ pub(crate) fn run_adapter_runner(
     staging_dir: &Path,
     runtime: JavaScriptRuntime,
     adapter_name: Option<&str>,
-) -> anyhow::Result<Vec<AdapterArtifactReport>> {
+) -> anyhow::Result<(Vec<AdapterArtifactReport>, Option<BuiltServer>)> {
     let runner = find_runtime_script(root, "adapter-runner.mjs").ok_or_else(|| {
         anyhow::anyhow!(
             "adapter build hook requires runtime/adapter-runner.mjs; reinstall the ruvyxa package"
@@ -838,12 +717,13 @@ pub(crate) fn run_adapter_runner(
     {
         warn!("{line}");
     }
-    result
+    let artifacts = result
         .result
         .map(serde_json::from_value)
         .transpose()
-        .context("adapter runner returned an invalid artifact report")
-        .map(Option::unwrap_or_default)
+        .context("adapter runner returned an invalid artifact report")?
+        .unwrap_or_default();
+    Ok((artifacts, result.server))
 }
 
 /// The environment every `adapter-runner.mjs` child runs with.
@@ -1100,12 +980,11 @@ fn build_dependency_hash(root: &Path, config_hash: &str) -> anyhow::Result<Strin
 /// Every `RUVYXA_PUBLIC_*` value a build's workers see, which is therefore what
 /// the client bundle must be compiled with.
 ///
-/// A worker is spawned with this process's environment and the project's
-/// `.env`/`.env.local` values applied over it (`Command::envs` in
-/// `ruvyxa_dev_server::worker_pool`), and `compiler.mjs`'s `publicEnvValues`
-/// reads `process.env`. The client bundle used to be compiled against the
-/// files alone, so a value exported in the shell was in the server-rendered
-/// HTML and missing from the browser. Same layering, read the same way here.
+/// A worker is spawned with this process's environment plus what `project_env`
+/// returns, and `compiler.mjs`'s `publicEnvValues` reads `process.env`. The
+/// client bundle used to be compiled against the files alone, so a value
+/// exported in the shell was in the server-rendered HTML and missing from the
+/// browser. Same layering, read the same way here.
 pub(crate) fn effective_public_env(root: &Path) -> anyhow::Result<BTreeMap<String, String>> {
     Ok(layer_public_env(
         std::env::vars_os(),
@@ -1113,8 +992,8 @@ pub(crate) fn effective_public_env(root: &Path) -> anyhow::Result<BTreeMap<Strin
     ))
 }
 
-/// The shell's public values with the project's applied over them — the file
-/// wins, as it does for the workers. A name or value that is not UTF-8 is left
+/// The shell's public values and the project's, which `project_env` has already
+/// resolved against the shell. A name or value that is not UTF-8 is left
 /// out: it cannot be written into a JavaScript string literal faithfully.
 pub(crate) fn layer_public_env(
     shell: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
