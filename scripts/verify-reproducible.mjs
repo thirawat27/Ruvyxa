@@ -196,6 +196,19 @@ function snapshot(outDir, into) {
   return into
 }
 
+/**
+ * Whether `file` is a prerendered page or the copy of one that a deployment
+ * directory holds: the same path below it and the same bytes.
+ */
+function isPrerendered(file, build) {
+  if (file.startsWith('prerender/')) return true
+  if (!file.startsWith('deploy/') || !file.endsWith('.html')) return false
+  const parts = file.split('/')
+  return parts.some(
+    (_, index) => build.get(file) === build.get(`prerender/${parts.slice(index).join('/')}`),
+  )
+}
+
 function main() {
   const options = parseArgs(process.argv.slice(2))
   const projectRoot = path.resolve(repoRoot, options.root)
@@ -229,7 +242,7 @@ function main() {
   const telemetry = []
   const prerendered = []
   for (const file of changed) {
-    if (file.startsWith('prerender/')) {
+    if (isPrerendered(file, first)) {
       prerendered.push(file)
       continue
     }
