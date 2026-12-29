@@ -1821,12 +1821,17 @@ describe('generated standalone server request bodies', () => {
    */
   it('refuses an upload past every endpoint limit (node)', async () => {
     const server = stageDeployment('node', true, { apiLimit: API_LIMIT })
-    const started = await startProcessServer(process.execPath, [], server)
+    const uploads = 24
+    // Room for all of them: the default follows the machine's cores, and one
+    // past it is answered 503 before its size is known.
+    const started = await startProcessServer(process.execPath, [], server, {
+      RUVYXA_MAX_BODY_READS: String(uploads),
+    })
     try {
       // Many and at once: closing on unread bytes resets the connection, and
       // whether the client reads the answer first is a race one upload can win.
       const answers = await Promise.all(
-        Array.from({ length: 24 }, () =>
+        Array.from({ length: uploads }, () =>
           started
             .client('/whoami', {
               method: 'POST',
@@ -1839,7 +1844,7 @@ describe('generated standalone server request bodies', () => {
             .catch((error: Error) => String(error.cause ?? error)),
         ),
       )
-      assert.deepEqual(answers, Array(24).fill(413))
+      assert.deepEqual(answers, Array(uploads).fill(413))
 
       const after = await started.client('/', { signal: AbortSignal.timeout(10_000) })
       assert.equal(after.status, 200)
