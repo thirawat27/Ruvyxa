@@ -1318,10 +1318,7 @@ mod tests {
 
         assert!(first.code.contains("PageA"));
         assert!(second.code.contains("PageB"));
-        assert!(first.source_map.is_some());
-        assert!(second.source_map.is_some());
-        // The second route shares everything but its own page. A total would also
-        // count React when a `node_modules` above the temporary directory has it.
+        assert!(first.source_map.is_some() && second.source_map.is_some());
         assert_eq!(context.graph_cache().source_count(), after_first + 1);
         assert!(context.graph_cache().resolution_count() >= 1);
     }

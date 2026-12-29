@@ -3670,13 +3670,10 @@ mod tests {
         let components = app.join("components");
         fs::create_dir_all(&components).unwrap();
 
-        // Build a small dependency tree:
         // page.tsx → Button.tsx, Card.tsx
         // Button.tsx → utils.ts
         // Card.tsx → utils.ts (shared dep)
-        //
-        // No JSX: its runtime import resolves to whatever `node_modules` sits
-        // above the temporary directory, which is not this test's to count.
+        // No JSX: its runtime could resolve above the temporary directory.
         fs::write(
             app.join("page.tsx"),
             r#"import Button from "./components/Button";
@@ -3715,8 +3712,7 @@ export default function Card() { return cn("card") }"#,
             resolve_graph_with_cache(&entry_source, "ruvyxa:test-entry.tsx", &root, &app, &cache)
                 .unwrap();
 
-        // Should find: entry + page + Button + Card + utils = 5 modules
-        assert_eq!(result.len(), 5);
+        assert_eq!(result.len(), 5); // entry, page, Button, Card, utils
 
         // utils.ts should appear in deps of both Button and Card
         let utils_path =
