@@ -308,12 +308,19 @@ async function checkServerComponents(page) {
 
 async function checkAction(page) {
   await page.goto('/todos')
+  // Gone once a new document replaced this one, which is how a submitted form
+  // answers; the page it lands on is the same page, so its URL proves nothing.
+  await page.evaluate(`window.beforeSubmit = true`)
   await page.click('form button')
   await until(
-    () => page.evaluate(`document.body.textContent.includes('"title":"Build something great"')`),
-    'the action to answer the form',
+    () =>
+      page.evaluate(
+        `window.beforeSubmit === undefined && location.pathname === '/todos' &&
+          document.querySelector('form button') !== null`,
+      ),
+    'the form to come back to its page',
   )
-  ok('a plain form reaches its action')
+  ok('a plain form reaches its action and comes back to its page')
 }
 
 async function checkIsr(page) {
