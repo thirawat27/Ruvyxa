@@ -1184,9 +1184,13 @@ function sendStatic(req, res, plan) {
   file.pipe(res);
 }
 
-class RequestBodyTooLarge extends Error {}
-class RequestBodyTimedOut extends Error {}
-class InvalidRequestTarget extends Error {}
+/** Refused before the body was read: the status and text to answer with. */
+class RefusedRequest extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
 
 /**
  * How long a body may take to arrive: in total, and between two chunks.
@@ -1221,22 +1225,19 @@ function readRequestBody(req) {
     let idle;
     const fail = (error) => {
       cleanup();
-      // Stop reading rather than finish buffering and reject afterwards: the
-      // point of both limits is to bound what one request can hold.
-      req.pause();
       reject(error);
     };
-    const overall = setTimeout(() => fail(new RequestBodyTimedOut()), BODY_TIMEOUT_MS);
+    const timedOut = () => fail(new RefusedRequest(408, 'Request Timeout'));
+    const overall = setTimeout(timedOut, BODY_TIMEOUT_MS);
     const armIdle = () => {
       clearTimeout(idle);
-      idle = setTimeout(() => fail(new RequestBodyTimedOut()), BODY_IDLE_TIMEOUT_MS);
+      idle = setTimeout(timedOut, BODY_IDLE_TIMEOUT_MS);
     };
     const onData = (chunk) => {
       const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
       total += bytes.length;
       if (total > REQUEST_BODY_LIMIT) {
-        fail(new RequestBodyTooLarge());
-        return;
+        return fail(new RefusedRequest(413, 'Request body is too large'));
       }
       chunks.push(bytes);
       armIdle();
@@ -1245,22 +1246,46 @@ function readRequestBody(req) {
       cleanup();
       resolve(Buffer.concat(chunks));
     };
-    const onError = (error) => fail(error);
-    const onAborted = () => fail(new RequestBodyTimedOut());
     function cleanup() {
       clearTimeout(overall);
       clearTimeout(idle);
       req.off('data', onData);
       req.off('end', onEnd);
-      req.off('error', onError);
-      req.off('aborted', onAborted);
+      req.off('error', fail);
+      req.off('aborted', timedOut);
     }
     req.on('data', onData);
     req.on('end', onEnd);
-    req.on('error', onError);
-    req.on('aborted', onAborted);
+    req.on('error', fail);
+    req.on('aborted', timedOut);
     armIdle();
   });
+}
+
+/** How long a refused upload is read and thrown away before the socket closes. */
+const LINGER_MS = 2_000;
+
+/**
+ * Answer a request whose body has not been read, then retire the connection.
+ *
+ * Reusing it would parse the unread bytes as the next request. Closing it at
+ * once sends a reset, and a client still uploading loses the answer with it. So
+ * the answer goes out whole and the rest is discarded for a bounded time first.
+ */
+function answerUnread(req, res, status, text) {
+  res.statusCode = status;
+  res.setHeader('connection', 'close');
+  res.setHeader('content-length', Buffer.byteLength(text));
+  res.write(text);
+  const timer = setTimeout(() => res.end(), LINGER_MS);
+  const finish = () => {
+    clearTimeout(timer);
+    res.end();
+  };
+  if (req.readableEnded || req.destroyed) return finish();
+  req.once('end', finish);
+  req.once('close', finish);
+  req.resume();
 }
 
 /**
@@ -1277,9 +1302,9 @@ const AUTHORITY = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9]
 
 function requestUrl(req) {
   const host = req.headers.host || 'localhost';
-  if (!AUTHORITY.test(host)) throw new InvalidRequestTarget();
+  if (!AUTHORITY.test(host)) throw new RefusedRequest(400, 'Bad Request');
   const target = String(req.url ?? '/');
-  if (!target.startsWith('/')) throw new InvalidRequestTarget();
+  if (!target.startsWith('/')) throw new RefusedRequest(400, 'Bad Request');
   // Collapse a run of leading slashes to one, so the target can only ever be a
   // path on this origin.
   return new URL(\`http://\${host}\${target.replace(/^\\/+/, '/')}\`);
@@ -1354,11 +1379,8 @@ const server = createServer(async (req, res) => {
         const refusal = overloaded(
           \`refused \${url.pathname}: \${MAX_BODY_READS} request bodies already buffering\`,
         );
-        res.statusCode = refusal.status;
         for (const [key, value] of refusal.headers.entries()) res.setHeader(key, value);
-        // The body is still in flight, and it will not be read.
-        res.setHeader('connection', 'close');
-        res.end(await refusal.text());
+        answerUnread(req, res, refusal.status, await refusal.text());
         return;
       }
       bodyReads += 1;
@@ -1441,34 +1463,11 @@ const server = createServer(async (req, res) => {
     }
     body.pipe(res);
   } catch (error) {
-    if (error instanceof RequestBodyTooLarge) {
-      if (!res.headersSent) {
-        res.statusCode = 413;
-        res.setHeader('content-type', 'text/plain; charset=utf-8');
-        // The point of the limit is not to read the rest, so the rest is still
-        // in flight on this socket when the answer goes out. Reusing it would
-        // read those bytes as the beginning of the next request, which is why
-        // a client that pools connections — every browser, and \`fetch\` itself —
-        // saw a later, unrelated request die with ECONNRESET rather than
-        // anything to do with the upload it made. Retiring the connection is
-        // what RFC 9110 asks of a server that answers before the body is read;
-        // the alternative, draining megabytes to keep it warm, is the cost the
-        // limit exists to avoid.
-        res.setHeader('connection', 'close');
-      }
-      res.end('Request body is too large');
-      return;
-    }
-    if (error instanceof RequestBodyTimedOut || error instanceof InvalidRequestTarget) {
-      const timedOut = error instanceof RequestBodyTimedOut;
-      if (!res.headersSent) {
-        res.statusCode = timedOut ? 408 : 400;
-        res.setHeader('content-type', 'text/plain; charset=utf-8');
-        res.setHeader('cache-control', 'no-store');
-        // Whatever is left of the body is still on the socket; see the 413.
-        res.setHeader('connection', 'close');
-      }
-      res.end(timedOut ? 'Request Timeout' : 'Bad Request');
+    if (error instanceof RefusedRequest) {
+      // Thrown before anything is sent, so the headers are still ours to set.
+      res.setHeader('content-type', 'text/plain; charset=utf-8');
+      res.setHeader('cache-control', 'no-store');
+      answerUnread(req, res, error.status, error.message);
       return;
     }
     log('error', 'request failed', {

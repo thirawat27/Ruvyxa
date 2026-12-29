@@ -1658,14 +1658,23 @@ describe('generated standalone server request bodies', () => {
     const server = stageDeployment('node', true, { apiLimit: API_LIMIT })
     const started = await startProcessServer(process.execPath, [], server)
     try {
-      const response = await started.client('/whoami', {
-        method: 'POST',
-        // Past `RSC_ACTION_BODY_LIMIT`, which is the largest of them.
-        body: Buffer.alloc(5 * 1024 * 1024, 'a'),
-        headers: { 'content-type': 'application/octet-stream' },
-        signal: AbortSignal.timeout(20_000),
-      })
-      assert.equal(response.status, 413)
+      // Many and at once: closing on unread bytes resets the connection, and
+      // whether the client reads the answer first is a race one upload can win.
+      const answers = await Promise.all(
+        Array.from({ length: 24 }, () =>
+          started
+            .client('/whoami', {
+              method: 'POST',
+              // Past `RSC_ACTION_BODY_LIMIT`, which is the largest of them.
+              body: Buffer.alloc(5 * 1024 * 1024, 'a'),
+              headers: { 'content-type': 'application/octet-stream' },
+              signal: AbortSignal.timeout(20_000),
+            })
+            .then((response) => response.status)
+            .catch((error: Error) => String(error.cause ?? error)),
+        ),
+      )
+      assert.deepEqual(answers, Array(24).fill(413))
 
       const after = await started.client('/', { signal: AbortSignal.timeout(10_000) })
       assert.equal(after.status, 200)
@@ -1755,6 +1764,38 @@ describe('generated standalone server slow request bodies', () => {
         { timeoutMs: 6_000 },
       )
       assert.match(answer, /^HTTP\/1\.1 408 /, `expected a 408, got ${JSON.stringify(answer)}`)
+    } finally {
+      started.stop()
+    }
+  })
+
+  // The answer is out, but the rest of the body is still discarded for a while.
+  // A client that never stops sending must not keep the connection by doing so.
+  it('disconnects a refused upload that never stops sending (node)', async () => {
+    const server = stageDeployment('node')
+    const started = await startProcessServer(process.execPath, [], server, {
+      RUVYXA_BODY_TIMEOUT: '300',
+    })
+    try {
+      const startedAt = Date.now()
+      const answer = await new Promise<string>((resolve) => {
+        const socket = netConnect(started.port, '127.0.0.1')
+        let received = ''
+        const trickle = setInterval(() => socket.write('a'), 50)
+        const giveUp = setTimeout(() => socket.destroy(), 10_000)
+        socket.on('connect', () =>
+          socket.write('POST /whoami HTTP/1.1\r\nHost: localhost\r\nContent-Length: 9999\r\n\r\n'),
+        )
+        socket.on('data', (chunk) => (received += chunk.toString('latin1')))
+        socket.on('error', () => {})
+        socket.on('close', () => {
+          clearInterval(trickle)
+          clearTimeout(giveUp)
+          resolve(received)
+        })
+      })
+      assert.match(answer, /^HTTP\/1\.1 408 /, `expected a 408, got ${JSON.stringify(answer)}`)
+      assert.ok(Date.now() - startedAt < 8_000, 'the server must close the connection itself')
     } finally {
       started.stop()
     }

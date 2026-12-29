@@ -41,8 +41,10 @@ mode stays off, in development too, and one warning is logged.
 - **Standalone Node server:** request bodies are read before a render slot is taken, under a total
   (`RUVYXA_BODY_TIMEOUT`, 60 s) and idle (`RUVYXA_BODY_IDLE_TIMEOUT`, 15 s) deadline, with at most
   `RUVYXA_MAX_BODY_READS` bodies buffering at once, so slow uploads can no longer hold every slot. A
-  request path starting with `//` can no longer make `request.url` name another host (also fixed in
-  the Vercel and Firebase adapters, where it reached the image redirect and the revalidation token).
+  refused upload (413, 408, 503) now delivers its answer: the connection used to close with bytes
+  still unread, which resets it, so most clients on Windows saw `ECONNRESET` instead. A request path
+  starting with `//` can no longer make `request.url` name another host (also fixed in the Vercel
+  and Firebase adapters, where it reached the image redirect and the revalidation token).
 
 ### Build correctness
 
