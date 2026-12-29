@@ -5092,3 +5092,29 @@ async fn a_fully_cached_server_component_pass_starts_no_worker() {
         Some("export default 1")
     );
 }
+
+/// One file must not have two paths: with a root reached through another
+/// spelling, a bundle held React twice and every hook in it threw.
+#[test]
+fn a_root_written_another_way_is_resolved_and_an_ordinary_one_is_kept() {
+    let temp = tempfile::tempdir().unwrap();
+    let resolved = ruvyxa_diagnostics::normalized_canonical_path(temp.path());
+    let app = resolved.join("app");
+    fs::create_dir(&app).unwrap();
+    assert_eq!(one_spelling(&app), app);
+
+    #[cfg(unix)]
+    {
+        let link = resolved.join("link");
+        std::os::unix::fs::symlink(&app, &link).unwrap();
+        assert_eq!(one_spelling(&link), app);
+    }
+    #[cfg(windows)]
+    {
+        let other_case = PathBuf::from(app.to_string_lossy().to_uppercase());
+        assert_eq!(one_spelling(&other_case), app);
+    }
+
+    let missing = resolved.join("missing");
+    assert_eq!(one_spelling(&missing), missing);
+}

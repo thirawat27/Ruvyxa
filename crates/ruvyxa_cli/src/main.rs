@@ -12,7 +12,7 @@
 //! config into a runnable server.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use clap::builder::styling::{AnsiColor, Effects, Styles};
@@ -420,6 +420,38 @@ struct BenchArgs {
     baseline: bool,
 }
 
+/// The `--root` every command takes.
+fn root_mut(command: &mut Command) -> &mut PathBuf {
+    match command {
+        Command::Dev(args) | Command::Start(args) | Command::Preview(args) => &mut args.root,
+        Command::Build(args) => &mut args.root,
+        Command::Check(args) | Command::Clean(args) | Command::TestParity(args) => &mut args.root,
+        Command::Routes(args) => &mut args.root,
+        Command::Analyze(args) => &mut args.root,
+        Command::Adds(args) => &mut args.root,
+        Command::Doctor(args) => &mut args.root,
+        Command::Trace(args) => &mut args.root,
+        Command::Bench(args) => &mut args.root,
+    }
+}
+
+/// The project root, resolved when it was written through a link, a Windows
+/// short name (`C:\Users\RUNNER~1`), or another case.
+///
+/// Module resolvers answer with resolved paths and a module is identified by its
+/// path, so a root spelled any other way gave one file two identities: a bundle
+/// held React twice and every hook in it threw. An already resolved root is kept
+/// as written, so the default is still reported as `.`.
+fn one_spelling(root: &Path) -> PathBuf {
+    let resolved = ruvyxa_diagnostics::normalized_canonical_path(root);
+    match std::path::absolute(root) {
+        // Compared as text: `Path` equality ignores the separators and `.`
+        // components that also make two keys out of one directory.
+        Ok(absolute) if absolute.as_os_str() != resolved.as_os_str() => resolved,
+        _ => root.to_path_buf(),
+    }
+}
+
 /// End quietly when the reader of our output goes away.
 ///
 /// `ruvyxa routes | head -3` is an ordinary thing to type, and it used to end in
@@ -480,7 +512,9 @@ async fn main() -> anyhow::Result<()> {
 
     quiet_on_a_closed_pipe();
 
-    let cli = Cli::parse_from(normalized_cli_args(std::env::args_os()));
+    let mut cli = Cli::parse_from(normalized_cli_args(std::env::args_os()));
+    let root = root_mut(&mut cli.command);
+    *root = one_spelling(root);
 
     set_cli_runtime_override(command_runtime(&cli.command));
 
