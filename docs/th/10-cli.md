@@ -255,5 +255,4 @@ resolve ด้วย path — `knip.json` จึงประกาศสิ่�
 ที่เผยแพร่กำหนด `build`, `check`, `test`, `format` และ `prepack` อย่างสม่ำเสมอ; ดู package manifest
 ที่เกี่ยวข้องสำหรับ test glob
 
-**ก่อนหน้า:** [การเชื่อมต่อ](09-integrations-auth-data-and-realtime.md) · **ถัดไป:**
-[Architecture](11-architecture.md)
+**ก่อนหน้า:** [การเชื่อมต่อ](09-integrations.md) · **ถัดไป:** [Architecture](11-architecture.md)

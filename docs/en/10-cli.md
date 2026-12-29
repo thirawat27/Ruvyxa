@@ -269,5 +269,4 @@ native CLI resolves by path — so `knip.json` declares those as entry points ra
 every one as unused. Published TypeScript packages consistently define `build`, `check`, `test`,
 `format`, and `prepack`; consult the relevant package manifest for its test glob.
 
-**Previous:** [Integrations](09-integrations-auth-data-and-realtime.md) · **Next:**
-[Architecture](11-architecture.md)
+**Previous:** [Integrations](09-integrations.md) · **Next:** [Architecture](11-architecture.md)

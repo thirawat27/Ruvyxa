@@ -20,8 +20,7 @@ behavior implemented in this repository at the revision you are reading it from.
   [UI, navigation, metadata, and assets](06-ui-navigation-metadata-and-assets.md), and
   [Configuration](07-configuration.md).
 - Integration developer: read [Request pipeline](08-request-pipeline.md),
-  [Integrations](09-integrations-auth-data-and-realtime.md), and
-  [Public API reference](17-public-api-reference.md).
+  [Integrations](09-integrations.md), and [Public API reference](17-public-api-reference.md).
 - Operator: begin with [CLI](10-cli.md), then [Security](13-security.md),
   [Observability and performance](14-observability-performance.md), and
   [Deploy, run, and operate](15-deploy-run-and-operate.md).
@@ -38,7 +37,7 @@ behavior implemented in this repository at the revision you are reading it from.
 6. [UI, navigation, metadata, and assets](06-ui-navigation-metadata-and-assets.md)
 7. [Configuration and environment](07-configuration.md)
 8. [Request pipeline](08-request-pipeline.md)
-9. [Integrations: authentication, data, and adapters](09-integrations-auth-data-and-realtime.md)
+9. [Integrations: authentication, data, and adapters](09-integrations.md)
 10. [CLI reference](10-cli.md)
 11. [Architecture](11-architecture.md)
 12. [Development and testing](12-development-testing.md)

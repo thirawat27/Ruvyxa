@@ -217,4 +217,4 @@ policy ที่ต้องครอบคลุมควรจำกัด `sc
 แทนที่จะผ่อนทั้งเว็บ
 
 **ก่อนหน้า:** [Configuration และ environment](07-configuration.md) · **ถัดไป:**
-[การเชื่อมต่อ](09-integrations-auth-data-and-realtime.md)
+[การเชื่อมต่อ](09-integrations.md)

@@ -36,7 +36,7 @@
 | [UI, Navigation & Assets](docs/en/06-ui-navigation-metadata-and-assets.md) | Components, metadata, images, fonts              |
 | [Configuration](docs/en/07-configuration.md)                               | `ruvyxa.config.ts` and environment variables     |
 | [Request pipeline](docs/en/08-request-pipeline.md)                         | Headers, redirects, rewrites, proxy, route files |
-| [Integrations](docs/en/09-integrations-auth-data-and-realtime.md)          | Database, sessions, adapters                     |
+| [Integrations](docs/en/09-integrations.md)                                 | Database, sessions, adapters                     |
 | [CLI](docs/en/10-cli.md)                                                   | Scripts, scaffolding, and the build loop         |
 | [Architecture](docs/en/11-architecture.md)                                 | Graph, bundler, dev server, diagnostics          |
 | [Development & Testing](docs/en/12-development-testing.md)                 | Develop, test, and package the framework         |

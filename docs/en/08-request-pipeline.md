@@ -226,4 +226,4 @@ should scope `script-src 'unsafe-inline'` to those routes with a narrower `sourc
 the whole site.
 
 **Previous:** [Configuration and environment](07-configuration.md) · **Next:**
-[Integrations](09-integrations-auth-data-and-realtime.md)
+[Integrations](09-integrations.md)
