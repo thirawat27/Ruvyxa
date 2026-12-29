@@ -372,6 +372,7 @@ fn the_release_gate_covers_more_than_one_platform_and_runs_the_end_to_end_lanes(
         "smoke-dev-server.mjs",
         "smoke-runtime-adapter.mjs",
         "pack:smoke",
+        "smoke:installed",
     ] {
         assert!(
             scripts.contains(lane),

@@ -22,7 +22,13 @@ pnpm format:check
 pnpm check:unused
 pnpm release:validate
 pnpm pack:smoke
+pnpm smoke:installed
 ```
+
+จากนั้น `pnpm smoke:installed` จะใช้ tarball ชุดนั้นแบบผู้ใช้จริง: ติดตั้งนอก repository, สร้าง starter ทั้งสี่
+แล้วลองทุกคำสั่งของ CLI, ฟอร์ม, API, การแก้ไฟล์ขณะรัน `dev` และ request จำนวนมากพร้อมกัน ใส่ `--adapters` เพื่อ
+deploy ไปทุก adapter และ compile `ruvyxa adds axum` ด้วย ส่วน `--npm 2.0.1` จะทดสอบรุ่นที่ publish แล้วแทน
+ใช้ตรวจหลังปล่อยรุ่น
 
 `pnpm release:validate` คือ gate ตัวครอบ: มันรัน `lint` แล้วตามด้วย repository check แต่ละตัว — package
 metadata, release publish plan, `oxc` lockstep, Markdown link, path ของ repository ที่ถูกอ้างใน source
