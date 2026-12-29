@@ -33,6 +33,23 @@
   so the "Try again" button never recovered. Both now fetch the payload again and keep client state.
 - **`hreflang` links:** a `$` in the request path was read as a replacement pattern, which corrupted
   the alternate links of a localized page.
+- **`proxy.handler` and published files (security):** the self-hosted Node, Bun, and Deno servers
+  sent images, CSS, JavaScript, and fonts from `public/` before the proxy ran, so a rule guarding
+  `/private/*` did not cover them. Files now come after `redirects()`, `proxy.handler`, and
+  `beforeFiles`, and `headers()`, CORS, and rate limits apply to them, as under `ruvyxa start`. A
+  404 the proxy answers is no longer replaced by a file. `/__ruvyxa/client/*` still skips the proxy.
+- **Streaming under compression:** on the Node and Bun servers a compressed page arrived all at once
+  when its slowest part finished. Each chunk is now sent as it is produced.
+- **`headers()` with a non-Latin path:** a rule that puts part of the path in a value failed the
+  request on a URL such as `/บทความ`, and `ruvyxa start` dropped the header. The value is now
+  percent-encoded on both.
+- **Pipelined requests (Node):** a response was cut off when the one before it on the same
+  connection finished more than `RUVYXA_HEADERS_TIMEOUT` earlier.
+- **`cache.handler` on Cloudflare and Vercel Edge:** `revalidateTag()` and `invalidateCache()` never
+  reached the project's store, and Cloudflare kept ISR documents in KV regardless of it.
+- **Actions on Firebase:** Hosting calls the function under another host name, so every server
+  action was refused as cross-site and `request.url` named the function. Both now use the visitor's
+  host, from `X-Forwarded-Host`.
 
 ## v1.2.0 (2026-12-08)
 
