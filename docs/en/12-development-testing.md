@@ -22,7 +22,14 @@ pnpm format:check
 pnpm check:unused
 pnpm release:validate
 pnpm pack:smoke
+pnpm smoke:installed
 ```
+
+`pnpm smoke:installed` then uses those tarballs as a user would: it installs them outside the
+repository, scaffolds the four starters, and drives every CLI command, the forms, the API, a live
+edit, and a burst of requests. `--adapters` also deploys to every adapter and compiles
+`ruvyxa adds axum`; `--npm 2.0.1` tests a published version instead, which is the check to run after
+a release.
 
 `pnpm release:validate` is the umbrella gate: it runs `lint` and then the individual repository
 checks — package metadata, the release publish plan, `oxc` lockstep, Markdown links, repository

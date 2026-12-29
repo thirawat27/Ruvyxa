@@ -2071,6 +2071,103 @@ describe('action payload envelope', () => {
   })
 })
 
+/**
+ * A `<form method="post" action="/__ruvyxa/action?…">` is a navigation: whatever
+ * comes back is the page the visitor sees. It used to be the JSON envelope, so
+ * pressing a button in the `crud` starter replaced the page with raw JSON.
+ */
+describe('a plain form posted to a server action', () => {
+  const route = { id: 'tasks', path: '/tasks', kind: 'page', file: 'page.tsx', render: {} }
+  const save = Object.assign(async () => ({ ok: true }), { ruvyxa: { kind: 'action' } })
+  const own = Object.assign(async () => new Response('mine', { status: 201 }), {
+    ruvyxa: { kind: 'action' },
+  })
+  const invalid = Object.assign(
+    async () => {
+      const error = new Error('secret detail')
+      error[Symbol.for('ruvyxa.actionInputError')] = true
+      throw error
+    },
+    { ruvyxa: { kind: 'action' } },
+  )
+  const broken = Object.assign(
+    async () => {
+      throw new Error('secret detail')
+    },
+    { ruvyxa: { kind: 'action' } },
+  )
+  const handler = createHandler({
+    routes: [route],
+    importPage: async () => ({}),
+    importAction: async () => ({ save, own, invalid, broken }),
+  })
+  const post = (name, headers = {}) =>
+    handler(
+      new Request(`http://app.test/__ruvyxa/action?path=/tasks&name=${name}`, {
+        method: 'POST',
+        body: 'title=x',
+        headers: {
+          host: 'app.test',
+          origin: 'http://app.test',
+          'content-type': 'application/x-www-form-urlencoded',
+          ...headers,
+        },
+      }),
+    )
+  const navigation = { 'sec-fetch-mode': 'navigate', accept: 'text/html,*/*;q=0.8' }
+
+  it('goes back to the page the form was on', async () => {
+    const response = await post('save', { ...navigation, referer: 'http://app.test/board?tab=2' })
+    assert.equal(response.status, 303)
+    assert.equal(response.headers.get('location'), '/board?tab=2')
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+  })
+
+  it('goes to the page the action belongs to without a usable referer', async () => {
+    for (const referer of [
+      undefined,
+      'https://elsewhere.example/tasks',
+      'not a url',
+      'http://app.test/__ruvyxa/action?path=/tasks&name=save',
+    ]) {
+      const response = await post('save', { ...navigation, ...(referer && { referer }) })
+      assert.equal(response.headers.get('location'), '/tasks', String(referer))
+    }
+  })
+
+  it('never sends the visitor to another host', async () => {
+    const response = await post('save', { ...navigation, referer: 'http://app.test//evil.example' })
+    assert.equal(response.headers.get('location'), '/evil.example')
+  })
+
+  it('recognises the browser by Accept where Sec-Fetch-Mode is not sent', async () => {
+    assert.equal((await post('save', { accept: navigation.accept })).status, 303)
+  })
+
+  it('still answers fetch() with the JSON envelope', async () => {
+    for (const headers of [{}, { accept: '*/*' }, { ...navigation, 'sec-fetch-mode': 'cors' }]) {
+      const response = await post('save', headers)
+      assert.equal(response.status, 200)
+      assert.deepEqual(await response.json(), { data: { ok: true }, invalidated: [] })
+    }
+  })
+
+  it('passes a Response the action built through untouched', async () => {
+    const response = await post('own', navigation)
+    assert.equal(response.status, 201)
+    assert.equal(await response.text(), 'mine')
+  })
+
+  it('answers refused input with 400 and a failure with 500, without the detail', async () => {
+    const refused = await post('invalid')
+    assert.equal(refused.status, 400)
+    assert.doesNotMatch(await refused.text(), /secret/)
+    const failed = await post('broken')
+    assert.equal(failed.status, 500)
+    assert.doesNotMatch(await failed.text(), /secret/)
+  })
+})
+
 describe('concurrent misses on a stored document', () => {
   function storeHandler(strategy, extra = {}) {
     const counts = { renders: 0, writes: 0 }

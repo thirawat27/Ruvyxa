@@ -1403,6 +1403,23 @@ async function checkServerAction() {
     throw new Error(`${runtime}: server action reported no invalidation: ${answer.slice(0, 200)}`)
   }
 
+  // The same action from a plain form, which has to land on a page.
+  const submitted = await rawPost(
+    '/__ruvyxa/action?path=/todos&name=createTodo',
+    {
+      'content-type': 'application/x-www-form-urlencoded',
+      accept: 'text/html',
+      origin: base,
+      referer: `${base}/todos`,
+    },
+    'title=from-form',
+  )
+  if (submitted.status !== 303 || submitted.headers.location !== '/todos') {
+    throw new Error(
+      `${runtime}: a submitted form answered ${submitted.status} → ${submitted.headers.location}`,
+    )
+  }
+
   // The header a cross-origin page cannot set without a preflight. Without this
   // the endpoint is a write primitive for any site the visitor also has open.
   const unguarded = await rawPost(

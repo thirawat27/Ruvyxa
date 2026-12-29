@@ -836,8 +836,7 @@ export function createHandler(options) {
       // rather than inside `dispatch`, so the same 413 is produced on both
       // paths. Anything else is the handler's fault and is reported as such.
       if (isBodyLimitError(error)) return textResponse(413, ingress.message)
-      const message = error instanceof Error ? error.message : String(error)
-      console.error('[ruvyxa] proxy handler failed:', logValue(message))
+      logFailure('proxy handler failed', error)
       return textResponse(500, 'Internal Server Error')
     }
   }
@@ -961,12 +960,8 @@ export function createHandler(options) {
     try {
       canonicalPathname = canonicalRequestPath(rawPathname)
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      console.error(`[ruvyxa] Malformed request path ${logValue(rawPathname)}:`, logValue(message))
-      return new Response('Bad Request', {
-        status: 400,
-        headers: { 'content-type': 'text/plain; charset=utf-8' },
-      })
+      logFailure(`Malformed request path ${logValue(rawPathname)}`, error)
+      return textResponse(400, 'Bad Request')
     }
     const pathname = stripBasePath(canonicalPathname, basePath)
     // A request outside the configured base path is not ours to serve.
@@ -1019,16 +1014,7 @@ export function createHandler(options) {
       // The application's own `app/not-found.tsx`, if it has one.
       const document =
         typeof notFoundDocument === 'function' ? await notFoundDocument(pathname) : notFoundDocument
-      if (document) {
-        return new Response(document, {
-          status: 404,
-          headers: {
-            'content-type': 'text/html; charset=utf-8',
-            'cache-control': DOCUMENT_CACHE_CONTROL,
-          },
-        })
-      }
-      return new Response('Not Found', { status: 404 })
+      return notFoundResponse(document)
     }
 
     const { route, params } = match
@@ -1042,10 +1028,7 @@ export function createHandler(options) {
     // (`/sitemap.xml`, `/api/data.json`) still match — only dynamic segments
     // are refused.
     if (isStaticAssetPath(pathname) && hasDynamicSegment(route.path)) {
-      return new Response('Not Found', {
-        status: 404,
-        headers: { 'content-type': 'text/plain; charset=utf-8' },
-      })
+      return textResponse(404, 'Not Found')
     }
 
     // Check platform support for the route's strategy
@@ -1078,8 +1061,7 @@ export function createHandler(options) {
     // declared-length rejection above, so a client cannot tell which of the
     // two bounds caught it.
     if (isBodyLimitError(error)) return textResponse(413, 'Request body is too large')
-    const message = error instanceof Error ? error.message : String(error)
-    console.error(`[ruvyxa] Error handling ${logValue(pathname)}:`, logValue(message))
+    logFailure(`Error handling ${logValue(pathname)}`, error)
     // Logged and never sent: internal error text is not for clients.
     return options.errorResponse?.(error, pathname) ?? textResponse(500, 'Internal Server Error')
   }
@@ -1182,8 +1164,7 @@ export function createHandler(options) {
         },
       })
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      console.error(`[ruvyxa] Flight render ${logValue(pathname)} failed:`, logValue(message))
+      logFailure(`Flight render ${logValue(pathname)} failed`, error)
       return new Response(publicFlightError(error, pathname), {
         status: 500,
         headers: {
@@ -1320,11 +1301,9 @@ export function createHandler(options) {
         },
       })
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      console.error(
-        `[ruvyxa] Server-components payload ${logValue(pathname)} failed:`,
-        logValue(message),
-      )
+      // The router loads the document instead, which is where `not-found.tsx` is.
+      if (error?.__ruvyxaNotFound) return textResponse(404, 'Not Found')
+      logFailure(`Server-components payload ${logValue(pathname)} failed`, error)
       // The text is deliberately not the error's: this endpoint answers a
       // browser.
       return textResponse(500, 'Server-components payload render failed')
@@ -1411,11 +1390,7 @@ export function createHandler(options) {
         },
       })
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      console.error(
-        `[ruvyxa] Server function ${logValue(reference)} on ${logValue(pathname)} failed:`,
-        logValue(message),
-      )
+      logFailure(`Server function ${logValue(reference)} on ${logValue(pathname)} failed`, error)
       return textResponse(500, 'Server function failed')
     }
   }
@@ -1621,10 +1596,9 @@ export function createHandler(options) {
       if (isBodyLimitError(error)) {
         return textResponse(413, 'Action payload is too large')
       }
-      const message = error instanceof Error ? error.message : String(error)
-      console.error(
-        `[ruvyxa] Server action ${logValue(actionName)} on ${logValue(canonicalTarget)} failed:`,
-        logValue(message),
+      logFailure(
+        `Server action ${logValue(actionName)} on ${logValue(canonicalTarget)} failed`,
+        error,
       )
       // Serverless is production: the detail stays in the platform log.
       return textResponse(500, 'Internal Server Error')
@@ -1968,9 +1942,21 @@ export function createHandler(options) {
       url: pathname,
       params: params ?? {},
     })
-    const rendered = await runWithRequestContext(context, () =>
-      mod.render({ path: pathname, params: params ?? {}, formData, stream }),
-    )
+    const target = { path: pathname, params: params ?? {} }
+    const render = (options) =>
+      runWithRequestContext(context, () => mod.render({ ...target, ...options }))
+    let rendered
+    try {
+      rendered = await render({ formData, stream })
+    } catch (error) {
+      if (!error?.__ruvyxaNotFound) throw error
+      const document = await render({ notFound: true })
+      if (formData) await settleRequestCaches(context)
+      return notFoundResponse(
+        document && localizeHtmlDocument(document, route.path, pathname, target.params, i18n),
+        usedRequestContext(context) ? 'no-store' : DOCUMENT_CACHE_CONTROL,
+      )
+    }
     if (typeof rendered !== 'string') {
       // A streamed document. Nothing downstream stores it — `mayStream` is what
       // guarantees that — so there is no `.text()` here to undo the streaming.
@@ -2063,10 +2049,7 @@ async function handleDynamicImage(request, optimizer, defaultQuality = DEFAULT_I
     quality < MIN_IMAGE_QUALITY ||
     quality > MAX_IMAGE_QUALITY
   ) {
-    return new Response('Invalid image request', {
-      status: 400,
-      headers: { 'content-type': 'text/plain; charset=utf-8' },
-    })
+    return textResponse(400, 'Invalid image request')
   }
   return optimizer(request, { src, width, quality })
 }
@@ -2897,6 +2880,21 @@ function isBodyLimitError(error) {
     if (typeof current.message === 'string' && current.message.includes('RUV2212')) return true
   }
   return false
+}
+
+/** Report a failure in the log, which is the only place its text belongs. */
+function logFailure(what, error) {
+  const message = error instanceof Error ? error.message : String(error)
+  console.error(`[ruvyxa] ${what}:`, logValue(message))
+}
+
+/** A 404 with the application's own page in it, or the words when it has none. */
+function notFoundResponse(document, cacheControl = DOCUMENT_CACHE_CONTROL) {
+  if (!document) return new Response('Not Found', { status: 404 })
+  return new Response(document, {
+    status: 404,
+    headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': cacheControl },
+  })
 }
 
 function textResponse(status, message) {

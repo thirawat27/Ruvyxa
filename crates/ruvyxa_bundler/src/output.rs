@@ -425,7 +425,7 @@ const ROUTE_BOUNDARY_PRELUDE: &str = r#"class __ruvyxaBoundary extends React.Com
   render() {
     const error = this.state.error;
     if (error) {
-      if (error && error.__ruvyxaNotFound) {
+      if (error.__ruvyxaNotFound || error.digest === "RUVYXA_NOT_FOUND") {
         if (this.props.notFound) return React.createElement(this.props.notFound, null);
         throw error;
       }

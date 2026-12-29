@@ -24,7 +24,11 @@ pub fn find_runtime_script(root: &Path, file_name: &str) -> Option<PathBuf> {
         return Some(path);
     }
 
-    find_upwards(root, Path::new("node_modules/ruvyxa/runtime"), file_name)
+    // `--root` defaults to `.`, whose only parent is the empty path: walked as
+    // written, a hoisted install was never found and every command told the user
+    // to reinstall the package.
+    let root = ruvyxa_diagnostics::normalized_canonical_path(root);
+    find_upwards(&root, Path::new("node_modules/ruvyxa/runtime"), file_name)
 }
 
 /// Walk `start` and each of its ancestors looking for `<dir>/<relative>/<file_name>`.

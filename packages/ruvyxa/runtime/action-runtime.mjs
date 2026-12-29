@@ -22,6 +22,9 @@ const ACTION_CONTENT_TYPES = Object.freeze([
   'application/x-www-form-urlencoded',
 ])
 
+/** Set by `@ruvyxa/core/server` (`action-input.ts`) on whatever an action's `schema.parse` throws. */
+const ACTION_INPUT_ERROR = Symbol.for('ruvyxa.actionInputError')
+
 /** Stable content-bound action module identity. */
 export function actionReferenceId(routeId, source) {
   let hash = 0xcbf29ce484222325n
@@ -141,10 +144,75 @@ export function parseActionPayload(payloadText, contentType) {
   return parsed
 }
 
-/** Wrap a plain action return value in the documented JSON envelope. */
-function normalizeActionResult(result, invalidated) {
+/**
+ * Whether a browser submitted a plain `<form method="post">` and is about to
+ * show whatever comes back as the next page.
+ *
+ * `Sec-Fetch-Mode` answers it outright. Browsers leave that header off on plain
+ * HTTP to anything but localhost, so its absence falls back to `Accept`: a form
+ * post asks for `text/html`, and `fetch()` asks for everything unless told
+ * otherwise.
+ */
+function isFormNavigation(headers, contentType) {
+  if (contentType !== 'application/x-www-form-urlencoded') return false
+  const mode = headers.get('sec-fetch-mode')
+  if (mode !== null) return mode === 'navigate'
+  return (headers.get('accept') ?? '').toLowerCase().includes('text/html')
+}
+
+/**
+ * The page a submitted form goes back to: the one it was on, else the one the
+ * action belongs to.
+ *
+ * Only a path is ever returned, and never one starting `//`, which a browser
+ * reads as another host.
+ */
+function formReturnPath(headers, requestPath) {
+  const local = (url) => `/${url.pathname.replace(/^\/+/, '')}${url.search}`
+  const referer = headers.get('referer')
+  if (referer !== null && URL.canParse(referer)) {
+    const url = new URL(referer)
+    if (url.host === headers.get('host') && !url.pathname.startsWith('/__ruvyxa/')) {
+      return local(url)
+    }
+  }
+  return local(new URL(`http://localhost/${requestPath.replace(/^\/+/, '')}`))
+}
+
+/**
+ * Turn what an action returned into the answer its caller can use.
+ *
+ * A `Response` is the action's own and passes through. A `fetch()` gets the
+ * documented JSON envelope. A plain form gets `303 See Other` back to its page:
+ * the envelope would otherwise be the page the visitor lands on, and a reload
+ * would submit the form again.
+ */
+function normalizeActionResult(result, invalidated, headers, contentType, requestPath) {
   if (result instanceof Response) return result
+  if (isFormNavigation(headers, contentType)) {
+    return new Response(null, {
+      status: 303,
+      headers: { location: formReturnPath(headers, requestPath), 'cache-control': 'no-store' },
+    })
+  }
   return Response.json({ data: result, invalidated })
+}
+
+/**
+ * Answer an action whose schema refused its input, and rethrow anything else.
+ *
+ * A bad field is the caller's mistake, so it is a `400` rather than the `500` a
+ * failing handler gets. The schema's message goes to the log only: it was
+ * written for a developer and may quote anything it looked at. `JSON.stringify`
+ * keeps a caller-written name or value from starting a log line of its own.
+ */
+function refuseActionInput(error, actionName) {
+  if (error?.[ACTION_INPUT_ERROR] !== true) throw error
+  console.warn(
+    `[ruvyxa] Server action ${JSON.stringify(actionName)} refused its input:`,
+    JSON.stringify(error.message),
+  )
+  return textResponse(400, 'Action input is invalid')
 }
 
 /** True when `value` is an exported Ruvyxa action rather than a plain function. */
@@ -187,14 +255,19 @@ export async function runAction({
     body: contentType === 'application/x-www-form-urlencoded' ? payload : JSON.stringify(input),
   })
   const context = requestContext({ headerPairs: pairs, method: 'POST', url: requestPath })
-  const result = await runWithRequestContext(context, () =>
-    action(input, {
-      request,
-      invalidate(key) {
-        invalidated.push(key)
-      },
-    }),
-  )
+  let result
+  try {
+    result = await runWithRequestContext(context, () =>
+      action(input, {
+        request,
+        invalidate(key) {
+          invalidated.push(key)
+        },
+      }),
+    )
+  } catch (error) {
+    return { response: refuseActionInput(error, actionName), context }
+  }
 
   // The context travels with the response because this function owns it, and a
   // host that cannot reach it can only settle the part of the request this
@@ -205,7 +278,16 @@ export async function runAction({
   // went on serving what the caller believed it had invalidated. Handing over
   // one of the three collectors' output is what made the other two forgettable,
   // so the caller now gets the context and settles all of them.
-  return { response: normalizeActionResult(result, invalidated), context }
+  return {
+    response: normalizeActionResult(
+      result,
+      invalidated,
+      new Headers(pairs),
+      contentType,
+      requestPath,
+    ),
+    context,
+  }
 }
 
 function textResponse(status, message) {

@@ -32,6 +32,50 @@ describe('server API', () => {
     assert.equal(await save(' hello '), 'HELLO')
   })
 
+  it('marks what an action schema throws, and nothing the handler throws', async () => {
+    const mark = Symbol.for('ruvyxa.actionInputError')
+    const caught = async (call: Promise<unknown>) =>
+      (await call.then(
+        () => assert.fail('the action was expected to throw'),
+        (error: unknown) => error,
+      )) as Error & { [mark]?: boolean }
+
+    const refused = new TypeError('title required')
+    const picky = action
+      .input({
+        parse: (): string => {
+          throw refused
+        },
+      })
+      .handler(async () => 'never')
+    assert.equal(await caught(picky('x')), refused)
+    assert.equal((refused as Error & { [mark]?: boolean })[mark], true)
+
+    const broken = action.handler(async () => {
+      throw new Error('database is down')
+    })
+    assert.equal((await caught(broken('x')))[mark], undefined)
+  })
+
+  it('drops the cached value an action invalidates, and still tells the caller', async () => {
+    let reads = 0
+    const list = () =>
+      cache('tasks')
+        .ttl('5m')
+        .get(() => ++reads)
+    assert.equal(await list(), 1)
+    assert.equal(await list(), 1)
+
+    const reported: string[] = []
+    const save = action.handler(async ({ invalidate }) => invalidate('tasks'))
+    await save(undefined, { invalidate: (key) => reported.push(key) })
+    assert.equal(await list(), 2)
+    assert.deepEqual(reported, ['tasks'])
+
+    await save(undefined)
+    assert.equal(await list(), 3)
+  })
+
   it('creates redirect responses', () => {
     const response = redirect('/login')
     assert.equal(response.status, 302)

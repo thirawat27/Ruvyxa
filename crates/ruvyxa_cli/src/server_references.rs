@@ -48,7 +48,15 @@ impl ServerReferenceSources {
         Self {
             by_file: references
                 .into_iter()
-                .map(|reference| (normalize(&reference.file), reference.source))
+                .map(|reference| {
+                    // The worker keeps the spelling of the root it was given,
+                    // which `--root` may write through a link or as a Windows
+                    // short name (`C:\Users\RUNNER~1`); the bundler asks with
+                    // the resolved path. Resolved here, once per file, rather
+                    // than on every module the bundler loads.
+                    let file = ruvyxa_diagnostics::normalized_canonical_path(&reference.file);
+                    (normalize(&file), reference.source)
+                })
                 .collect(),
         }
     }
@@ -171,6 +179,26 @@ mod tests {
             loaded.is_some(),
             "a verbatim-prefixed path must find what an ordinary one reported"
         );
+    }
+
+    /// `--root` through a link, or a Windows short name, reaches the worker as
+    /// written and the bundler resolved. A build in such a directory refused
+    /// every server function with `RUV1820`. A detour through `..` is the one
+    /// second spelling every platform can write without privileges.
+    #[test]
+    fn matches_a_file_reported_through_another_spelling_of_its_root() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("linked")).unwrap();
+        std::fs::write(temp.path().join("actions.ts"), "'use server'").unwrap();
+        let reported = temp.path().join("linked/../actions.ts");
+        let resolved =
+            ruvyxa_diagnostics::normalized_canonical_path(&temp.path().join("actions.ts"));
+
+        let sources = ServerReferenceSources::new([reference(&reported.to_string_lossy())]);
+        let loaded = sources
+            .load(&resolved, &context(BundleTarget::Client))
+            .unwrap();
+        assert!(loaded.is_some());
     }
 
     /// The server graph runs this code rather than referencing it, and an

@@ -2491,8 +2491,11 @@ next to that page (`RUV1501` if missing).
 
 #### Response
 
-The action's result, or its error, under the status the action chose. `serverless-handler.mjs`
-answers it on every host.
+`{ data, invalidated }` as JSON for a `fetch()`, or the `Response` the action returned. A plain form
+is a navigation, so it gets `303 See Other` back to its page instead: `Sec-Fetch-Mode: navigate`
+identifies it, or `Accept: text/html` where a browser omits that header (plain HTTP). Input the
+schema refuses is `400`, a handler that throws is `500`, and neither carries the message.
+`action-runtime.mjs` decides this for every host.
 
 #### Security
 

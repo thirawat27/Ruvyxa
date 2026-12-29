@@ -129,6 +129,9 @@ async function buildServerComponentBundles(project, route, pageFile, index) {
   if (specials.loading) {
     imports.push(`import RouteLoading from ${JSON.stringify(toImportPath(specials.loading))}`)
   }
+  if (specials.notFound) {
+    imports.push(`import RouteNotFound from ${JSON.stringify(toImportPath(specials.notFound))}`)
+  }
   const { imports: metaImports, metaNames } = metaSourceImports(
     [...layouts, pageFile].map(toImportPath),
   )
@@ -144,6 +147,7 @@ async function buildServerComponentBundles(project, route, pageFile, index) {
       levels,
       routePath,
       loadingName: specials.loading ? 'RouteLoading' : null,
+      notFoundName: specials.notFound ? 'RouteNotFound' : null,
       metaNames,
     }),
     sourcefile: 'ruvyxa:rsc-server.tsx',
@@ -745,6 +749,9 @@ function pageRouteDefinition(
   // one — the same branch `client_hydration_script` takes for `hydrate = false`.
   const assetsLiteral = clientAssets === null ? 'null' : JSON.stringify(clientAssets)
 
+  // The host asks again with `ctx.notFound` after a page calls `notFound()`.
+  const withoutNotFound = specials.notFound ? '' : '\n  if (ctx?.notFound) return null'
+
   // A server-components route renders through the other pipeline entirely: the
   // page and its layouts never reach `react-dom/server` here, so none of the
   // tree, boundary, or meta machinery below applies to it. Its meta is resolved
@@ -768,7 +775,7 @@ function pageRouteDefinition(
         // that with the React instance this module renders with.
         `import ${JSON.stringify(toImportPath(serverComponents.registryFile))}`,
       ],
-      definition: `async function ${renderName}(ctx) {${
+      definition: `async function ${renderName}(ctx) {${withoutNotFound}${
         serverComponents.actionSpecifier
           ? `
   // A \`<form action={fn}>\` submitted without JavaScript posts here, with the
@@ -885,12 +892,13 @@ async function ${actionName}({ reference, body }) {
     routePath,
     metaNames,
     ...specialNames,
+    serverNotFoundName: specialNames.notFoundName,
   })}
 
-async function ${renderName}(ctx) {
+async function ${renderName}(ctx) {${withoutNotFound}
   const tree = ${treeName}(ctx)
   const assets = __ruvyxaDocumentAssets(${assetsLiteral}, ctx, null)
-  const lang = __ruvyxaResolveMeta([${metaNames.join(', ')}], ctx).lang
+  const lang = __ruvyxaResolveMeta([${metaNames.join(', ')}].slice(0, ctx?.notFound ? -1 : undefined), ctx).lang
 
   // Only when the caller asked, and it asks only where nothing is stored: a
   // pre-render, an ISR entry, and the \`requestScoped\` check that guards them

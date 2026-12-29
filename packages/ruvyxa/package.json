@@ -1,6 +1,6 @@
 {
   "name": "ruvyxa",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "The Ruvyxa CLI and runtime for building, validating, serving, and shipping production-minded web applications.",
   "license": "Apache-2.0",
   "type": "module",

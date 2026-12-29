@@ -125,7 +125,8 @@ contract คงที่ ส่วน compatibility number แยกอยู่
 ## Server action
 
 สร้าง action ด้วย `action.input(schema).handler(handler)` schema ต้องมี synchronous `parse(value)`
-action handler รับ `input` ที่ parse แล้ว, request, user data (หากมี) และ `invalidate(key)`
+action handler รับ `input` ที่ parse แล้ว, request, user data (หากมี) และ `invalidate(key)` ซึ่งล้างข้อมูลใน
+cache ของ key นั้น
 
 ```ts
 // app/todos/action.ts
@@ -145,6 +146,20 @@ export const createTodo = action
     return { id: crypto.randomUUID(), ...input, completed: false }
   })
 ```
+
+### ผู้เรียกได้อะไรกลับไป
+
+| ผู้เรียก                                                       | คำตอบ                                            |
+| ----------------------------------------------------------- | ------------------------------------------------ |
+| `fetch()`                                                   | JSON `{ "data": <ค่าที่คืน>, "invalidated": [...] }` |
+| `<form method="post" action="/__ruvyxa/action?...">` ธรรมดา | `303` กลับไปหน้าที่ฟอร์มอยู่ หรือหน้าของ action ถ้าไม่รู้     |
+| ทั้งสองแบบ เมื่อ handler คืน `Response`                          | `Response` นั้นตามเดิม                              |
+| ทั้งสองแบบ เมื่อ `parse` throw                                  | `400` ข้อความอยู่ใน log ของ server เท่านั้น            |
+| ทั้งสองแบบ เมื่อ handler throw                                  | `500` ข้อความอยู่ใน log ของ server เท่านั้น            |
+
+ฟอร์มธรรมดาทำงานได้โดยไม่ใช้ JavaScript ค่าที่คืนอย่าง `{ error }` จึงไม่มีที่ให้แสดง ถ้าผู้ใช้ต้องเห็น ให้คืน
+`redirect('/tasks?error=missing')` หรือใช้ `useActionState` กับ
+[server function](04-routing-rendering.md)
 
 กำหนด payload และ rate restriction ของ action ใต้ `security`; ดู [Security](13-security.md)
 

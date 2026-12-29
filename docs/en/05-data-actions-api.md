@@ -136,7 +136,7 @@ is carried separately by `schemaVersion`, `protocolVersion`, and route `artifact
 
 Build an action with `action.input(schema).handler(handler)`. The schema only needs a synchronous
 `parse(value)` method. The action handler receives the parsed `input`, the request, optional user
-data, and `invalidate(key)`.
+data, and `invalidate(key)`, which drops the cached entries under that key.
 
 ```ts
 // app/todos/action.ts
@@ -156,6 +156,20 @@ export const createTodo = action
     return { id: crypto.randomUUID(), ...input, completed: false }
   })
 ```
+
+### What the caller gets back
+
+| Caller                                                       | Answer                                                                     |
+| ------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| `fetch()`                                                    | `{ "data": <returned value>, "invalidated": [...] }` as JSON               |
+| A plain `<form method="post" action="/__ruvyxa/action?...">` | `303` back to the page the form was on, or to the action's page if unknown |
+| Either, when the handler returns a `Response`                | That `Response`, unchanged                                                 |
+| Either, when `parse` throws                                  | `400`; the message goes to the server log only                             |
+| Either, when the handler throws                              | `500`; the message goes to the server log only                             |
+
+A plain form works without JavaScript, so a returned value such as `{ error }` has nowhere to
+appear: return `redirect('/tasks?error=missing')`, or use `useActionState` with a
+[server function](04-routing-rendering.md), when the visitor has to see it.
 
 Set action payload and rate restrictions under `security`; see [Security](13-security.md).
 

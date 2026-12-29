@@ -1,4 +1,4 @@
-import { Link } from '@ruvyxa/react'
+import { Link, notFound } from '@ruvyxa/react'
 import type { MetaFactory } from '@ruvyxa/react'
 import type { GetStaticParams, PageProps } from 'ruvyxa'
 
@@ -17,15 +17,8 @@ export const meta: MetaFactory = ({ params }) => {
 export default function BlogPost({ params }: Readonly<PageProps<{ slug: string }>>) {
   const post = findPost(params.slug)
 
-  if (!post) {
-    return (
-      <section aria-labelledby="missing-title">
-        <h1 id="missing-title">Post not found</h1>
-        <p>No post matches that address.</p>
-        <Link href="/blog">Back to all posts</Link>
-      </section>
-    )
-  }
+  // Renders not-found.tsx beside this file, with a 404 status.
+  if (!post) notFound()
 
   return (
     <article aria-labelledby="post-title">

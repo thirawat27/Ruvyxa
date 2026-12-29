@@ -1,5 +1,32 @@
 # Changelog
 
+## v2.0.1 (2026-12-30)
+
+No configuration or code change is needed to upgrade from 2.0.0.
+
+### Fixed
+
+- **Plain forms that post to a server action:** pressing a button replaced the page with the
+  action's raw JSON, including every button of the `crud` starter and the form `ruvyxa adds form`
+  writes. A form is now answered with `303` back to its page. `fetch()` still gets the JSON, and a
+  `Response` returned by the action is still sent unchanged.
+- **`invalidate(key)` in a server action:** it was reported to the caller and cleared nothing, so a
+  page went on showing the data the action had replaced until the cache entry expired. It clears the
+  entry now. A separate `invalidateCache(key)` beside it is no longer needed, and does no harm.
+- **Input an action's schema refuses:** it was answered `500` as if the server had failed. It is
+  `400` now. The message stays in the server log.
+- **Monorepos:** with `ruvyxa` hoisted to the workspace root, `ruvyxa build`, `dev`, and the other
+  commands run from the app's directory failed and asked for a reinstall.
+- **A project reached through a link, a Windows short path (`C:\Users\RUNNER~1`), or another letter
+  case:** a route that uses server functions failed to build with `RUV1820`, or built with two
+  copies of React and answered 500. The project root is now resolved once, before anything reads it.
+- **`notFound()`:** a page that called it answered 500. It answers 404 with the nearest
+  `not-found.tsx` inside the page's layouts, or a plain 404 when the project has none. An ISR page
+  with a `loading.tsx` stored its loading state instead.
+- **Server components:** the server log says what a component threw, not only that one did.
+- **The `blog` starter:** an address with no post answered 200. It is a 404 now.
+- **`ruvyxa adds axum`:** `ruvyxa-axum` is on crates.io, so the project it writes compiles.
+
 ## v2.0.0 (2026-12-29)
 
 1.2.0 was never published to npm, so an upgrade from 1.1.6 also includes the section below.

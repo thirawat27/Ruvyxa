@@ -138,6 +138,11 @@ jobs:
         run: pnpm release:validate
       - name: Smoke test package tarballs
         run: pnpm pack:smoke
+      # The tarballs of the step above, installed outside the repository and used
+      # as a project would: a hoisted install, every starter, every command.
+      - name: Use the packages as an installed project
+        timeout-minutes: 15
+        run: pnpm smoke:installed
       # Every lane below this one exercises a *build*. This one exercises the
       # command developers actually run: it starts `ruvyxa dev`, edits the
       # project under it, and checks what the browser would have been told —

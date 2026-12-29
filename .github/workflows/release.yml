@@ -166,6 +166,9 @@ jobs:
         run: |
           pnpm release:validate
           pnpm pack:smoke
+      - name: Use the packages as an installed project
+        timeout-minutes: 15
+        run: pnpm smoke:installed
       # Everything above is a check a developer can run. Everything below needs
       # a server started, and none of it stood between a tag and npm.
       - name: Build the CLI the end-to-end lanes run
