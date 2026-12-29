@@ -18,3 +18,21 @@ export function parseActionInput<TInput>(schema: Schema<TInput>, rawInput: unkno
     throw error
   }
 }
+
+/**
+ * The `invalidate(key)` an action handler receives: it drops the cached entries
+ * and tells the host, which lists the keys in the answer to a `fetch()`.
+ *
+ * Reporting alone left the page an action returns to showing the data the
+ * action had just replaced, for as long as the entry had to live. The cache is
+ * passed in because `server.ts` owns it and imports this module.
+ */
+export function actionInvalidate(
+  invalidateCache: (key: string) => void,
+  report: ((key: string) => void) | undefined,
+): (key: string) => void {
+  return (key) => {
+    invalidateCache(key)
+    report?.(key)
+  }
+}

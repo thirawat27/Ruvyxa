@@ -43,7 +43,7 @@ describe('server API', () => {
     const refused = new TypeError('title required')
     const picky = action
       .input({
-        parse: () => {
+        parse: (): string => {
           throw refused
         },
       })
@@ -55,6 +55,25 @@ describe('server API', () => {
       throw new Error('database is down')
     })
     assert.equal((await caught(broken('x')))[mark], undefined)
+  })
+
+  it('drops the cached value an action invalidates, and still tells the caller', async () => {
+    let reads = 0
+    const list = () =>
+      cache('tasks')
+        .ttl('5m')
+        .get(() => ++reads)
+    assert.equal(await list(), 1)
+    assert.equal(await list(), 1)
+
+    const reported: string[] = []
+    const save = action.handler(async ({ invalidate }) => invalidate('tasks'))
+    await save(undefined, { invalidate: (key) => void reported.push(key) })
+    assert.equal(await list(), 2)
+    assert.deepEqual(reported, ['tasks'])
+
+    await save(undefined)
+    assert.equal(await list(), 3)
   })
 
   it('creates redirect responses', () => {

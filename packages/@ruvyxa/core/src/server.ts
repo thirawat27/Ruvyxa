@@ -1,4 +1,4 @@
-import { parseActionInput } from './action-input.js'
+import { actionInvalidate, parseActionInput } from './action-input.js'
 
 export interface LoaderContext {
   params: Record<string, string>
@@ -93,7 +93,7 @@ function createActionBuilder<TInput>(schema?: Schema<TInput>): ActionBuilder<TIn
           input,
           request: ctx.request ?? new Request('http://localhost/'),
           user: ctx.user,
-          invalidate: ctx.invalidate ?? (() => {}),
+          invalidate: actionInvalidate(invalidateCache, ctx.invalidate),
         })
       }
 
