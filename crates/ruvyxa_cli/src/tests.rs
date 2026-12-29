@@ -541,10 +541,16 @@ fn finds_react_installed_at_a_workspace_root() {
 /// Neither installed nor declared is the one case that is genuinely broken.
 #[test]
 fn reports_react_missing_when_it_is_neither_installed_nor_declared() {
-    let temp = tempfile::tempdir().unwrap();
+    // Asked of the rule, not of a temporary directory: the lookup walks up, so
+    // a React above that directory would answer for it.
     let package = json!({ "dependencies": { "ruvyxa": "^1.0.32" } });
 
-    assert_eq!(react_compatibility(temp.path(), &package), "missing react");
+    assert_eq!(dependency_version(&package, "react"), None);
+    assert_eq!(compare_react_versions(None, None), "missing react");
+    assert_eq!(
+        compare_react_versions(Some("19.2.8"), None),
+        "missing react-dom"
+    );
 }
 
 /// Server components are opt-in, so a project without the RSC runtime gets no

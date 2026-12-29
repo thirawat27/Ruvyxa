@@ -303,14 +303,21 @@ pub(crate) fn resolved_dependency_version(
 }
 
 pub(crate) fn react_compatibility(root: &Path, package: &serde_json::Value) -> String {
-    let Some(react) = resolved_dependency_version(root, package, "react") else {
+    compare_react_versions(
+        resolved_dependency_version(root, package, "react").as_deref(),
+        resolved_dependency_version(root, package, "react-dom").as_deref(),
+    )
+}
+
+pub(crate) fn compare_react_versions(react: Option<&str>, react_dom: Option<&str>) -> String {
+    let Some(react) = react else {
         return "missing react".to_string();
     };
-    let Some(react_dom) = resolved_dependency_version(root, package, "react-dom") else {
+    let Some(react_dom) = react_dom else {
         return "missing react-dom".to_string();
     };
 
-    match (major_version(&react), major_version(&react_dom)) {
+    match (major_version(react), major_version(react_dom)) {
         (Some(left), Some(right)) if left == right => format!("ok (major {left})"),
         (Some(left), Some(right)) => format!("mismatch react {left} vs react-dom {right}"),
         _ => "unknown version format".to_string(),
