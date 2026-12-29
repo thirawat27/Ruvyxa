@@ -32,6 +32,31 @@ describe('server API', () => {
     assert.equal(await save(' hello '), 'HELLO')
   })
 
+  it('marks what an action schema throws, and nothing the handler throws', async () => {
+    const mark = Symbol.for('ruvyxa.actionInputError')
+    const caught = async (call: Promise<unknown>) =>
+      (await call.then(
+        () => assert.fail('the action was expected to throw'),
+        (error: unknown) => error,
+      )) as Error & { [mark]?: boolean }
+
+    const refused = new TypeError('title required')
+    const picky = action
+      .input({
+        parse: () => {
+          throw refused
+        },
+      })
+      .handler(async () => 'never')
+    assert.equal(await caught(picky('x')), refused)
+    assert.equal((refused as Error & { [mark]?: boolean })[mark], true)
+
+    const broken = action.handler(async () => {
+      throw new Error('database is down')
+    })
+    assert.equal((await caught(broken('x')))[mark], undefined)
+  })
+
   it('creates redirect responses', () => {
     const response = redirect('/login')
     assert.equal(response.status, 302)

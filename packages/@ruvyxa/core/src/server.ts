@@ -1,3 +1,5 @@
+import { parseActionInput } from './action-input.js'
+
 export interface LoaderContext {
   params: Record<string, string>
   request: Request
@@ -86,7 +88,7 @@ function createActionBuilder<TInput>(schema?: Schema<TInput>): ActionBuilder<TIn
     },
     handler<TResult>(handler: (ctx: ActionContext<TInput>) => TResult | Promise<TResult>) {
       const callable = async (rawInput: TInput, ctx: Partial<ActionContext<TInput>> = {}) => {
-        const input = schema ? schema.parse(rawInput) : rawInput
+        const input = schema ? parseActionInput(schema, rawInput) : rawInput
         return handler({
           input,
           request: ctx.request ?? new Request('http://localhost/'),
@@ -96,9 +98,7 @@ function createActionBuilder<TInput>(schema?: Schema<TInput>): ActionBuilder<TIn
       }
 
       return Object.assign(callable, {
-        ruvyxa: {
-          kind: 'action' as const,
-        },
+        ruvyxa: { kind: 'action' as const },
       })
     },
   }
