@@ -68,7 +68,7 @@ describe('server API', () => {
 
     const reported: string[] = []
     const save = action.handler(async ({ invalidate }) => invalidate('tasks'))
-    await save(undefined, { invalidate: (key) => void reported.push(key) })
+    await save(undefined, { invalidate: (key) => reported.push(key) })
     assert.equal(await list(), 2)
     assert.deepEqual(reported, ['tasks'])
 

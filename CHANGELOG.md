@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.0.1 (unreleased)
+## v2.0.1 (2026-12-30)
 
 No configuration or code change is needed to upgrade from 2.0.0.
 
