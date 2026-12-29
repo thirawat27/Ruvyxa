@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import {
   createReadStream,
   cpSync,
@@ -259,7 +260,8 @@ async function startProcessServer(
   { drainable = false }: { drainable?: boolean } = {},
 ): Promise<{
   client: Client
-  stop: () => void
+  /** Resolves once the process is gone, and with it its hold on its directory. */
+  stop: () => Promise<void>
   drain: () => void
   output: () => string
   port: number
@@ -320,7 +322,12 @@ async function startProcessServer(
 
   return {
     client: (pathname, init) => fetch(`http://127.0.0.1:${port}${pathname}`, init),
-    stop: () => child.kill(),
+    stop: async () => {
+      if (child.exitCode !== null || child.signalCode !== null) return
+      const exited = once(child, 'exit')
+      child.kill()
+      await exited
+    },
     // The signal an orchestrator sends, as opposed to `stop()`, which is the
     // test runner giving up on the process.
     drain: () => {
@@ -1415,10 +1422,8 @@ describe('generated standalone server temporary ISR cache', () => {
       assert.equal(warm.headers.get('x-ruvyxa-isr'), 'HIT')
       assert.match(await warm.text(), /first-1/)
     } finally {
-      started.stop()
+      await started.stop()
     }
-    // The process has to be gone before its directory is redeployed over.
-    await new Promise((resolve) => setTimeout(resolve, 300))
 
     // The second build, deployed *over the first* — same path, same host, same
     // temporary directory. This is the redeploy of an Amplify compute bundle,
@@ -1440,7 +1445,7 @@ describe('generated standalone server temporary ISR cache', () => {
       // longer publishes.
       assert.doesNotMatch(body, /first/, body)
     } finally {
-      started.stop()
+      await started.stop()
     }
 
     const created = (existsSync(cacheRoot) ? readdirSync(cacheRoot) : []).filter(
