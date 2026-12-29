@@ -2263,8 +2263,8 @@ function localizeHtmlDocument(html, routePath, pathname, params, config) {
   })
   if (!document.includes('hreflang=')) {
     document = /<\/head>/i.test(document)
-      ? document.replace(/<\/head>/i, `${links}</head>`)
-      : document.replace(/<body(?:\s[^>]*)?>/i, `${links}$&`)
+      ? document.replace(/<\/head>/i, () => `${links}</head>`)
+      : document.replace(/<body(?:\s[^>]*)?>/i, (body) => links + body)
   }
   return document
 }

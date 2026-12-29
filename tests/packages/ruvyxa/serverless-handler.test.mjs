@@ -671,7 +671,7 @@ describe('serverless i18n and dynamic image parity', () => {
   it('redirects to a supported locale and injects lang and hreflang metadata', async () => {
     const route = pageRoute('localized-about', '/[lang]/about')
     const handler = createHandler({
-      routes: [route],
+      routes: [route, pageRoute('localized-slug', '/[lang]/[slug]')],
       i18n,
       importPage: async () => ({
         render: async () => '<!doctype html><html><head></head><body>About</body></html>',
@@ -691,6 +691,10 @@ describe('serverless i18n and dynamic image parity', () => {
     const html = await localized.text()
     assert.match(html, /<html lang="th">/)
     assert.match(html, /hreflang="fr-FR" href="\/fr-FR\/about"/)
+
+    // `$&` and friends are replacement patterns, not text, to `String.replace`.
+    const dollar = await handler(new Request('http://localhost/en/a$&b'))
+    assert.match(await dollar.text(), /hreflang="fr-FR" href="\/fr-FR\/a\$&amp;b"/)
     assert.match(html, /hreflang="x-default" href="\/en\/about"/)
   })
 
