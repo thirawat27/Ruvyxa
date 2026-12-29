@@ -256,6 +256,19 @@ jobs:
         run: |
           cargo run -p ruvyxa_cli -- build --root examples/demo --adapter node
           node scripts/smoke-runtime-adapter.mjs node examples/demo/.ruvyxa/deploy/node 4401 --app demo
+      # The half of the framework that runs in a browser: hydration, soft
+      # navigation, server functions, and a refresh in place. Both hosts, on the
+      # two runners whose images carry Chrome. Uses the build the step above
+      # left behind.
+      - name: Use the feature fixture in a real browser
+        if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'
+        timeout-minutes: 15
+        shell: bash
+        env:
+          RUVYXA_CLI: ${{ github.workspace }}/target/debug/ruvyxa${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: |
+          node scripts/smoke-browser.mjs node examples/demo 4404
+          node scripts/smoke-browser.mjs dev examples/demo 4405
       # railway and render emit the same standalone server and the same layout
       # as the node adapter. That is a claim about three adapters that can drift
       # apart quietly, so each is launched under its own name: when it breaks,
