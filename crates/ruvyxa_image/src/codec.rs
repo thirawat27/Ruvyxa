@@ -4,7 +4,7 @@
 //! Two things live here because getting either wrong is expensive and the cost
 //! is invisible until someone profiles a large image:
 //!
-//! - **Borrowing, not copying.** `image_decode` normalizes every source to RGB8
+//! - **Borrowing, not copying.** `decode` normalizes every source to RGB8
 //!   or RGBA8, so a decoded buffer goes straight to both the resizer and the
 //!   WebP encoder. The `DynamicImage` path this replaced cloned for any other
 //!   layout, which on a 6000x4000 source is a 68 MB allocation and memcpy — per
@@ -19,11 +19,11 @@
 //! the wall time is the single full-size encode — so work spent shaving the
 //! resize does not show up, and only libwebp settings move the total. Re-check
 //! any of it with
-//! `cargo test --release -p ruvyxa_dev_server measure_ -- --ignored --nocapture`.
+//! `cargo test --release -p ruvyxa_image measure_ -- --ignored --nocapture`.
 
 use std::fmt;
 
-use crate::image_decode::{self, Decoded};
+use crate::decode::{self, Decoded};
 use pic_scale::{
     ImageStore, ImageStoreMut, ImageStoreScaling, ResamplingFunction, ScalingOptions,
     ThreadingPolicy,
@@ -61,7 +61,7 @@ pub type Result<T> = std::result::Result<T, ImageCodecError>;
 /// the header is a fixed-size prefix, while decoding allocates
 /// `width * height * channels` bytes before anything gets a chance to object.
 pub fn header_dimensions(source: &[u8]) -> Result<(u32, u32)> {
-    image_decode::header_dimensions(source)
+    decode::header_dimensions(source)
         .map_err(|error| ImageCodecError::InvalidBuffer(error.to_string()))
 }
 
@@ -74,7 +74,7 @@ pub fn header_dimensions(source: &[u8]) -> Result<(u32, u32)> {
 /// before the caller ever sees a dimension to reject. The header covers the
 /// honest case cheaply; `Limits` covers a header that lies about what follows.
 pub fn decode_within_pixel_budget(source: &[u8], max_pixels: u64) -> Result<Decoded> {
-    image_decode::decode_within_pixel_budget(source, max_pixels)
+    decode::decode_within_pixel_budget(source, max_pixels)
         .map_err(|error| ImageCodecError::InvalidBuffer(error.to_string()))
 }
 
@@ -88,7 +88,7 @@ pub enum PixelLayout {
 /// A decoded image whose pixels are ready to use without another conversion.
 ///
 /// `borrowed` is the common case, and now the only one: every decoder in
-/// `image_decode` normalizes to RGB8 or RGBA8, so the buffer a decode produces
+/// `decode` normalizes to RGB8 or RGBA8, so the buffer a decode produces
 /// is already in one of the two layouts WebP wants. The previous
 /// `DynamicImage`-based path had to branch on eight color types and clone for
 /// the ones that were neither, which on a 6000x4000 source was a 68 MB
@@ -261,7 +261,7 @@ pub fn scaled_height(source_width: u32, source_height: u32, target_width: u32) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image_decode::fixtures;
+    use crate::decode::fixtures;
 
     fn decoded(width: u32, height: u32, layout: PixelLayout, sample: &[u8]) -> Decoded {
         let channels = match layout {
@@ -452,7 +452,7 @@ mod tests {
     }
 
     /// Where the time actually goes, end to end. Run with
-    /// `cargo test --release -p ruvyxa_dev_server measure_ -- --ignored --nocapture`.
+    /// `cargo test --release -p ruvyxa_image measure_ -- --ignored --nocapture`.
     #[test]
     #[ignore = "measurement, not a correctness check"]
     fn measure_full_pipeline() {

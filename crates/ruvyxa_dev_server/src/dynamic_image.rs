@@ -3,12 +3,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use crate::image_codec::{Pixels, WebpSettings, encode_webp, scaled_height};
-use crate::image_decode::{DecodeError, decode_within_pixel_budget};
 use crate::static_assets::{contained_public_asset, is_safe_relative_path};
+use ruvyxa_image::TransformError;
 
 const MAX_SOURCE_BYTES: u64 = 20 * 1024 * 1024;
-const MAX_SOURCE_PIXELS: u64 = 50_000_000;
 const MAX_CACHE_ENTRIES: usize = 128;
 const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -382,47 +380,10 @@ pub(crate) async fn optimize(
     }
 
     let encoded = tokio::task::spawn_blocking(move || {
-        // The budget is answered from the header, before any pixels exist.
-        // `MAX_SOURCE_BYTES` bounds the *compressed* size, which says nothing
-        // about the decoded size: PNG compresses a uniform 50000x50000 canvas
-        // into a few hundred kilobytes, so decoding first and measuring after
-        // means the 10 GB allocation this limit exists to prevent has already
-        // happened by the time the check runs. The decoder reads the header it
-        // has already parsed and answers the budget from there, so this costs
-        // no extra pass; it then re-checks under its own allocation limit,
-        // because a header is only a claim and a hand-edited file can declare a
-        // small image before streaming a much larger one.
-        let decoded =
-            decode_within_pixel_budget(&source, MAX_SOURCE_PIXELS).map_err(
-                |error| match error {
-                    DecodeError::TooLarge { .. } => DynamicImageError::TooLarge,
-                    _ => DynamicImageError::Decode,
-                },
-            )?;
-        let (source_width, source_height) = (decoded.width, decoded.height);
-        // Borrows the decoded buffer when it is already RGB8/RGBA8, which is
-        // what both PNG and JPEG decode to. A request for the source's own
-        // width then reaches the encoder without a single pixel copy.
-        let pixels = Pixels::from_decoded(&decoded);
-        let target_width = width.min(source_width).max(1);
-        let settings = WebpSettings {
-            quality,
-            lossless: false,
-            // Runtime transforms are on the request path, where latency is what
-            // the user feels; the build has a cache to amortize a slower,
-            // smaller encode and this does not.
-            effort: 2,
-        };
-        let encoded = if target_width == source_width {
-            encode_webp(&pixels, settings)
-        } else {
-            let height = scaled_height(source_width, source_height, target_width);
-            pixels
-                .resize(target_width, height)
-                .and_then(|resized| encode_webp(&resized, settings))
-        }
-        .map_err(|_| DynamicImageError::Decode)?;
-        Ok::<Vec<u8>, DynamicImageError>(encoded)
+        ruvyxa_image::resize_to_webp(&source, width, quality).map_err(|error| match error {
+            TransformError::TooLarge => DynamicImageError::TooLarge,
+            TransformError::Decode | TransformError::Encode => DynamicImageError::Decode,
+        })
     })
     .await
     .map_err(|_| DynamicImageError::Worker)??;
@@ -523,7 +484,7 @@ mod tests {
         let source = temp.path().join("avatar.png");
         std::fs::write(
             &source,
-            crate::image_decode::fixtures::png(
+            ruvyxa_image::decode::fixtures::png(
                 100,
                 50,
                 png::ColorType::Rgba,
@@ -546,7 +507,7 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &second));
         // The response is WebP, so the header read doubles as a format check.
         assert_eq!(
-            crate::image_decode::header_dimensions(&first).unwrap(),
+            ruvyxa_image::decode::header_dimensions(&first).unwrap(),
             (40, 20)
         );
     }
@@ -556,7 +517,7 @@ mod tests {
     /// length alone.
     fn same_length_sources() -> (Vec<u8>, Vec<u8>) {
         let of = |rgba: &[u8; 4]| {
-            crate::image_decode::fixtures::png(
+            ruvyxa_image::decode::fixtures::png(
                 100,
                 50,
                 png::ColorType::Rgba,
@@ -743,11 +704,11 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            crate::image_decode::header_dimensions(&base).unwrap(),
+            ruvyxa_image::decode::header_dimensions(&base).unwrap(),
             (40, 20)
         );
         assert_eq!(
-            crate::image_decode::header_dimensions(&wider).unwrap(),
+            ruvyxa_image::decode::header_dimensions(&wider).unwrap(),
             (64, 32)
         );
         assert_ne!(

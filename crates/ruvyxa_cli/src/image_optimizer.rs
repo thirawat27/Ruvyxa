@@ -18,7 +18,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
-use ruvyxa_dev_server::image_codec::{
+use ruvyxa_image::codec::{
     Pixels, WebpSettings, decode_within_pixel_budget, encode_webp, header_dimensions, scaled_height,
 };
 
@@ -720,7 +720,7 @@ fn relative_url(root: &Path, path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ruvyxa_dev_server::image_decode;
+    use ruvyxa_image::decode as image_decode;
 
     /// The project default is what an absent `q` resolves to on every host.
     ///

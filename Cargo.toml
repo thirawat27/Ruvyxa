@@ -8,6 +8,8 @@ members = [
   "crates/ruvyxa_bundler",
   "crates/ruvyxa_tui",
   "crates/ruvyxa_axum",
+  "crates/ruvyxa_image",
+  "crates/ruvyxa_image_wasm",
 ]
 resolver = "3"
 

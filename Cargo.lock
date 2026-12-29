@@ -2362,6 +2362,7 @@ dependencies = [
  "ruvyxa_dev_server",
  "ruvyxa_diagnostics",
  "ruvyxa_graph",
+ "ruvyxa_image",
  "ruvyxa_middleware",
  "ruvyxa_tui",
  "serde",
@@ -2386,15 +2387,13 @@ dependencies = [
  "flate2",
  "futures-core",
  "futures-util",
- "image-webp",
- "jpeg-encoder",
  "notify",
  "parking_lot",
- "pic-scale",
  "png",
  "ruvyxa_bundler",
  "ruvyxa_diagnostics",
  "ruvyxa_graph",
+ "ruvyxa_image",
  "ruvyxa_middleware",
  "ruvyxa_tui",
  "serde",
@@ -2405,9 +2404,6 @@ dependencies = [
  "tower",
  "tracing",
  "walkdir 3.1.1",
- "webp",
- "zune-core",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -2429,6 +2425,26 @@ dependencies = [
  "serde_json",
  "tempfile",
  "walkdir 3.1.1",
+]
+
+[[package]]
+name = "ruvyxa_image"
+version = "1.2.0"
+dependencies = [
+ "image-webp",
+ "jpeg-encoder",
+ "pic-scale",
+ "png",
+ "webp",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "ruvyxa_image_wasm"
+version = "1.2.0"
+dependencies = [
+ "ruvyxa_image",
 ]
 
 [[package]]

@@ -13,7 +13,7 @@
 
 use std::io::Cursor;
 
-use crate::image_codec::PixelLayout;
+use crate::codec::PixelLayout;
 
 /// A decoded image, already in a layout the resizer and WebP encoder accept.
 pub struct Decoded {
@@ -180,9 +180,11 @@ fn decode_png(source: &[u8], max_pixels: u64, max_alloc: u64) -> Result<Decoded>
     decoder.set_limits(png::Limits {
         bytes: usize::try_from(max_alloc).unwrap_or(usize::MAX),
     });
+    // Before `read_info`, which sizes its buffers and, where `usize` is 32 bits,
+    // fails on an oversized header without saying that size was the reason.
+    let header = decoder.read_header_info().map_err(fail)?;
+    check_budget(header.width, header.height, max_pixels)?;
     let mut reader = decoder.read_info().map_err(fail)?;
-    let info = reader.info();
-    check_budget(info.width, info.height, max_pixels)?;
     let size = reader
         .output_buffer_size()
         .ok_or_else(|| fail("PNG output buffer size overflows"))?;
@@ -297,14 +299,15 @@ fn decode_webp(source: &[u8], max_pixels: u64, max_alloc: u64) -> Result<Decoded
     })
 }
 
-#[cfg(test)]
-pub(crate) mod fixtures {
+/// Encoders for test images.
+#[cfg(any(test, feature = "fixtures"))]
+pub mod fixtures {
     /// Encode a solid image as PNG in the given color type.
     ///
     /// Tests need real encoded bytes rather than a pixel buffer, because the
     /// behavior under test is the decoder's — palette expansion, 16-bit
     /// stripping, and grayscale widening all happen during decode.
-    pub(crate) fn png(
+    pub fn png(
         width: u32,
         height: u32,
         color: png::ColorType,
@@ -330,7 +333,7 @@ pub(crate) mod fixtures {
     }
 
     /// Encode a solid RGB image as JPEG.
-    pub(crate) fn jpeg(width: u16, height: u16, rgb: [u8; 3]) -> Vec<u8> {
+    pub fn jpeg(width: u16, height: u16, rgb: [u8; 3]) -> Vec<u8> {
         let mut out = Vec::new();
         let data: Vec<u8> = rgb
             .iter()
