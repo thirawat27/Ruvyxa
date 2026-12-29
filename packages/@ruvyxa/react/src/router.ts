@@ -2,10 +2,10 @@
  * Client-side navigation for Ruvyxa.
  *
  * Ruvyxa route bundles already know how to re-render into an existing root:
- * the generated entry calls `__RUVYXA_ROOT__.render(...)` when one exists and
- * `hydrateRoot(...)` when it does not. This module supplies the missing half —
- * a route table, history integration, and bundle loading — so a link click can
- * swap pages without a document load.
+ * the generated entry hydrates the document it was served with, and only
+ * registers its tree when a root already exists. This module supplies the
+ * missing half — a route table, history integration, bundle loading, and the
+ * render itself — so a link click can swap pages without a document load.
  *
  * ## Contract with the generated entry
  *
@@ -666,8 +666,6 @@ function createRouter(): RouterInstance {
       )
     }
     if (!entry.src) return false
-    globals.__RUVYXA_ROUTE_PARAMS__ = context.params
-    globals.__RUVYXA_REQUEST_PATH__ = context.pathname
     try {
       await import(/* @vite-ignore */ entry.src)
     } catch {

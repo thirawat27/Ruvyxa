@@ -1224,7 +1224,7 @@ export function routeRegistration({ name, routePath }) {
   // place they register the tree; `output.rs` mirrors this line and
   // `client_entry_matches_node_runtime_contract` keeps the two in lockstep.
   return `;(globalThis.${ROUTE_REGISTRY_GLOBAL} ||= {})[${JSON.stringify(routePath)}] = ${name}
-globalThis.${ROUTE_PATTERN_GLOBAL} = ${JSON.stringify(routePath)}`
+if (!globalThis.__RUVYXA_ROOT__) globalThis.${ROUTE_PATTERN_GLOBAL} = ${JSON.stringify(routePath)}`
 }
 
 /**
@@ -1283,25 +1283,22 @@ ${shell}
 ${clientBootstrapPrelude()}
 ${rootOptionsPrelude()}
 
-const __ruvyxaCtx = {
-  path: globalThis.__RUVYXA_REQUEST_PATH__ ?? ${requestPathLiteral},
-  params: globalThis.__RUVYXA_ROUTE_PARAMS__ ?? ${paramsLiteral},
-}
-const __ruvyxaTreeElement = __ruvyxaTree(__ruvyxaCtx)
-
-if (globalThis.__RUVYXA_ROOT__) {
-  globalThis.__RUVYXA_ROOT__.render(__ruvyxaTreeElement)
-} else if (globalThis.__RUVYXA_CSR__) {
-  // A client-rendered route is served as a shell the server never rendered
-  // this tree into, so there is no markup to hydrate against and matching one
-  // is a guaranteed mismatch — React discards the document and warns (#418).
-  // Mounting is what the shell is for. The Rust entry had this branch and this
-  // one did not, so the same route mounted under \`ruvyxa start\` and mismatched
-  // under \`ruvyxa dev\`.
-  globalThis.__RUVYXA_ROOT__ = createRoot(document, __ruvyxaRootOptions)
-  globalThis.__RUVYXA_ROOT__.render(__ruvyxaTreeElement)
-} else {
-  globalThis.__RUVYXA_ROOT__ = hydrateRoot(document, __ruvyxaTreeElement, __ruvyxaRootOptions)
+// With a root mounted, a navigation loaded this bundle and the router renders
+// it. Rendering here let a slow, superseded load replace the page that won.
+if (!globalThis.__RUVYXA_ROOT__) {
+  const __ruvyxaTreeElement = __ruvyxaTree({
+    path: globalThis.__RUVYXA_REQUEST_PATH__ ?? ${requestPathLiteral},
+    params: globalThis.__RUVYXA_ROUTE_PARAMS__ ?? ${paramsLiteral},
+  })
+  if (globalThis.__RUVYXA_CSR__) {
+    // A client-rendered route is served as a shell the server never rendered
+    // this tree into: there is no markup to hydrate against, and React would
+    // discard the document and warn (#418). Mounting is what the shell is for.
+    globalThis.__RUVYXA_ROOT__ = createRoot(document, __ruvyxaRootOptions)
+    globalThis.__RUVYXA_ROOT__.render(__ruvyxaTreeElement)
+  } else {
+    globalThis.__RUVYXA_ROOT__ = hydrateRoot(document, __ruvyxaTreeElement, __ruvyxaRootOptions)
+  }
 }
 window.__RUVYXA_HYDRATED = true
 `
@@ -1762,21 +1759,19 @@ function ${RSC_TREE_LOCAL}(payload, ctx) {
 
 ;(globalThis.${RSC_ROUTE_REGISTRY_GLOBAL} ||= {})[${JSON.stringify(routePath)}] = ${RSC_TREE_LOCAL};
 
-const __ruvyxaCtx = {
-  path: globalThis.__RUVYXA_REQUEST_PATH__ ?? ${requestPathLiteral},
-  params: globalThis.__RUVYXA_ROUTE_PARAMS__ ?? ${paramsLiteral},
-}
-globalThis.${ROUTE_PATTERN_GLOBAL} = ${JSON.stringify(routePath)}
-const __ruvyxaPayload = __ruvyxaReadPayload()
-
-if (__ruvyxaPayload !== null) {
-  const __ruvyxaElement = ${RSC_TREE_LOCAL}(__ruvyxaPayload, __ruvyxaCtx)
-  if (globalThis.__RUVYXA_ROOT__) {
-    globalThis.__RUVYXA_ROOT__.render(__ruvyxaElement)
-  } else {
+// Only the document this bundle was served with is its own to render: on a
+// navigation the inline payload still belongs to the page being left.
+if (!globalThis.__RUVYXA_ROOT__) {
+  globalThis.${ROUTE_PATTERN_GLOBAL} = ${JSON.stringify(routePath)}
+  const __ruvyxaPayload = __ruvyxaReadPayload()
+  if (__ruvyxaPayload !== null) {
+    const __ruvyxaElement = ${RSC_TREE_LOCAL}(__ruvyxaPayload, {
+      path: globalThis.__RUVYXA_REQUEST_PATH__ ?? ${requestPathLiteral},
+      params: globalThis.__RUVYXA_ROUTE_PARAMS__ ?? ${paramsLiteral},
+    })
     globalThis.__RUVYXA_ROOT__ = hydrateRoot(document, __ruvyxaElement, __ruvyxaRootOptions)
+    window.__RUVYXA_HYDRATED = true
   }
-  window.__RUVYXA_HYDRATED = true
 }
 `
 }
