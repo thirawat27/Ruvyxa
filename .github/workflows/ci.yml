@@ -191,9 +191,12 @@ jobs:
       - name: Build and launch Node deployment artifact
         timeout-minutes: 15
         shell: bash
+        env:
+          RUVYXA_CLI: ${{ github.workspace }}/target/debug/ruvyxa${{ runner.os == 'Windows' && '.exe' || '' }}
         run: |
           cargo run -p ruvyxa_cli -- build --root examples/deploy-smoke --adapter node
           node scripts/smoke-runtime-adapter.mjs node examples/deploy-smoke/.ruvyxa/deploy/node 4390
+          node scripts/smoke-runtime-adapter.mjs start examples/deploy-smoke 4406
       - name: Set up Bun runtime parity
         if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -253,9 +256,12 @@ jobs:
       - name: Deploy and probe the feature fixture
         timeout-minutes: 20
         shell: bash
+        env:
+          RUVYXA_CLI: ${{ github.workspace }}/target/debug/ruvyxa${{ runner.os == 'Windows' && '.exe' || '' }}
         run: |
           cargo run -p ruvyxa_cli -- build --root examples/demo --adapter node
           node scripts/smoke-runtime-adapter.mjs node examples/demo/.ruvyxa/deploy/node 4401 --app demo
+          node scripts/smoke-runtime-adapter.mjs start examples/demo 4407 --app demo
       # The half of the framework that runs in a browser: hydration, soft
       # navigation, server functions, and a refresh in place. Both hosts, on the
       # two runners whose images carry Chrome. Uses the build the step above
