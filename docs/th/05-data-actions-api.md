@@ -125,7 +125,8 @@ contract คงที่ ส่วน compatibility number แยกอยู่
 ## Server action
 
 สร้าง action ด้วย `action.input(schema).handler(handler)` schema ต้องมี synchronous `parse(value)`
-action handler รับ `input` ที่ parse แล้ว, request, user data (หากมี) และ `invalidate(key)`
+action handler รับ `input` ที่ parse แล้ว, request, user data (หากมี) และ `invalidate(key)` ซึ่งล้างข้อมูลใน
+cache ของ key นั้น
 
 ```ts
 // app/todos/action.ts

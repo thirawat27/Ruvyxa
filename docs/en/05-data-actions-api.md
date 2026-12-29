@@ -136,7 +136,7 @@ is carried separately by `schemaVersion`, `protocolVersion`, and route `artifact
 
 Build an action with `action.input(schema).handler(handler)`. The schema only needs a synchronous
 `parse(value)` method. The action handler receives the parsed `input`, the request, optional user
-data, and `invalidate(key)`.
+data, and `invalidate(key)`, which drops the cached entries under that key.
 
 ```ts
 // app/todos/action.ts

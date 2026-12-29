@@ -10,6 +10,9 @@ No configuration or code change is needed to upgrade from 2.0.0.
   action's raw JSON, including every button of the `crud` starter and the form `ruvyxa adds form`
   writes. A form is now answered with `303` back to its page. `fetch()` still gets the JSON, and a
   `Response` returned by the action is still sent unchanged.
+- **`invalidate(key)` in a server action:** it was reported to the caller and cleared nothing, so a
+  page went on showing the data the action had replaced until the cache entry expired. It clears the
+  entry now. A separate `invalidateCache(key)` beside it is no longer needed, and does no harm.
 - **Input an action's schema refuses:** it was answered `500` as if the server had failed. It is
   `400` now. The message stays in the server log.
 - **Monorepos:** with `ruvyxa` hoisted to the workspace root, `ruvyxa build`, `dev`, and the other

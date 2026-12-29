@@ -62,7 +62,7 @@ meaning of the input. Test with valid JSON, invalid JSON, empty text, and an ove
 
 ```ts
 // app/tasks/server.ts
-import { action, cache, invalidateCache, loader } from 'ruvyxa/server'
+import { action, cache, loader } from 'ruvyxa/server'
 
 export const listTasks = loader(({ cache }) =>
   cache('tasks:list')
@@ -86,13 +86,13 @@ export const createTask = action
   .handler(({ input, invalidate }) => {
     if (!input.title) throw new Error('title is required')
     invalidate('tasks')
-    invalidateCache('tasks')
     return { id: crypto.randomUUID(), ...input }
   })
 ```
 
-`invalidate('tasks')` is action invalidation metadata; `invalidateCache('tasks')` clears the
-process-local cache key/prefix. Use a shared data/cache design when multiple processes must agree.
+`invalidate('tasks')` clears the cached entries under `tasks` and every key that starts with
+`tasks:`, and lists the key in the answer to a `fetch()`. Outside an action, call
+`invalidateCache('tasks')`. Use a shared data/cache design when multiple processes must agree.
 
 ## 4. Client data loading with recoverable UI
 

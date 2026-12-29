@@ -61,7 +61,7 @@ valid JSON, invalid JSON, text ว่าง และค่าที่ยาว
 
 ```ts
 // app/tasks/server.ts
-import { action, cache, invalidateCache, loader } from 'ruvyxa/server'
+import { action, cache, loader } from 'ruvyxa/server'
 
 export const listTasks = loader(({ cache }) =>
   cache('tasks:list')
@@ -85,13 +85,13 @@ export const createTask = action
   .handler(({ input, invalidate }) => {
     if (!input.title) throw new Error('title is required')
     invalidate('tasks')
-    invalidateCache('tasks')
     return { id: crypto.randomUUID(), ...input }
   })
 ```
 
-`invalidate('tasks')` คือ action invalidation metadata; `invalidateCache('tasks')` ล้าง process-local
-cache key/prefix ใช้ shared data/cache design เมื่อต้องให้หลาย process เห็นข้อมูลตรงกัน
+`invalidate('tasks')` ล้าง cache ของ key `tasks` และทุก key ที่ขึ้นต้นด้วย `tasks:` แล้วแจ้ง key นั้นในคำตอบของ
+`fetch()` นอก action ให้เรียก `invalidateCache('tasks')` ใช้ shared data/cache design เมื่อต้องให้หลาย
+process เห็นข้อมูลตรงกัน
 
 ## 4. Client data loading พร้อม UI ที่ retry ได้
 
