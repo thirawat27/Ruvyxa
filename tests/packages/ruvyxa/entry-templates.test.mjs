@@ -401,7 +401,7 @@ describe('a client entry loaded by a navigation', () => {
   function runEntry(source, globals) {
     const calls = []
     const React = {
-      Component: class {},
+      Component: Object,
       createContext: () => ({ Provider: 'Provider' }),
       createElement: (type, props, ...children) => ({ type, props, children }),
     }
