@@ -622,6 +622,7 @@ function createRouter(): RouterInstance {
   async function renderRouteWithTransition(
     context: RouteContextValue,
     enabled: boolean | undefined,
+    id: number,
   ): Promise<boolean> {
     if (!enabled || typeof document === 'undefined') return renderRoute(context)
     const documentWithTransitions = document as Document & {
@@ -633,15 +634,12 @@ function createRouter(): RouterInstance {
     if (reducedMotion || !documentWithTransitions.startViewTransition) {
       return renderRoute(context)
     }
-    const factory = globals.__RUVYXA_ROUTES__?.[context.route]
-    const root = globals.__RUVYXA_ROOT__
-    if (!factory || !root) return false
-    globals.__RUVYXA_ROUTE_PARAMS__ = context.params
-    globals.__RUVYXA_REQUEST_PATH__ = context.pathname
-    globals.__RUVYXA_ROUTE_PATTERN__ = context.route
+    if (!globals.__RUVYXA_ROUTES__?.[context.route] || !globals.__RUVYXA_ROOT__) return false
     try {
+      // The browser calls this back a frame later, and a newer navigation may
+      // have rendered by then.
       const transition = documentWithTransitions.startViewTransition(() => {
-        root.render(factory(context))
+        if (id === navigationId) renderRoute(context)
       })
       await transition.updateCallbackDone
       return true
@@ -1117,7 +1115,9 @@ function createRouter(): RouterInstance {
 
     snapshot = context
     search = url.search
-    if (!(await renderRouteWithTransition(context, options.viewTransition))) {
+    const rendered = await renderRouteWithTransition(context, options.viewTransition, id)
+    if (id !== navigationId) return
+    if (!rendered) {
       hardNavigate(url, historyMode)
       return
     }

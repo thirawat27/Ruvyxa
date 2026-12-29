@@ -1062,3 +1062,38 @@ describe('client router refresh on a server-components route', () => {
     )
   })
 })
+
+describe('client router view transition superseded by a navigation', () => {
+  it('does not paint the older page when the browser calls back late', async () => {
+    const rendered = []
+    let update
+    const globals = flightGlobals(rendered)
+    for (const route of globals.__RUVYXA_ROUTE_MANIFEST__.routes) delete route.flight
+    await withGlobals(
+      {
+        ...globals,
+        document: {
+          startViewTransition(callback) {
+            const done = deferred()
+            update = () => {
+              callback()
+              done.resolve()
+            }
+            return { updateCallbackDone: done.promise }
+          },
+        },
+      },
+      async () => {
+        const router = getRouterInstance()
+        const older = router.navigate('/b', { viewTransition: true })
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        await router.navigate('/p/1')
+        const settled = rendered.length
+        update()
+        await older
+        assert.equal(rendered.length, settled, 'the superseded page was painted')
+        assert.equal(router.getSnapshot().pathname, '/p/1')
+      },
+    )
+  })
+})
