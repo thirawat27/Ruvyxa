@@ -2,6 +2,12 @@
 
 ## v2.0.0 (unreleased)
 
+1.2.0 was never published to npm, so an upgrade from 1.1.6 also includes the section below.
+
+**Upgrading:** uninstall `@ruvyxa/auth`, `@ruvyxa/database`, `@ruvyxa/realtime`, and
+`@ruvyxa/testing`, replace what they did as described here, and delete `realtime` and `collab` from
+`ruvyxa.config.ts`. A project that still needs one of them stays on 1.1.6.
+
 ### Removed
 
 - **`@ruvyxa/realtime`, `config.realtime`, `config.collab`, and `action.realtime()`:** no build
@@ -25,6 +31,8 @@
   renders every navigation. A view transition the browser starts late is skipped the same way.
 - **Server components:** `router.refresh()` threw and `retry()` failed on a server-components route,
   so the "Try again" button never recovered. Both now fetch the payload again and keep client state.
+- **`hreflang` links:** a `$` in the request path was read as a replacement pattern, which corrupted
+  the alternate links of a localized page.
 
 ## v1.2.0 (2026-12-08)
 
