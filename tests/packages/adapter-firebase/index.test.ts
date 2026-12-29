@@ -304,7 +304,11 @@ describe('firebase request URL', () => {
     '',
   ].join('\n')
 
-  async function invokeWith(url: string, host: string) {
+  async function invokeWith(
+    url: string,
+    host: string,
+    { headers = {}, method = 'GET', routeModules = urlEchoModules } = {},
+  ) {
     const root = await mkdtemp(path.join(os.tmpdir(), 'ruvyxa-firebase-url-'))
     try {
       const output = await firebase({ projectConfig: false }).build({ root, outDir: '.ruvyxa' })
@@ -312,12 +316,12 @@ describe('firebase request URL', () => {
       const bundle = await deployFunction(root, {
         handlerSource: String(artifact && 'handlerSource' in artifact && artifact.handlerSource),
         manifest: echoManifest(),
-        routeModules: urlEchoModules,
+        routeModules,
         extraFiles: firebaseFunctionsStub,
       })
       const invoke = bundle.ruvyxaServer as (request: unknown, response: unknown) => Promise<void>
       const response = nodeResponse()
-      await invoke(nodeRequest({ url, method: 'GET', headers: { host } }), response.response)
+      await invoke(nodeRequest({ url, method, headers: { host, ...headers } }), response.response)
       return { status: response.response.statusCode, body: response.body().toString() }
     } finally {
       await rm(root, { recursive: true, force: true })
@@ -335,6 +339,41 @@ describe('firebase request URL', () => {
     const ordinary = await invokeWith('/api/echo', 'example.test')
     assert.equal(ordinary.status, 200)
     assert.equal(new URL(ordinary.body).origin, 'https://example.test')
+  })
+
+  it('answers as the site the visitor is on, not as the function behind it', async () => {
+    // Hosting calls the function under the function's own host name and states
+    // the site's in `X-Forwarded-Host`.
+    const visitor = { 'x-forwarded-host': 'shop.example' }
+    const answer = await invokeWith('/api/echo', 'ruvyxaserver-abc-uc.a.run.app', {
+      headers: visitor,
+    })
+    assert.equal(new URL(answer.body).origin, 'https://shop.example')
+
+    // The origin check compares the browser's `Origin` with the host, so every
+    // action was refused as cross-site.
+    const call = '/__ruvyxa/action?path=/&name=save'
+    const action = await invokeWith(call, 'ruvyxaserver-abc-uc.a.run.app', {
+      method: 'POST',
+      headers: { ...visitor, 'content-type': 'application/json', origin: 'https://shop.example' },
+    })
+    assert.notEqual(action.status, 403, action.body)
+    const foreign = await invokeWith(call, 'ruvyxaserver-abc-uc.a.run.app', {
+      method: 'POST',
+      headers: {
+        ...visitor,
+        'content-type': 'application/json',
+        origin: 'https://attacker.example',
+      },
+    })
+    assert.equal(foreign.status, 403)
+  })
+
+  it('refuses a forwarded host that is not an authority', async () => {
+    const answer = await invokeWith('/api/echo', 'example.test', {
+      headers: { 'x-forwarded-host': 'attacker.example/evil?' },
+    })
+    assert.equal(answer.status, 400)
   })
 
   it('refuses a Host header that is not an authority', async () => {
