@@ -2194,6 +2194,54 @@ describe('concurrent misses on a stored document', () => {
     }
   })
 
+  /**
+   * A render reads its data when it starts. One that began before
+   * `revalidatePath()` holds the old data however late it finishes, so storing
+   * it would put the old page back over the new one for a whole window.
+   */
+  for (const start of ['a cold miss', 'a stale refresh']) {
+    it(`does not store ${start} that a revalidation overtook`, async () => {
+      let data = 'OLD'
+      let release
+      const gate = new Promise((resolve) => (release = resolve))
+      const background = []
+      const store = new Map()
+      let stale = start === 'a stale refresh'
+      if (stale) store.set('/p', '<html>STALE</html>')
+      const { handler } = storeHandler('isr', {
+        importPage: async () => ({
+          render: async () => {
+            const seen = data
+            if (seen === 'OLD') await gate
+            return `<html><body>${seen}</body></html>`
+          },
+        }),
+        readPrerendered: async (pathname) =>
+          store.has(pathname) ? { html: store.get(pathname), stale } : null,
+        writePrerendered: async (pathname, html) => {
+          store.set(pathname, html)
+          stale = false
+        },
+      })
+      const get = (path) =>
+        handler(new Request(`http://localhost${path}`), {
+          waitUntil: (work) => background.push(work),
+        })
+
+      const slow = get('/p')
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      data = 'NEW'
+      await get('/invalidate')
+      assert.match(await (await get('/p')).text(), /NEW/)
+      release()
+      await slow
+      await Promise.all(background)
+
+      assert.match(store.get('/p'), /NEW/)
+      assert.match(await (await get('/p')).text(), /NEW/)
+    })
+  }
+
   it('does not share a render that read the request', async () => {
     let renders = 0
     const route = pageRoute('p', '/p', 'isr')

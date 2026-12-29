@@ -28,10 +28,10 @@ mode stays off, in development too, and one warning is logged.
 - **Streaming:** a client that kept a streamed response open without reading it blocked every other
   response from that worker. The slow stream alone is now failed.
 - **Caching and ISR:** a render that started before `revalidatePath()` (or a dev invalidation) could
-  store its stale result after it, on both hosts. Forced revalidations are now single-flighted and
-  recover once acknowledged; concurrent cold ISR misses in deployed builds render once. On a
-  read-only filesystem a revalidated path now serves its fresh render instead of answering 500 on
-  every request.
+  store its stale result after it, on both hosts, even once the claim had settled. Forced
+  revalidations are now single-flighted and recover once acknowledged; concurrent cold ISR misses in
+  deployed builds render once. On a read-only filesystem a revalidated path now serves its fresh
+  render instead of answering 500 on every request.
 - **External rewrites:** an `http(s)://` rewrite followed the upstream's redirects, dropping its
   `Location` and `Set-Cookie`, and had no timeout. Redirects are now relayed as they are, and an
   upstream that does not answer in 30 seconds gets a 504.

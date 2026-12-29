@@ -493,28 +493,19 @@ export function createHandler(options) {
    * had already rendered correctly into a 500 for every visitor. A full disk or
    * a revoked permission did the same. Those degrade to rendering every time.
    *
-   * A write that settles a `revalidatePath()` claim is not an optimization:
-   * the caller was told the next request sees the new document, and the
-   * durable write is what makes that true for the instances this one cannot
-   * reach. Its failure still must not fail the page, though. It used to
-   * rethrow, and on a read-only filesystem the write never succeeds, so one
-   * `revalidatePath()` turned the path into a 500 for every visitor for the
-   * life of the instance. Instead the fresh render is served, the claim stays
-   * pending — so this instance keeps rendering rather than reading the store it
-   * could not update — and the failure is logged once per path, because every
-   * request retries it and a log line per request is noise, not a signal.
+   * A write that settles a `revalidatePath()` claim is what makes the new
+   * document true for other instances, but on a read-only filesystem it never
+   * succeeds. The fresh render is still served, the claim stays pending, and the
+   * failure is logged once per path because every request retries it.
    *
    * @returns whether the document was stored, so callers that only make sense
    * after a durable write — acknowledging a claim — can tell.
    */
   async function persistPrerendered(pathname, html, revalidate, forced = false) {
     if (!writePrerendered) return false
-    // `forced` reaches the adapter, because a store is not always the only
-    // thing that has to be told. A platform that caches the *response* in front
-    // of this function — Vercel's Prerender Functions — keeps serving the old
-    // document until its own window expires, so an adapter has to be able to
-    // tell an ordinary background refresh from a `revalidatePath()` that must
-    // reach the CDN as well.
+    // `forced` reaches the adapter because a platform may cache the *response*
+    // in front of this function (Vercel's Prerender Functions), and only a
+    // `revalidatePath()` has to reach that cache as well.
     try {
       await writePrerendered(pathname, html, revalidate, forced)
       if (forced) failedForcedWrites.delete(pathname)
@@ -557,12 +548,10 @@ export function createHandler(options) {
   /**
    * Render a miss once for every concurrent request with the same key.
    *
-   * `store(html)` runs once, in the request that rendered. Only a render that
-   * is safe to give a stranger is shared: a `200` that read no request state
-   * and set no cookie. Anything else is returned to the request that produced
-   * it, and every waiter renders for itself, exactly as it would have alone.
-   * Each caller receives its own `Response`, built from the stored bytes,
-   * because a body can be read once.
+   * `store(html)` runs once, in the request that rendered. Only a render safe to
+   * give a stranger is shared: a `200` that read no request state and set no
+   * cookie. Otherwise every waiter renders for itself. Each caller receives its
+   * own `Response`, because a body can be read once.
    */
   async function renderMissOnce(key, render, store) {
     const inflight = sharedMissRenders.get(key)
@@ -614,17 +603,17 @@ export function createHandler(options) {
    * Generation claims for URLs `revalidatePath()` named, waiting for a
    * successful render and durable adapter write.
    *
-   * Held in the instance rather than pushed to the platform's cache store,
-   * because the only universal capability an adapter provides is read and
-   * write — there is no delete. Requests for one of these paths bypass
-   * `readPrerendered` until `writePrerendered` succeeds; render/status/write
-   * failures leave the exact generation pending for retry. A successful write
-   * replaces the stored document for later requests and other instances. What
-   * this cannot do is reach an instance that is already warm
-   * elsewhere; that one keeps serving until its own TTL expires, which is the
-   * same bound ISR already has.
+   * Held in the instance because adapters only offer read and write, no delete.
+   * Requests for one of these paths bypass `readPrerendered` until
+   * `writePrerendered` succeeds; a failure leaves the generation pending for
+   * retry. An instance warm elsewhere serves until its own TTL, as ISR does.
    */
   const forcedRevalidations = new Map()
+  // When each path was last invalidated. Outlives the claim, so a render that
+  // began earlier still knows its data is old. A path dropped from this bounded
+  // map is answered by the newest generation dropped so far.
+  const lastInvalidations = new Map()
+  let droppedInvalidation = 0
   let nextRevalidationGeneration = 0
   let bypassPrerendered = false
   const fetchMiddleware = createFetchMiddleware(middleware, trustedProxies, ingressHeaders, logAs)
@@ -633,10 +622,8 @@ export function createHandler(options) {
     if (bypassPrerendered) return
     forcedRevalidations.clear()
     bypassPrerendered = true
-    // The adapter contract has no universal delete operation. Bypassing every
-    // prerendered artifact is the bounded option that cannot silently serve
-    // invalidated HTML. This intentionally trades cache/CPU efficiency for
-    // correctness until the serverless instance is recycled.
+    // Bypassing every prerendered artifact is the bounded option that cannot
+    // serve invalidated HTML, at the cost of CPU until the instance is recycled.
     console.warn(message)
   }
 
@@ -660,6 +647,18 @@ export function createHandler(options) {
       return
     }
     forcedRevalidations.set(path, nextRevalidationGeneration)
+    lastInvalidations.delete(path) // Re-inserted last, so the first entry is the oldest.
+    lastInvalidations.set(path, nextRevalidationGeneration)
+    if (lastInvalidations.size > MAX_PENDING_PATH_REVALIDATIONS) {
+      const [oldest, generation] = lastInvalidations.entries().next().value
+      lastInvalidations.delete(oldest)
+      droppedInvalidation = generation
+    }
+  }
+
+  /** Whether `path` was invalidated after a render that began at `generation`. */
+  function invalidatedSince(path, generation) {
+    return bypassPrerendered || (lastInvalidations.get(path) ?? droppedInvalidation) > generation
   }
 
   function claimForcedRevalidation(path) {
@@ -1827,11 +1826,12 @@ export function createHandler(options) {
       })
     }
 
+    const began = nextRevalidationGeneration
     return renderMissOnce(
       missKey(pathname, forcedClaim),
       () => renderPage(route, pathname, params, request),
       async (rendered) => {
-        if (!writePrerendered) return
+        if (!writePrerendered || (!forced && invalidatedSince(pathname, began))) return
         const body = await rendered.clone().text()
         const stored = await persistPrerendered(pathname, body, revalidate, forced)
         if (forced && stored) acknowledgeForcedRevalidation(pathname, forcedClaim)
@@ -2040,13 +2040,13 @@ export function createHandler(options) {
     if (pending) return pending
     const revalidation = Promise.resolve().then(async () => {
       try {
+        const began = nextRevalidationGeneration
         const mod = await importPage(route.id)
-        // Deliberately rendered with no request context. A background
-        // revalidation has no visitor, so `cookies()` throws its
-        // "called outside a request" error rather than quietly producing a
-        // page built from nobody's session and caching it for everybody.
+        // No request context on purpose: there is no visitor, so `cookies()`
+        // throws rather than caching a page built from nobody's session.
         const rendered = await mod.render({ path: pathname, params: params ?? {} })
         const html = localizeHtmlDocument(rendered, route.path, pathname, params ?? {}, i18n)
+        if (invalidatedSince(pathname, began)) return
         await persistPrerendered(pathname, html, isrWindow(route.render.revalidate))
       } catch (error) {
         console.error(`[ruvyxa] ISR revalidation failed for ${logValue(pathname)}:`, error)
