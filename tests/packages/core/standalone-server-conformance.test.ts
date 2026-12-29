@@ -2347,3 +2347,33 @@ describe('streamed responses under compression', () => {
     })
   }
 })
+
+describe('pipelined requests', () => {
+  it('does not cut a response that outlives the one before it (node)', async () => {
+    const server = stageDeployment('node')
+    const started = await startProcessServer(process.execPath, [], server, {
+      RUVYXA_HEADERS_TIMEOUT: '400',
+      RUVYXA_KEEP_ALIVE_TIMEOUT: '300',
+    })
+    try {
+      const received = await new Promise<string>((resolve, reject) => {
+        const socket = netConnect(started.port, '127.0.0.1')
+        let text = ''
+        socket.setEncoding('utf8')
+        socket.on('data', (chunk) => {
+          text += chunk
+          if (text.includes('last')) {
+            resolve(text)
+            socket.destroy()
+          }
+        })
+        socket.on('close', () => resolve(text))
+        socket.on('error', reject)
+        socket.write('GET /url HTTP/1.1\r\nHost: x\r\n\r\nGET /slow HTTP/1.1\r\nHost: x\r\n\r\n')
+      })
+      assert.match(received, /last/)
+    } finally {
+      await started.stop()
+    }
+  })
+})

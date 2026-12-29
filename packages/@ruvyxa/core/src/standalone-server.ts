@@ -1271,15 +1271,26 @@ function armHandshakeDeadline(socket) {
   handshakeDeadlines.set(socket, timer);
 }
 
+// Answers still owed per connection. A client may send its next request before
+// this one is answered, so "an answer went out" does not mean "nothing is being
+// served": arming on every one cut the following response off mid-body.
+const openResponses = new WeakMap();
+
 server.on('connection', (socket) => {
   armHandshakeDeadline(socket);
   socket.on('close', () => clearHandshakeDeadline(socket));
 });
 server.on('request', (request, response) => {
-  clearHandshakeDeadline(request.socket);
-  // Re-armed once the answer is out, because the next request on a keep-alive
+  const { socket } = request;
+  clearHandshakeDeadline(socket);
+  openResponses.set(socket, (openResponses.get(socket) ?? 0) + 1);
+  // Re-armed once every answer is out, because the next request on a keep-alive
   // connection can stall halfway exactly like the first one.
-  response.on('close', () => armHandshakeDeadline(request.socket));
+  response.on('close', () => {
+    const open = (openResponses.get(socket) ?? 1) - 1;
+    openResponses.set(socket, open);
+    if (open === 0) armHandshakeDeadline(socket);
+  });
 });
 
 let shuttingDown = false;
