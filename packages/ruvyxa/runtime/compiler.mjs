@@ -28,6 +28,7 @@ import {
   createCodeIndex,
   directivePrologueEnd,
   findInCode,
+  fromClauses,
   maskNonCode,
 } from './scanner.mjs'
 /**
@@ -2893,15 +2894,15 @@ function parseNamedBindings(clause) {
 /**
  * Every specifier a module imports, in the order the source imports them.
  *
- * Order is the contract, not a detail: the linker evaluates a module's
- * dependencies in this order, and ESM evaluates them in source order. Five
- * patterns are needed because one regex cannot cover the static, re-export,
- * dynamic, `require`, and side-effect forms — but running them in sequence and
+ * Order is the contract: the linker evaluates a module's dependencies in this
+ * order, and ESM evaluates them in source order. The static, re-export, dynamic,
+ * `require`, and side-effect forms are searched for separately — but running them in sequence and
  * appending each pattern's matches sorted the *forms*, not the imports. The
  * side-effect form is the last pattern, so `import './polyfill.js'` written
  * first was evaluated last, after everything it existed to prepare.
  *
- * Sorting by match position restores source order. The `Set` then keeps the
+ * Sorting by where each *specifier* is restores source order. Where its match
+ * began would not: `import` can run past a side-effect import. The `Set` then keeps the
  * first occurrence of a repeated specifier, which is the one ESM evaluates.
  */
 function extractSpecifiers(source) {
@@ -2911,13 +2912,12 @@ function extractSpecifiers(source) {
     preserveRequireCallSpecifiers: true,
   })
   const found = []
-  // `d` so each match reports where its *specifier* is. Ordering by where the
-  // match began would be wrong: the first pattern's `[\s\S]*?` can start at one
-  // `import` keyword and run past a side-effect import to reach the next
-  // `from`, which would give that later specifier the earlier position.
+  for (const keyword of [/\bimport\s/g, /\bexport\s/g]) {
+    for (const { at, specifier, specifierAt } of fromClauses(codeOnly, keyword)) {
+      if (!isTypeOnlySpecifier(codeOnly, at)) found.push({ at: specifierAt, specifier })
+    }
+  }
   const patterns = [
-    /\bimport\s+(?:type\s+)?[\s\S]*?\s+from\s+["']([^"']+)["']/dg,
-    /\bexport\s+[\s\S]*?\s+from\s+["']([^"']+)["']/dg,
     /\bimport\s*\(\s*["']([^"']+)["']\s*\)/dg,
     /\brequire\s*\(\s*["']([^"']+)["']\s*\)/dg,
     /^\s*import\s+["']([^"']+)["']/dgm,
