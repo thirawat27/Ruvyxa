@@ -4757,11 +4757,14 @@ process.stdin.resume()
             .await
             .expect("the first stream starts");
         let stalled_body = stalled.body.expect("a streamed response carries a body");
-        // Long enough for the 16-frame channel to fill at one chunk per 20ms.
-        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let ten_seconds = std::time::Duration::from_secs(10);
+        let idle = || tokio::time::timeout(ten_seconds, worker.pending.wait_until_idle());
+        // Nobody reads it, so the reader has to give it up by itself. A sleep
+        // here guessed how soon its channel fills, and a busy machine was later.
+        idle().await.expect("the unread stream was never given up");
 
         let second = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
+            ten_seconds,
             worker.start_api_response(&api_stream_request(), std::time::Duration::from_secs(30)),
         )
         .await
@@ -4770,20 +4773,15 @@ process.stdin.resume()
 
         // The stalled stream ends in an error rather than a silently
         // truncated body, and the worker stops producing it.
-        let collected = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            axum::body::to_bytes(stalled_body, usize::MAX),
-        )
-        .await
-        .expect("the stalled stream must end");
+        let collected =
+            tokio::time::timeout(ten_seconds, axum::body::to_bytes(stalled_body, usize::MAX))
+                .await
+                .expect("the stalled stream must end");
         assert!(collected.is_err(), "a dropped frame must fail the body");
         drop(second);
-        tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            worker.pending.wait_until_idle(),
-        )
-        .await
-        .expect("both streams must reach a terminal frame");
+        idle()
+            .await
+            .expect("both streams must reach a terminal frame");
         worker.shutdown().await;
     }
 
