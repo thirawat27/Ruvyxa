@@ -212,7 +212,7 @@ async function __ruvyxaRenderDocumentHtml(tree) {
   }
 
   if (captured) {
-    if (html === null) throw captured
+    if (html === null || captured.__ruvyxaNotFound) throw captured
     if (globalThis.process?.env?.RUVYXA_DEBUG) {
       console.error("[ruvyxa] streaming render error", captured)
     }
@@ -786,7 +786,7 @@ export function routeBoundaryPrelude() {
   render() {
     const error = this.state.error
     if (error) {
-      if (error && error.__ruvyxaNotFound) {
+      if (error.__ruvyxaNotFound || error.digest === "RUVYXA_NOT_FOUND") {
         if (this.props.notFound) return React.createElement(this.props.notFound, null)
         throw error
       }
@@ -1065,11 +1065,14 @@ export function routeTreeFunction({
   errorName = null,
   loadingName = null,
   notFoundName = null,
+  // What a server renders in place of the page when `ctx.notFound` is set.
+  serverNotFoundName = null,
   levels = [],
   provider = true,
 }) {
+  const page = serverNotFoundName ? `ctx.notFound ? ${serverNotFoundName} : ${pageName}` : pageName
   const lines = [
-    `  let tree = React.createElement(${pageName}, { params: ctx.params ?? {}, requestPath: ctx.path })`,
+    `  let tree = React.createElement(${page}, { params: ctx.params ?? {}, requestPath: ctx.path })`,
   ]
   // Boundary first (inner) so a synchronous throw is caught before it reaches
   // the Suspense; Suspense second (outer) so async loading still shows.
@@ -1088,10 +1091,10 @@ export function routeTreeFunction({
   // that suspends must not be able to hold the document title back past the
   // flushed shell. It is passed as an extra child of the provider — an element
   // array with its own keys — so no extra wrapper element is created per render.
+  // The page's own metadata comes last, and describes what was not found.
+  const metas = `[${metaNames.join(', ')}]${serverNotFoundName ? '.slice(0, ctx.notFound ? -1 : undefined)' : ''}`
   const metaChild =
-    metaNames.length > 0
-      ? `${META_ELEMENT_LOCAL}(${META_RESOLVE_LOCAL}([${metaNames.join(', ')}], ctx)), `
-      : ''
+    metaNames.length > 0 ? `${META_ELEMENT_LOCAL}(${META_RESOLVE_LOCAL}(${metas}, ctx)), ` : ''
   // A server-components graph has no `React.createContext`: the react-server
   // build does not export it, because a context read is a client concern. The
   // provider is emitted by whichever graph hydrates the tree instead — the SSR
@@ -1121,31 +1124,15 @@ export function needsRouteBoundary({ errorName = null, notFoundName = null } = {
 /**
  * Emit `__ruvyxaRecovery(ctx, error)`: the not-found tree, or `null`.
  *
- * `renderToPipeableStream` does not run error boundaries on the server — a throw
- * inside a Suspense boundary streams the fallback and recovers on the client. To
- * render `not-found.tsx` on the *server* (so a 404 works without JavaScript), the
- * SSR entry captures the thrown error and, when it is a `notFound()` signal,
- * re-renders this tree: the not-found component in place of the page, still
- * inside the layouts and routing context.
- *
- * Deliberately scoped to `notFound()` and nothing else. A general error also
- * reaches `onError`, but only after passing any error boundary in the user's own
- * page — recovering on every `onError` would override a page that already
- * handled its error. `error.tsx` therefore recovers on the client (as it does in
- * Next.js), while `not-found.tsx`, which no page would intercept, recovers on the
- * server.
+ * React does not run an error boundary while it renders on the server, so a
+ * page that calls `notFound()` is rendered a second time with `ctx.notFound`,
+ * which puts `not-found.tsx` where the page was and leaves everything around it
+ * alone. Only for `notFound()`: any other error may have passed a boundary the
+ * page wrote itself, and `error.tsx` recovers in the browser.
  */
-function routeRecoveryFunction({ layoutNames, routePath, notFoundName }) {
-  if (!notFoundName) return ''
+function routeRecoveryFunction() {
   return `function __ruvyxaRecovery(ctx, error) {
-  if (!(error && error.__ruvyxaNotFound)) return null
-  let tree = React.createElement(${notFoundName}, null)
-  for (const Layout of [${layoutNames.join(', ')}].reverse()) {
-    tree = React.createElement(Layout, null, tree)
-  }
-  return React.createElement(${ROUTE_CONTEXT_LOCAL}.Provider, {
-    value: { pathname: ctx.path, params: ctx.params ?? {}, route: ${JSON.stringify(routePath)}, flight: ctx.flight },
-  }, tree)
+  return error?.__ruvyxaNotFound ? __ruvyxaTree({ ...ctx, notFound: true }) : null
 }`
 }
 
@@ -1350,9 +1337,7 @@ export function nodeSsrEntrySource({
 
   // Only `not-found.tsx` recovers on the server (see routeRecoveryFunction).
   const serverRecovers = Boolean(notFoundName)
-  const recovery = serverRecovers
-    ? `\n${routeRecoveryFunction({ layoutNames, routePath, notFoundName })}\n`
-    : ''
+  const recovery = serverRecovers ? `\n${routeRecoveryFunction()}\n` : ''
   const flight = pageModuleName
     ? `\nexport async function flight(ctx) {\n  if (typeof ${pageModuleName}.flight !== "function") throw new Error("RUV1830 route does not export flight(context)")\n  return ${pageModuleName}.flight(ctx)\n}\n`
     : ''
@@ -1364,7 +1349,7 @@ ${imports.join('\n')}
 
 ${routeContextPrelude()}
 ${boundary}${metaPrelude}
-${routeTreeFunction({ name: '__ruvyxaTree', pageName, layoutNames, routePath, errorName, loadingName, notFoundName, metaNames, levels })}
+${routeTreeFunction({ name: '__ruvyxaTree', pageName, layoutNames, routePath, errorName, loadingName, notFoundName, serverNotFoundName: notFoundName, metaNames, levels })}
 ${recovery}
 export async function render(ctx) {
   const html = await __ruvyxaRenderDocument(ctx)
@@ -1566,6 +1551,7 @@ ${
  * @param {string[]} options.layoutNames Layout identifiers, root-to-leaf.
  * @param {string} options.routePath Route pattern, e.g. `/blog/[slug]`.
  * @param {string|null} [options.loadingName] `loading.tsx` component identifier.
+ * @param {string|null} [options.notFoundName] `not-found.tsx` component identifier.
  * @param {string[]} [options.metaNames] Namespace identifiers from {@link metaSourceImports}.
  * @param {{ layout: string|null, template: string|null }[]} [options.levels]
  */
@@ -1575,6 +1561,7 @@ export function rscServerEntrySource({
   layoutNames,
   routePath,
   loadingName = null,
+  notFoundName = null,
   metaNames = [],
   levels = [],
 }) {
@@ -1585,6 +1572,7 @@ export function rscServerEntrySource({
     layoutNames,
     routePath,
     loadingName,
+    serverNotFoundName: notFoundName,
     metaNames,
     levels,
     provider: false,

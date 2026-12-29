@@ -84,6 +84,7 @@ export async function renderServerComponents({
   const stream = await serverModule.flight(ctx, flightManifest(references), {
     onError(error) {
       failure ??= error
+      return errorDigest(error)
     },
   })
 
@@ -96,13 +97,15 @@ export async function renderServerComponents({
   // branch is not created rather than created and dropped.
   if (!withHtml) {
     const payload = await readStreamText(stream)
-    if (failure && !tolerateStreamErrors) throw failure
+    if (failure && (!tolerateStreamErrors || failure.__ruvyxaNotFound)) throw failure
     reportStreamFailure(failure)
     return { html: null, payload, failures: failure ? [failure] : [] }
   }
   const [forHtml, forPayload] = stream.tee()
   const [html, payload] = await Promise.all([
-    flightStreamToHtml(forHtml, ctx, routePath, { formState }),
+    flightStreamToHtml(forHtml, ctx, routePath, { formState }).catch((error) => {
+      throw shellFailure(failure ? [failure] : [], error)
+    }),
     readStreamText(forPayload),
   ])
   // Reaching here means the HTML shell rendered: a component that threw before
@@ -117,9 +120,30 @@ export async function renderServerComponents({
   // boundary, and only the deployed build went blank. A caller *building* the
   // page does not: a static page whose component throws is a broken build, and
   // baking the fallback into a file would ship it.
-  if (failure && !tolerateStreamErrors) throw failure
+  if (failure && (!tolerateStreamErrors || failure.__ruvyxaNotFound)) throw failure
   reportStreamFailure(failure)
   return { html, payload, failures: failure ? [failure] : [] }
+}
+
+/**
+ * What crosses to the browser in place of a server component's error.
+ *
+ * React sends the digest and nothing else of the error in production, so this
+ * is the only way the browser's boundary can tell `notFound()` from a failure.
+ */
+function errorDigest(error) {
+  return error?.__ruvyxaNotFound ? 'RUVYXA_NOT_FOUND' : undefined
+}
+
+/**
+ * The error a failed shell should be reported as.
+ *
+ * The HTML pass sees a copy that has been through the payload, which in
+ * production has neither the message nor the mark `notFound()` leaves: the log
+ * said an error had occurred, and the visitor got 500 instead of 404.
+ */
+function shellFailure(failures, error) {
+  return failures.find((failure) => failure?.__ruvyxaNotFound) ?? failures[0] ?? error
 }
 
 /**
@@ -172,6 +196,7 @@ export async function renderServerComponentsStream({
   const flight = await serverModule.flight(ctx, flightManifest(references), {
     onError(error) {
       failures.push(error)
+      return errorDigest(error)
     },
   })
   const [forHtml, forPayload] = flight.tee()
@@ -227,7 +252,11 @@ export async function renderServerComponentsStream({
   payload.catch((error) => {
     console.error('[ruvyxa] server components payload stream failed', error)
   })
-  const stream = await flightStreamToHtmlStream(htmlSource, ctx, routePath, { formState })
+  const stream = await flightStreamToHtmlStream(htmlSource, ctx, routePath, { formState }).catch(
+    (error) => {
+      throw shellFailure(failures, error)
+    },
+  )
   return {
     stream,
     payload,
