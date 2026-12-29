@@ -415,8 +415,10 @@ export const meta = ({ params }: { params: Record<string, string> }) => ({
 
 `error.tsx` รับ `{ error, reset, retry }`; `loading.tsx` และ `not-found.tsx` เป็น component ปกติ
 หากต้องการเลือก `not-found.tsx` ที่ใกล้ที่สุด ให้ import `notFound` จาก `@ruvyxa/react` แล้วเรียกมัน (มัน throw
-tagged signal) ฝั่ง server คือ `status(404, message?)` จาก `ruvyxa/server` ซึ่งคืน `Response` สถานะ 404 ให้
-handler ส่งกลับ — เดิมทั้งคู่ชื่อ `notFound` เหมือนกัน ตอนนี้แยกกันที่ import แทนที่จะต้องอ่านคำเตือน
+tagged signal) คำตอบเป็น 404 ที่มีไฟล์นั้นอยู่ใน layout ของหน้า ยกเว้นหน้าที่ stream หลัง `loading.tsx`
+ซึ่งส่งสถานะไปก่อนแล้ว เบราว์เซอร์จะแสดง `not-found.tsx` แทนสถานะกำลังโหลดเอง ฝั่ง server คือ
+`status(404, message?)` จาก `ruvyxa/server` ซึ่งคืน `Response` สถานะ 404 ให้ handler ส่งกลับ — เดิมทั้งคู่ชื่อ
+`notFound` เหมือนกัน ตอนนี้แยกกันที่ import แทนที่จะต้องอ่านคำเตือน
 
 ### `template.tsx`
 

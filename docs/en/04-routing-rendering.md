@@ -436,9 +436,11 @@ export const meta = ({ params }: { params: Record<string, string> }) => ({
 
 `error.tsx` receives `{ error, reset, retry }`; `loading.tsx` and `not-found.tsx` are plain
 components. To select the nearest `not-found.tsx`, import `notFound` from `@ruvyxa/react` and call
-it (it throws a tagged signal). The server half is `status(404, message?)` from `ruvyxa/server`,
-which returns a `Response` for a handler to return. Both were called `notFound` once, and telling
-them apart is now the import rather than a paragraph.
+it (it throws a tagged signal). The answer is a 404 with that file inside the page's layouts, unless
+the page streams behind a `loading.tsx`: its status has been sent by then, and the browser shows
+`not-found.tsx` in place of the loading state. The server half is `status(404, message?)` from
+`ruvyxa/server`, which returns a `Response` for a handler to return. Both were called `notFound`
+once, and telling them apart is now the import rather than a paragraph.
 
 ### `template.tsx`
 
