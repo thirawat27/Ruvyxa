@@ -671,6 +671,24 @@ for (const runtime of runtimes) {
     })
 
     /**
+     * `/__ruvyxa/` is answered before `proxy.handler` runs. An encoded slash
+     * used to be decoded after that prefix was tested, so the prefix reached
+     * any published page, including one the proxy answers 401 for.
+     */
+    it('does not reach a published page through an encoded framework path', async () => {
+      await ready
+      for (const attempt of [
+        '/__ruvyxa/..%2Ffallback.html',
+        '/__ruvyxa/..%5Cfallback.html',
+        '/__ruvyxa/client/..%2F..%2Ffallback.html',
+        '/__ruvyxa/client/%2E%2E%2F..%2Ffallback',
+      ]) {
+        const response = await request(attempt)
+        assert.doesNotMatch(await response.text(), /<title>fallback/, attempt)
+      }
+    })
+
+    /**
      * `/__ruvyxa/health` is in this list because it is the response the two
      * fetch transports answered before routing and therefore outside the two
      * places they added the defaults — while the Node transport sets them on

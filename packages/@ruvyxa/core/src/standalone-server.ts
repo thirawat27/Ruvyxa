@@ -295,16 +295,17 @@ function realFilePath(candidate) {
   }
 }
 
-// Resolve a request path to a file inside publicDir, or null. Containment is
-// enforced by resolving and prefix-checking before touching the file system.
+// A request path to a file inside publicDir, or null. A separator or \`..\` that
+// only appears once decoded would name another path than the proxy was asked about.
 function resolveStaticFile(pathname) {
-  let decoded;
+  let segments;
   try {
-    decoded = decodeURIComponent(pathname);
+    segments = pathname.split('/').map(decodeURIComponent);
   } catch {
     return null;
   }
-  if (decoded.includes('\\0')) return null;
+  const decoded = segments.join('/');
+  if (segments.some((part) => /^\\.\\.?$|[\\\\/\\0]/.test(part))) return null;
   const resolved = path.resolve(publicDir, decoded.replace(/^\\/+/, ''));
   if (resolved !== publicDir && !resolved.startsWith(publicDir + path.sep)) return null;
   const candidates = decoded.endsWith('/')
