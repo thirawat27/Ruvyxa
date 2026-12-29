@@ -189,8 +189,6 @@ const MAXIMAL = {
       rate: { max: 5, window: 30, key: 'ip' },
       headers: { 'x-h': 'v' },
     },
-    workers: 2,
-    timeoutMs: 5000,
   },
   // Route rules in the object form the renderer reduces every spelling to.
   headers: [

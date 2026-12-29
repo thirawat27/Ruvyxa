@@ -996,10 +996,10 @@ mod path_tests {
         //
         // `RUV1007`/`RUV1008`/`RUV1009` are one meaning in two spellings: the
         // route graph says "graph" where the bundler says "bundle"/"SSR graph"
-        // for the same boundary violation. `RUV1402`/`RUV1403`/`RUV1500` are
+        // for the same boundary violation. `RUV1402`/`RUV1403` are
         // genuine collisions inside `ruvyxa_dev_server` and need the same split
         // `RUV1002`/`RUV1006`/`RUV1011` just had.
-        const KNOWN_DIVERGENCES: [(&str, &[&str]); 6] = [
+        const KNOWN_DIVERGENCES: [(&str, &[&str]); 5] = [
             (
                 "RUV1007",
                 &[
@@ -1035,10 +1035,6 @@ mod path_tests {
                     "Configured CSS entry was not found",
                     "Stylesheet import could not be resolved",
                 ],
-            ),
-            (
-                "RUV1500",
-                &["SSG render failed", "Server-components render failed"],
             ),
         ];
 
@@ -1093,7 +1089,7 @@ mod path_tests {
         // finding nothing and calling that a pass. The `#[cfg(test)]` cut above
         // has already been wrong once in exactly that direction.
         assert!(
-            sites >= 50,
+            sites >= 40,
             "found only {sites} `Diagnostic::new` call sites; the scan stopped seeing the source"
         );
 

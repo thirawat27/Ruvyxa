@@ -35,18 +35,6 @@ const WORKER_RUNTIME_FILES: &[&str] = &[
     // what expansion emits and must invalidate prerendered output with it.
     "scanner.mjs",
     "request-context.mjs",
-    // The worker parses an action's payload and shapes its result through the
-    // same rule the deployed handler uses.
-    "action-runtime.mjs",
-    // `action-runtime.mjs` delegates its cross-site checks here. Extracting
-    // them out of a hashed file would otherwise have taken them out of cache
-    // identity: the rule could change while every hash above stayed equal.
-    "origin-policy.mjs",
-    "static-paths.mjs",
-    // Which exported function answers a method, and what a 405 has to say. A
-    // route that starts answering HEAD renders differently from one that
-    // refused it, so prerendered output built against the old rule is stale.
-    "api-methods.mjs",
     "compiler.mjs",
     // The identity a `'use client'` module carries into the server-components
     // graph. A change to it changes which reference a rendered payload names,
@@ -71,14 +59,7 @@ const WORKER_RUNTIME_FILES: &[&str] = &[
     "server-components.mjs",
     "rsc-client-runtime.mjs",
     "rsc-client-install.mjs",
-    "flight.mjs",
     "react-compiler.mjs",
-    // Canonicalises the request path both the router and the deployed handler
-    // read. Nothing the worker runs asks it anything, so this is the list being
-    // wider than the closure needs, which
-    // `the_worker_runtime_list_covers_everything_the_worker_imports` permits and
-    // a narrower list would not.
-    "route-match.mjs",
 ];
 
 pub(crate) fn content_hash(input: &str) -> String {

@@ -56,9 +56,6 @@ const settings: RuvyxaConfig = {
     traces: true,
   },
 
-  middleware: {
-    workers: 2,
-  },
   image: {
     optimize: true,
     quality: 82,

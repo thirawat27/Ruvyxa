@@ -105,7 +105,7 @@ impl PostcssRunner {
             return Ok(None);
         };
 
-        let runner = crate::render_pipeline::find_runtime_script(root, "css-runner.mjs")
+        let runner = crate::runtime_scripts::find_runtime_script(root, "css-runner.mjs")
             .ok_or_else(|| {
                 Diagnostic::new("RUV1405", "PostCSS support requires runtime/css-runner.mjs")
                     .explain(

@@ -2,12 +2,6 @@
  * Which exported function answers a request to a `route.ts`, and what a refusal
  * has to say when none does.
  *
- * Three hosts dispatch API routes and each had its own copy of `mod[method]`
- * followed by a bare 405: `serverless-handler.mjs` for every deployed build,
- * `worker-pool.mjs` for `ruvyxa dev` and `ruvyxa start`, and `api-renderer.mjs`
- * for the isolated single-route path. All three agreed, and all three were
- * wrong in the same two ways — which is what a rule copied three times does.
- *
  * Deliberately free of `node:` imports so an edge bundle can carry it.
  */
 
@@ -41,7 +35,7 @@ export function routeMethods(module) {
  *
  * `omitBody` is set for a `HEAD` answered by `GET`: the headers are the ones
  * `GET` would send and the content is dropped. Dropped here rather than left to
- * the transport, because only two of the three hosts have a transport — a
+ * the transport, because not every host has one — a
  * serverless function hands its `Response` straight to the platform.
  */
 export function selectRouteHandler(module, method) {
@@ -72,12 +66,8 @@ export function methodNotAllowed(module, method) {
 /**
  * Turn whatever a route handler returned into a `Response`.
  *
- * One home, reached by all three hosts. This was written out three times — in
- * `worker-pool.mjs`, `api-renderer.mjs` and `serverless-handler.mjs` — including
- * the RUV1504 message text, so the rule a developer reads when their handler
- * returns nothing was maintained in triplicate. It lives here because
- * `api-methods.mjs` is already carried into every function bundle and already
- * imported by all three.
+ * One home, so every host answers a handler that returned nothing with the same
+ * RUV1504 message.
  */
 export function normalizeResponse(result, route = 'this route') {
   if (result instanceof Response) return result

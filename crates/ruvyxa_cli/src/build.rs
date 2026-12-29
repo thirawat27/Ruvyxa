@@ -862,6 +862,7 @@ impl BuildReport<'_> {
             detected_adapter,
             timing,
         } = self;
+        let policy = request_policy(config, manifest.i18n.as_ref());
         serde_json::json!({
             "framework": "Ruvyxa",
             "version": env!("CARGO_PKG_VERSION"),
@@ -888,48 +889,9 @@ impl BuildReport<'_> {
                     .map(|(name, _)| serde_json::json!(name))),
             "adapterOptions": config.adapter_options.clone(),
             "images": image_report,
-            "runtime": {
-                "middleware": config.middleware,
-                // Route rules travel already resolved: the deployed handler
-                // evaluates them from `runtimeBuildPolicy` exactly as the
-                // native host does from the config, through one shared table.
-                "headers": config.headers,
-                "redirects": config.redirects,
-                "rewrites": config.rewrites,
-                "proxy": config.proxy,
-                "i18n": manifest.i18n,
-                "image": {
-                    "onDemand": config.images.on_demand.enabled(),
-                    "maxWidth": config.images.on_demand.max_width(),
-                    // The quality an absent `q` resolves to. The native host has
-                    // always answered that with `image.quality`; this block
-                    // carried `onDemand` and `maxWidth` and not the value beside
-                    // them, so an adapter that can optimize had nothing to read
-                    // and fell back to the handler's own constant. Same URL, two
-                    // different re-encodes, decided by where it was deployed.
-                    "quality": config.images.quality,
-                    "sizes": config.images.variant_widths
-                }
-            },
+            "runtime": policy["runtime"],
             "hashAlgorithm": ASSET_HASH_ALGORITHM,
-            // The four defaults below are the native host's own constants, not
-            // copies of them. A deployed build reads its security policy out of
-            // this manifest, so a literal here is a second declaration of the
-            // same decision -- and the project that would notice it drifting is
-            // exactly the one that configured nothing, whose manifest carries
-            // no value to correct the difference.
-            "security": {
-                "actionLimit": config.security.action_body_limit_bytes.unwrap_or(ruvyxa_dev_server::MAX_ACTION_BODY_BYTES),
-                "apiLimit": config.security.api_body_limit_bytes.unwrap_or(ruvyxa_dev_server::MAX_API_BODY_BYTES),
-                "actionRateLimit": {
-                    "max": config.security.action_rate_limit.as_ref().and_then(|value| value.max).unwrap_or(ruvyxa_dev_server::ACTION_RATE_LIMIT_MAX),
-                    "window": config.security.action_rate_limit.as_ref().and_then(|value| value.window).unwrap_or(ruvyxa_dev_server::ACTION_RATE_LIMIT_WINDOW.as_secs())
-                },
-                "sameOrigin": config.security.same_origin_actions.unwrap_or(true),
-                "fetchMeta": config.security.fetch_metadata_actions.unwrap_or(true),
-                "trustedProxyIps": config.security.trusted_proxy_ips,
-                "headers": config.security.security_headers.unwrap_or(true)
-            },
+            "security": policy["security"],
             "build": {
                 "minify": config.build.minify.unwrap_or(true),
                 "map": config.build.sourcemap.unwrap_or(false),
@@ -1216,7 +1178,7 @@ pub(crate) async fn build_with_cache_override(
         &assets_dir,
         style_asset.as_deref(),
         &style_collection.css,
-        CsrShell::from_site(&config.site),
+        csr_shell_of(&config.site),
     );
 
     // ─── SSG / ISR / PPR pre-rendering at build time ──────────────────────────
@@ -1276,7 +1238,7 @@ pub(crate) async fn build_with_cache_override(
         &PrerenderHead {
             // Unused on this path: the not-found document is rendered, so it
             // composes its own head.
-            shell: CsrShell::default(),
+            shell: ruvyxa_dev_server::CsrShell::default(),
             ..document_head.clone()
         },
         NotFoundPrerender {
@@ -1471,7 +1433,7 @@ pub(crate) fn prerender_head(
     assets_dir: &Path,
     style_asset: Option<&str>,
     css: &str,
-    shell: CsrShell,
+    shell: ruvyxa_dev_server::CsrShell,
 ) -> PrerenderHead {
     PrerenderHead {
         // Read from the staged assets directory, which is what a deployed

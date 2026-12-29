@@ -179,11 +179,8 @@ function withSecurityHeaders(response) {
 async function staticResponse(plan, method, headers = new Headers(plan.headers)) {
   if (SECURITY_HEADERS_ENABLED) {
     // Added only where the plan is silent, which is what \`applySecurityHeaders\`
-    // does on the Node transport and what \`apply_security_headers\` does on the
-    // Axum host. Setting them over the plan agreed with both only because no
-    // name collides today — a default that outranked a deliberate per-file
-    // header would have been a divergence nobody could see until the day
-    // something in \`staticResponsePlan\` set one.
+    // does on the Node transport: a default must not outrank a header the plan
+    // set on purpose.
     for (const [name, value] of Object.entries(DEFAULT_SECURITY_HEADERS)) {
       if (!headers.has(name)) headers.set(name, value);
     }

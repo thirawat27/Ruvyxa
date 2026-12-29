@@ -86,15 +86,39 @@ impl ProductionServer {
 
     /// Start it on a free local port, for a command that needs to ask it things.
     pub(crate) fn launch(&self) -> anyhow::Result<RunningServer> {
-        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
-            .local_addr()?
-            .port();
+        let port = free_port()?;
         let mut command = self.command("127.0.0.1", port);
-        let child = stopping_with_this_process(&mut command)
+        stopping_with_this_process(&mut command);
+        RunningServer::start(command, port, "production")
+    }
+}
+
+/// A server owned by this process and stopped with it.
+pub(crate) struct RunningServer {
+    child: Child,
+    port: u16,
+}
+
+impl RunningServer {
+    /// Start `ruvyxa dev` for the project at `root`.
+    pub(crate) fn development(root: &Path) -> anyhow::Result<Self> {
+        let port = free_port()?;
+        let mut command = ProcessCommand::new(std::env::current_exe()?);
+        command
+            .arg("dev")
+            .arg("--root")
+            .arg(root)
+            .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+            .stdin(Stdio::null());
+        Self::start(command, port, "development")
+    }
+
+    fn start(mut command: ProcessCommand, port: u16, name: &str) -> anyhow::Result<Self> {
+        let child = command
             .stdout(Stdio::null())
             .spawn()
-            .with_context(|| format!("failed to run {}", self.runtime.command()))?;
-        let mut server = RunningServer { child, port };
+            .with_context(|| format!("failed to run {}", command.get_program().display()))?;
+        let mut server = Self { child, port };
         let deadline = Instant::now() + READY_TIMEOUT;
         loop {
             if server
@@ -104,25 +128,17 @@ impl ProductionServer {
                 return Ok(server);
             }
             if let Some(status) = server.child.try_wait()? {
-                anyhow::bail!("the production server exited before it was ready ({status})");
+                anyhow::bail!("the {name} server exited before it was ready ({status})");
             }
             anyhow::ensure!(
                 Instant::now() < deadline,
-                "the production server did not answer within {} seconds",
+                "the {name} server did not answer within {} seconds",
                 READY_TIMEOUT.as_secs()
             );
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-}
 
-/// A production server owned by this process and stopped with it.
-pub(crate) struct RunningServer {
-    child: Child,
-    port: u16,
-}
-
-impl RunningServer {
     /// `GET` a path, read the whole answer, and return its status.
     pub(crate) fn get(&self, path: &str) -> anyhow::Result<u16> {
         let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port))?;
@@ -152,6 +168,12 @@ impl Drop for RunningServer {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+fn free_port() -> anyhow::Result<u16> {
+    Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
+        .local_addr()?
+        .port())
 }
 
 /// A route path as it is written on the wire.

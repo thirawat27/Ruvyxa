@@ -819,8 +819,8 @@ const checks = [
       if (response.status !== 200) return `status ${response.status}`
       if (!body.includes('data-smoke="ppr"')) return `body ${body.slice(0, 120)}`
       // A shell is stored bytes with a `no-store` row and no validator on every
-      // host: a validator on a document a browser may not reuse is a 304 the
-      // native host never answers.
+      // host: a browser may not reuse the document, so a 304 has nothing to
+      // confirm.
       const cache = response.headers.get('cache-control')
       if (cache !== 'no-store') return `cache-control ${cache}`
       if (response.headers.get('etag') !== null) return `a PPR shell carried an etag`
@@ -962,8 +962,7 @@ const checks = [
  */
 const DEMO_CHECKS = [
   {
-    // `headers()` from `ruvyxa.config.ts`, evaluated by the deployed handler
-    // from the same table the native host reads.
+    // `headers()` from `ruvyxa.config.ts`, evaluated by the deployed handler.
     name: 'a headers() rule applies in the deployed function',
     path: '/proxy-lab',
     assert: (response) => {

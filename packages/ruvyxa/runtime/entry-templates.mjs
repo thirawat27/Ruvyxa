@@ -2,10 +2,9 @@
  * Generated-entry source templates.
  *
  * A page's element tree — page wrapped in its layouts, wrapped in the routing
- * context — used to be re-implemented in five places: the Rust bundler's
- * `build_entry_source`, the dev server's SSR/SSG/client bundlers in
- * `worker-pool.mjs`, the one-shot `ssr-renderer.mjs`, and the serverless
- * `adapter-runner.mjs`. Any change to composition had to land in all of them or
+ * context — is needed in several places: the Rust bundler's
+ * `build_entry_source`, the SSG and client bundlers in
+ * `worker-pool.mjs`, and the route registry in `route-registry.mjs`. Any change to composition had to land in all of them or
  * a route would render differently depending on how it was served.
  *
  * These helpers are the single JavaScript source for that shape.
@@ -222,23 +221,23 @@ async function __ruvyxaRenderDocumentHtml(tree) {
 }`
 }
 
+/**
+ * What every document's head gets from the build: its stylesheet, and the icon
+ * link derived from what the project publishes.
+ *
+ * Null when the host supplies both as globals. `ruvyxa dev` does, because an
+ * edited stylesheet must not mean compiling every page again.
+ */
+function headConstants(styleHead, documentHead) {
+  if (styleHead === null) return ''
+  return `const __RUVYXA_STYLE_HEAD = ${JSON.stringify(styleHead)}
+const __RUVYXA_ASSET_LINKS = ${JSON.stringify(documentHead?.assetLinks ?? '')}`
+}
+
 export function documentAssetsPrelude(styleHead = '', documentHead = {}) {
   return `const __RUVYXA_BOOTSTRAP_ID = ${JSON.stringify(BOOTSTRAP_ELEMENT_ID)}
 const __RUVYXA_RSC_ID = ${JSON.stringify(RSC_PAYLOAD_ELEMENT_ID)}
-/** The stylesheet the build emitted, linked by every document this renders. */
-const __RUVYXA_STYLE_HEAD = ${JSON.stringify(styleHead)}
-/**
- * The icon link the build derived from what the project publishes.
- *
- * Resolved by \`public_asset_links\` during the build and carried in the deploy
- * manifest, because a deployed function has no \`public/\` to look in. Without
- * it every request-time render on a deployed build shipped a document with no
- * icon, the browser fell back to \`/favicon.ico\`, and a project that publishes
- * its icon under any other name answered that with a 404 on every page load —
- * while \`dev\`, \`start\`, and every pre-rendered page beside it were correct.
- */
-const __RUVYXA_ASSET_LINKS = ${JSON.stringify(documentHead?.assetLinks ?? '')}
-
+${headConstants(styleHead, documentHead)}
 /** Twin of \`safe_json_for_script\`: make JSON safe as raw text inside a script. */
 function __ruvyxaSafeJson(json) {
   return json

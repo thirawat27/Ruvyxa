@@ -125,7 +125,7 @@ export const PUBLIC_ASSET_CACHE_CONTROL = 'public, max-age=3600, must-revalidate
  *
  * `ruvyxa build` publishes the project's own `image.onDemand.maxWidth` into the
  * runtime policy, so this is the answer for a function bundle built before that
- * field existed — and it has to be the same number the native host uses, or the
+ * field existed — and it has to be the same number the CLI validates with, or the
  * same URL is a 200 under `ruvyxa start` and a 400 from the deployment.
  *
  * It is `defaultMaxWidth` in `tests/fixtures/dynamic-image-conformance.json`.

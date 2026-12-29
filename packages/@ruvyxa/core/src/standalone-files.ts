@@ -16,7 +16,7 @@ import {
  * `publicDir`, `parseByteRange`, `isCompressibleType`, `path`, `statSync`, and
  * `realpathSync` in scope.
  */
-export function publishedFilesSource(): string {
+export function publishedFilesSource(development = false): string {
   return `// Serialized from STATIC_CONTENT_TYPES so this server and the Rust one answer
 // from the same table; see tests/fixtures/static-asset-conformance.json.
 const MIME_TYPES = ${JSON.stringify(STATIC_CONTENT_TYPES)};
@@ -68,10 +68,9 @@ function resolveStaticFile(decoded, exact) {
   // and \`ruvyxa start\` both resolve it. The same applies to any source the
   // optimizer skipped.
   //
-  // Exactly one source may answer, which is the Rust guard's rule: \`logo.png\`
+  // Exactly one source may answer, which is the build's rule: \`logo.png\`
   // and \`logo.jpg\` beside each other is the collision the build refuses, and a
-  // first-hit loop would resolve it by array order and make the two hosts
-  // disagree about the same publish directory. Upper-case spellings are
+  // first-hit loop would resolve it by array order. Upper-case spellings are
   // candidates because a case-sensitive file system stores \`hero.PNG\` under
   // that name, and are counted once because a case-insensitive one does not.
   if (/\\.webp$/i.test(resolved)) {
@@ -209,8 +208,6 @@ function staticResponsePlan(pathname, requestHeaders, exact) {
   // and this server sends both an entity tag and a \`last-modified\`, so clients
   // do send it. A mismatch is not an error: the whole file is the correct
   // answer, and it is how the client learns the file changed underneath it.
-  // Same rule as \`requested_range\` on the native host, which serves the same
-  // public/ directory.
   const ifRange = String(conditional.ifRange ?? '').trim();
   const rangeStillApplies =
     ifRange === ''
@@ -301,7 +298,7 @@ function publishedFiles() {
     waitUntil() {},
     publicFile(request, pathname, exact) {
       const plan = staticResponsePlan(pathname, request.headers, exact);
-      if (!plan) return null;
+      if (!plan) return ${development ? 'manifest.generatedFile(pathname)' : 'null'};
       served.plan = plan;
       return new Response(null, { status: plan.status, headers: plan.headers });
     },

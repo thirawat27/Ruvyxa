@@ -62,12 +62,9 @@ pub(crate) struct BuildWorkerBridge {
 
 /// Longest one worker call may run before its worker is stopped.
 ///
-/// Matches `DEFAULT_WORKER_CALL_TIMEOUT_MS` on the native host, so the same
-/// budget applies on both sides of the framework. Without it a call that never
-/// resolves hung the whole build with no diagnostic — the failure this module's
-/// own documentation promises not to have.
-const WORKER_CALL_TIMEOUT: Duration =
-    Duration::from_millis(ruvyxa_middleware::config::DEFAULT_WORKER_CALL_TIMEOUT_MS);
+/// Without it a call that never resolves hangs the whole build with no
+/// diagnostic.
+const WORKER_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct BuildWorker {
     pub(crate) child: Child,

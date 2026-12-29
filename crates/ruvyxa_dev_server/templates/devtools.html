@@ -18,9 +18,9 @@
     <main>
       <aside><input id="filter" type="search" placeholder="Filter routes…" aria-label="Filter routes" /><div id="routes"></div></aside>
       <section class="content">
-        <div class="metrics"><div class="metric"><small>Cache entries</small><strong id="cache">0</strong></div><div class="metric"><small>Cache hit rate</small><strong id="hitRate">0%</strong></div><div class="metric"><small>Client output</small><strong id="bundles">0 B</strong></div><div class="metric"><small>Action calls</small><strong id="actions">0</strong></div></div>
+        <div class="metrics"><div class="metric"><small>Bundles held</small><strong id="cache">0</strong></div><div class="metric"><small>Bundle hit rate</small><strong id="hitRate">0%</strong></div><div class="metric"><small>Client output</small><strong id="bundles">0 B</strong></div><div class="metric"><small>Action calls</small><strong id="actions">0</strong></div></div>
         <h2>Server actions</h2><div id="actionEmpty" class="empty">No Server Actions have run in this session.</div><table id="actionTable" hidden><thead><tr><th>Action</th><th>Calls</th><th>Errors</th><th>Average</th><th>Last</th></tr></thead><tbody id="actionRows"></tbody></table>
-        <h2>LRU order</h2><div id="lru" class="empty">The render cache is empty.</div>
+        <h2>Bundles held</h2><div id="held" class="empty">No bundle has been compiled.</div>
       </section>
     </main>
     <script>
@@ -97,20 +97,20 @@
           }
         }
 
-        function formatLru(lruKeys) {
-          if (!lruKeys.length) return 'The render cache is empty.'
-          return lruKeys.join('  →  ')
+        function formatHeld(routes) {
+          if (!routes.length) return 'No bundle has been compiled.'
+          return routes.join('  →  ')
         }
 
         function render(data) {
           latest = data
           renderRoutes()
-          $('cache').textContent = `${data.cache.entries}/${data.cache.capacity}`
+          $('cache').textContent = data.cache.entries
           $('hitRate').textContent = formatHitRate(data.cache)
           $('bundles').textContent = formatBytes(data.bundles.reduce((n, b) => n + b.bytes, 0))
           $('actions').textContent = String(data.actions.reduce((n, a) => n + a.calls, 0))
           renderActions(data.actions)
-          $('lru').textContent = formatLru(data.cache.lruKeys)
+          $('held').textContent = formatHeld(data.cache.routes)
         }
 
         async function poll() {

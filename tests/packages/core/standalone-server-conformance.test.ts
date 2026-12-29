@@ -597,9 +597,8 @@ for (const runtime of runtimes) {
     })
 
     /**
-     * Exactly one candidate, which is the Rust guard's rule. A first-hit loop
-     * would answer this by array order and the two hosts would disagree about
-     * the same publish directory.
+     * Exactly one candidate, which is the build's rule. A first-hit loop
+     * would answer this by array order.
      */
     it('refuses a WebP URL that two published sources could answer', async () => {
       await ready
@@ -620,8 +619,7 @@ for (const runtime of runtimes) {
      * sends both an entity tag and a `last-modified`, so clients do send it,
      * and honouring the range unconditionally assembled bytes from two
      * different versions of a file into one corrupt result. Both validator
-     * forms are answered, as `requested_range` answers them on the native host
-     * serving the same `public/` directory.
+     * forms are answered.
      */
     it('continues a resumed download only while the file is the one it started', async () => {
       await ready
@@ -738,8 +736,7 @@ for (const runtime of runtimes) {
      * `/__ruvyxa/health` is in this list because it is the response the two
      * fetch transports answered before routing and therefore outside the two
      * places they added the defaults — while the Node transport sets them on
-     * `res` at the top of every request and the Axum host applies them as the
-     * outermost layer over its whole router. Probing only `/logo.png` and `/`
+     * `res` at the top of every request. Probing only `/logo.png` and `/`
      * is what let one file serve two different header policies depending on
      * which runtime picked it up.
      */
@@ -857,9 +854,7 @@ for (const runtime of runtimes) {
      * with no declared length — which is exactly what an SSE response is. Node
      * then inserts a default-flush gzip and Bun/Deno a `CompressionStream`, and
      * neither flushes per chunk, so `EventSource` received nothing until
-     * roughly 16 KB had accumulated. The Axum host reaches the opposite
-     * decision through tower-http's `DefaultPredicate`, so this is a silent
-     * dev/prod divergence reachable from any application API route.
+     * roughly 16 KB had accumulated.
      *
      * The deadline is the assertion: a first chunk that arrives at all proves
      * nothing was buffering it.
@@ -1071,8 +1066,7 @@ describe('generated standalone server health endpoint', () => {
         assert.equal(await head.text(), '')
 
         // The path exists; this verb does not. A 404 would say the endpoint is
-        // absent, which is what the native host answers 405 to avoid — and a
-        // probe misconfigured to POST should be told which verb to use rather
+        // absent — and a probe misconfigured to POST should be told which verb to use rather
         // than that the endpoint was never deployed.
         const wrongVerb = await started.client('/__ruvyxa/health', {
           method: 'POST',
@@ -1941,11 +1935,8 @@ describe('generated standalone server security policy', () => {
  * the README's Docker/PM2/systemd case, any container with a published port —
  * believed whatever the caller typed, and one client rotating the header
  * collected a fresh bucket per request from the built-in `rate` middleware, the
- * server-action rate limiter, and the replay quota at once. `ruvyxa start` has
- * always gated this on the transport peer; this is the alignment.
- *
- * The Rust twin is `forwarded_identity_is_ignored_when_the_peer_is_not_trusted`
- * in `crates/ruvyxa_middleware/src/client_ip.rs`.
+ * server-action rate limiter, and the replay quota at once. The
+ * transport peer gates it now.
  */
 describe('generated standalone server forwarded identity', () => {
   /** The forwarded headers the handler was actually handed. */
@@ -2024,8 +2015,7 @@ describe('generated standalone server forwarded identity', () => {
 
     it(`believes a loopback peer without configuration (${runtime})`, async () => {
       // A proxy terminating on the same host is the ordinary deployment, and
-      // the native host trusts it unconfigured. Diverging here would break
-      // every Docker Compose and systemd deployment that has one.
+      // refusing it would break every Docker Compose and systemd deployment that has one.
       const server = stageDeployment(runtime, true)
       const started = await startFetchServer(server)
       const seen = await forwardedHeadersSeen(

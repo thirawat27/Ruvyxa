@@ -2,12 +2,10 @@
  * Route rules: the path-to-regexp dialect behind `headers()`, `redirects()`,
  * `rewrites()`, and `proxy.matcher` in `ruvyxa.config.ts`.
  *
- * Every JavaScript host evaluates these rules through this one module — the
- * deployed handler through the copy `packages/ruvyxa/scripts/sync-shared-runtime.mjs` writes
- * into `runtime/route-rules.mjs` — and the Axum host through
- * `crates/ruvyxa_middleware/src/route_rules.rs`. The two cannot share code, so
- * they share `tests/fixtures/route-rules-conformance.json`, which states the
- * semantics once and is replayed by both. Change the fixture first.
+ * Every host evaluates these rules through this one module, the deployed handler
+ * through the copy `packages/ruvyxa/scripts/sync-shared-runtime.mjs` writes into
+ * `runtime/route-rules.mjs`. `tests/fixtures/route-rules-conformance.json`
+ * states the semantics. Change the fixture first.
  *
  * Dependency-free on purpose: the copy ships inside serverless function
  * bundles, where no bare specifier resolves.
@@ -69,7 +67,7 @@ export interface RouteRuleSet {
   rewrites?: RewritePhases
 }
 
-/** Every rule list compiled, in the shape both hosts evaluate per request. */
+/** Every rule list compiled, in the shape the server evaluates per request. */
 export interface CompiledRouteRules {
   headers: readonly CompiledHeaderRule[]
   redirects: readonly CompiledRedirectRule[]

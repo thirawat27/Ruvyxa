@@ -15,7 +15,6 @@ use std::process::Command as ProcessCommand;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use ruvyxa_dev_server::{RenderContext, ServerConfig, render_request_with_context};
 use ruvyxa_diagnostics::{Diagnostic, diagnostics_to_sarif};
 use ruvyxa_graph::{DiscoverOptions, RouteEntry, RouteManifest, discover_routes, validate_app};
 use walkdir::WalkDir;
@@ -806,18 +805,8 @@ pub(crate) async fn test_parity(args: ProjectArgs) -> anyhow::Result<()> {
     );
     println!();
 
-    failures.extend(capability_parity(&config, &dev_manifest));
-
     failures.extend(smoke_render_parity(
-        &dev_server_config(
-            &ServerArgs {
-                root: args.root.clone(),
-                host: None,
-                port: None,
-                runtime: None,
-            },
-            &config,
-        )?,
+        &RunningServer::development(&args.root)?,
         &ProductionServer::locate(&args.root, &config)?.launch()?,
         &dev_manifest,
     ));
@@ -869,167 +858,12 @@ pub(crate) fn parity_route(manifest: &RouteManifest, route: &RouteEntry) -> Pari
     }
 }
 
-/// Framework capabilities this project uses, and whether both hosts serve them.
-///
-/// The route sweep above compares the development app directory against the
-/// built one — two inputs to the *same* Rust renderer. It never asks whether
-/// the other host, `createHandler` in `serverless-handler.mjs`, can serve the
-/// project at all, which is why server actions could work in every check and
-/// still answer 404 on every deployment: the missing endpoint was in a host the
-/// sweep did not look at.
-///
-/// This axis closes that. `tests/fixtures/framework-endpoint-conformance.json`
-/// records, per capability, whether the native host and a build artifact can
-/// serve it; anything the project uses that a build artifact cannot is reported
-/// here rather than in production.
-pub(crate) fn capability_parity(config: &ProjectConfig, manifest: &RouteManifest) -> Vec<String> {
-    const CONTRACT: &str =
-        include_str!("../../../tests/fixtures/framework-endpoint-conformance.json");
-    let contract: serde_json::Value = match serde_json::from_str(CONTRACT) {
-        Ok(value) => value,
-        Err(error) => {
-            return vec![format!(
-                "framework endpoint contract is unreadable: {error}"
-            )];
-        }
-    };
-
-    let mut used: Vec<(String, String)> = Vec::new();
-    let action_routes = manifest
-        .routes
-        .iter()
-        .filter(|route| route.kind == ruvyxa_graph::RouteKind::Page)
-        .filter(|route| action_file_for_route(route).is_some())
-        .map(|route| route.path.clone())
-        .collect::<Vec<_>>();
-    if !action_routes.is_empty() {
-        used.push(("actions".to_string(), action_routes.join(", ")));
-    }
-
-    // Config-declared: a key in `ruvyxa.config.ts` whose endpoint exists only on
-    // the Axum host unless the adapter supplies an optimizer.
-    if config.images.on_demand.enabled() {
-        used.push(("images@1".to_string(), "/__ruvyxa/image".to_string()));
-    }
-
-    let mut failures = Vec::new();
-    let capabilities = contract["capabilities"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let width = used
-        .iter()
-        .map(|(id, _)| display_width(id))
-        .max()
-        .unwrap_or(0);
-
-    for (id, detail) in &used {
-        let Some(entry) = capabilities
-            .iter()
-            .find(|candidate| candidate["id"].as_str() == Some(id))
-        else {
-            // An unlisted capability is the failure this axis exists to catch.
-            // Every known gap between the hosts is described in the contract
-            // and reviewed; one that is not has never been checked against the
-            // deployed runtime, which is exactly how server actions came to
-            // work locally and 404 everywhere else.
-            println!(
-                "  {} {}{}  {}",
-                alert_text("✗"),
-                id,
-                spaces(width, display_width(id)),
-                label("not described by the framework endpoint contract"),
-            );
-            failures.push(format!(
-                "{id} ({detail}) is not in tests/fixtures/framework-endpoint-conformance.json, \
-                 so nothing verifies that a deployed build serves it. Add it to the contract."
-            ));
-            continue;
-        };
-
-        let native = entry["nativeHost"].as_bool() != Some(false);
-        // `buildArtifact` answers for the generic artifact: what `createHandler`
-        // serves with nothing supplied. One capability is adapter-conditional —
-        // `images@1` is served wherever the adapter hands the handler a platform
-        // optimizer — and reading the generic answer alone told a Vercel project
-        // that its working responsive images answered 404.
-        let artifact = entry["buildArtifact"].as_bool() != Some(false)
-            || (*id == "images@1"
-                && config
-                    .adapter
-                    .as_ref()
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(crate::build::adapter_on_demand_images)
-                    == Some(true));
-        println!(
-            "  {} {}{}  {} {}  {} {}  {}",
-            if artifact {
-                ok_text("✓")
-            } else {
-                warn_text("!")
-            },
-            id,
-            spaces(width, display_width(id)),
-            label("ruvyxa start"),
-            serves_mark(native),
-            label("deployed"),
-            serves_mark(artifact),
-            label(detail),
-        );
-        if !artifact {
-            // Reported, not failed. A capability the contract already records
-            // as unavailable in a build artifact is a reviewed limitation, and a
-            // project that uses it in development still deploys correctly
-            // without it.
-            //
-            // The columns above already say *which* host serves it, so this
-            // line says what the reader will actually observe instead of
-            // repeating them, and that the check is not about to fail over it.
-            println!(
-                "    {} a deployed build answers 404 at {detail} — a known limit of {id}, not a parity failure",
-                label("note"),
-            );
-            if *id == "images@1" {
-                // Actionable, because this one is a choice: the capability follows the adapter, and the reader can change it.
-                println!(
-                    "    {} the node, bun, deno, railway, and render adapters resize images themselves, and vercel and cloudflare forward to their platform's optimizer",
-                    label("note"),
-                );
-            }
-        }
-    }
-
-    if !used.is_empty() {
-        println!();
-    }
-    failures
-}
-
-/// The `action.ts` beside a page route, mirroring the dev server's resolution.
-fn action_file_for_route(route: &RouteEntry) -> Option<PathBuf> {
-    let directory = route.file.parent()?;
-    ["action.ts", "action.js"]
-        .into_iter()
-        .map(|name| directory.join(name))
-        .find(|candidate| candidate.is_file())
-}
-
 pub(crate) fn smoke_render_parity(
-    dev_config: &ServerConfig,
+    development: &RunningServer,
     production: &RunningServer,
     manifest: &RouteManifest,
 ) -> Vec<String> {
     let mut failures = Vec::new();
-
-    // One context for every route: rendering through `render_request` instead
-    // would repeat route discovery and style collection each time.
-    let dev_context = match RenderContext::new(dev_config) {
-        Ok(context) => context,
-        Err(error) => {
-            failures.push(format!("route discovery failed for smoke render: {error}"));
-            return failures;
-        }
-    };
 
     let pages = manifest
         .routes
@@ -1048,9 +882,7 @@ pub(crate) fn smoke_render_parity(
             "dev",
             &route.path,
             &request_path,
-            render_request_with_context(dev_config, &dev_context, &request_path, "GET")
-                .map(|response| response.status().as_u16())
-                .map_err(anyhow::Error::from),
+            development.get(&request_path),
             &mut failures,
         );
         let prod = smoke_render_passed(
@@ -1089,33 +921,6 @@ fn render_mark(ok: bool) -> String {
     } else {
         alert_text("fail")
     }
-}
-
-/// Whether one host serves a capability, in one vocabulary for both columns.
-///
-/// Separate from `render_mark` because it answers a different question. That
-/// one reports a *result* — a route rendered, or it did not — so `ok`/`fail`
-/// is right there. This one reports what a host is *able* to do, where a `fail`
-/// would read as a broken check rather than a described limit.
-///
-/// The line used to read `native ok  deploy none`, which mixed three
-/// vocabularies across two columns that ask the same question of two hosts:
-/// `ok` never said what was being measured, `none` reads as a count, and
-/// `native` is the framework's word for the host rather than the user's. Both
-/// columns are now named by what the reader would type or ship, and both answer
-/// yes or no. Padded to a fixed width so the detail column does not jitter
-/// between the two answers.
-fn serves_mark(serves: bool) -> String {
-    let word = if serves { "yes" } else { "no" };
-    format!(
-        "{}{}",
-        if serves {
-            ok_text(word)
-        } else {
-            warn_text(word)
-        },
-        spaces(3, display_width(word)),
-    )
 }
 
 /// Whether one side of a parity smoke test rendered, recording a failure rather

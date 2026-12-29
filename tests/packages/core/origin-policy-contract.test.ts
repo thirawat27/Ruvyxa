@@ -25,15 +25,7 @@ const fixture = JSON.parse(
 }
 
 /**
- * The native host replays this same file in
- * `crates/ruvyxa_dev_server/src/action_security.rs`.
- *
- * Before the fixture existed, the implementations of this decision were kept
- * in step by a comment saying they mirrored each other: the action endpoint and
- * the native server. Two
- * other cross-language tables held that way (`STATIC_CONTENT_TYPES`,
- * `DEFAULT_SECURITY_HEADERS`) had already drifted in production before gaining
- * a fixture of their own.
+ * The rule a server action's origin check is built on.
  */
 describe('origin policy contract', () => {
   for (const entry of fixture.cases) {
@@ -42,7 +34,7 @@ describe('origin policy contract', () => {
       assert.equal(
         originIsCrossSite(headers, entry.host, { trustedScheme: entry.trustedScheme }),
         entry.crossSite,
-        'the fixture decides the rule; the native host replays the same file',
+        'the fixture decides the rule',
       )
     })
   }

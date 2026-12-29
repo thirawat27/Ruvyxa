@@ -242,7 +242,7 @@ export interface RuvyxaConfig {
    * A list, or a function returning one, of `{ source, headers, has?, missing? }`. `source` is a path-to-regexp
    * pattern (`/blog/:slug*`), and matched parameters substitute into header
    * keys and values. A later rule's key overrides an earlier one. Evaluated by
-   * the native host and every deployed build from one shared table.
+   * `ruvyxa dev`, `ruvyxa start`, and every deployed build alike.
    */
   headers?: RouteRuleList<HeaderRule>
   /**
@@ -259,8 +259,7 @@ export interface RuvyxaConfig {
    * A bare list is `afterFiles`. The object form places rules before static
    * files and pages (`beforeFiles`), after them but before dynamic routes
    * (`afterFiles`), or after everything, just before the 404 (`fallback`).
-   * An `https://` destination is fetched by a deployed build; the native host
-   * serves internal destinations only.
+   * An `https://` destination is fetched and proxied.
    */
   rewrites?:
     RouteRuleList<RewriteRule> | RewritePhases | (() => RewritePhases | Promise<RewritePhases>)
@@ -272,8 +271,7 @@ export interface RuvyxaConfig {
    * `Request` to continue with (a different URL rewrites, different headers
    * forward), or nothing to continue unchanged. `matcher` limits which paths
    * reach it; without one it runs on every request. The handler is a function
-   * and so stays in this module: the native host runs it in a JavaScript
-   * worker for matching paths only, and every deployed build runs it in-process.
+   * and so stays in this module, which the server imports.
    */
   proxy?: ProxyConfig
   adapter?: Adapter
@@ -639,21 +637,6 @@ export interface PageProps<TParams extends RouteParams = RouteParams> {
 
 export interface MiddlewareConfig {
   builtin?: BuiltinMiddlewareConfig
-  /**
-   * Project worker processes (1-8) that run `proxy.handler` on the native
-   * host. Workers share no module-level state, so keep the default unless the
-   * handler is stateless and a proven throughput bottleneck.
-   * @default 1
-   */
-  workers?: number
-  /**
-   * Maximum duration of one `proxy.handler` call before its worker is
-   * replaced. A timed-out call is not retried because it may have produced
-   * side effects before stalling.
-   * @default 30000
-   * @maximum 300000
-   */
-  timeoutMs?: number
 }
 
 export interface BuiltinMiddlewareConfig {

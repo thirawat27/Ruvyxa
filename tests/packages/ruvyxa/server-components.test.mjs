@@ -432,14 +432,10 @@ describe('the server-components dependency contract', () => {
 /**
  * RTMS-07. `flight.tee()` makes two branches and the happy path owns only one.
  *
- * `worker-pool.mjs` reaches `rendered.payload` from `streamTrailer()`, which
- * `emitApiStream` calls only from `endFrame()` — the success path. On a timeout
- * or a client disconnect it cancels the HTML reader, writes an `api-error`
- * frame, and returns. Nothing ever settled the payload branch, so a render that
- * timed out retained the in-progress React render, the un-cancelled tee branch,
- * and the accumulating payload string for the life of the worker. That is
- * per-request heap growth on a route that reliably times out, and it is
- * invisible to `registeredModuleUrls` reporting.
+ * The payload is awaited only once the page has been sent. A render that timed
+ * out, or whose client left, never gets there, and without a release it retained
+ * the in-progress React render, the un-cancelled tee branch, and the payload
+ * string for the life of the process.
  */
 describe('the abandoned payload branch', () => {
   /**
@@ -513,8 +509,8 @@ describe('the abandoned payload branch', () => {
       ])
     assert.equal(await state(), settled, 'the payload branch must still be reading')
 
-    // Exactly what `emitApiStream`'s error path does: cancel the HTML reader,
-    // then release the trailer it will never await.
+    // What a host's error path does: cancel the HTML reader, then release the
+    // payload it will never await.
     const failure = new Error('render timed out')
     const reader = streamed.stream.getReader()
     await reader.read()

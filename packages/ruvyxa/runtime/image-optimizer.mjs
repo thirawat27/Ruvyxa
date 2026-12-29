@@ -1,7 +1,6 @@
 /**
  * `/__ruvyxa/image` for a self-hosted server: resize a public image to WebP.
  *
- * The same limits and answers as `dynamic_image.rs`, which serves `ruvyxa dev`.
  * `serverless-handler.mjs` has already checked the source path, the width, and
  * the quality against the framework's own bounds.
  */

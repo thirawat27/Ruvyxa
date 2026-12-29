@@ -67,13 +67,13 @@ describe('the two halves agree', () => {
   // The second handshake, and the same problem. `cache()` reads a project's
   // shared data store off `globalThis` because `server.ts` is bundled for edge
   // targets and cannot import from `runtime/`; the registry prelude in
-  // `adapter-runner.mjs` is what puts it there. A rename in one file and not
+  // `route-registry.mjs` is what puts it there. A rename in one file and not
   // the other produces a deployment whose `cache.handler` is never consulted
   // and whose build reports nothing — every instance quietly caching alone.
   it('uses the same shared-data-cache key on both sides', () => {
     for (const file of [
       '../../../packages/@ruvyxa/core/src/server.ts',
-      '../../../packages/ruvyxa/runtime/adapter-runner.mjs',
+      '../../../packages/ruvyxa/runtime/route-registry.mjs',
     ]) {
       assert.ok(sourceOf(file).includes(DATA_CACHE_KEY), `${file} must reference ${DATA_CACHE_KEY}`)
     }

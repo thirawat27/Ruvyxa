@@ -214,7 +214,7 @@
       "rustType": "ProjectConfig",
       "rustPath": ["middleware"],
       "probe": "serde",
-      "fields": ["builtin", "timeoutMs", "workers"]
+      "fields": ["builtin"]
     },
     "config.middleware.builtin": {
       "rustType": "ProjectConfig",

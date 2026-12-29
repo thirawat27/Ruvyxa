@@ -3,7 +3,6 @@
 //! `lib.rs` owns the router that mounts it; the origin check on the handshake
 //! and the bound on what a peer may send live here.
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -12,8 +11,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use crate::AppState;
-use crate::action_security::hmr_origin_is_cross_site;
-use crate::response::with_security_headers;
+use crate::origin::is_cross_site;
 
 /// Largest frame a peer may send.
 ///
@@ -31,16 +29,13 @@ fn bounded_upgrade(ws: WebSocketUpgrade) -> WebSocketUpgrade {
 pub(crate) async fn hmr_ws(
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
-    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
     // Cross-site pages can open WebSockets to localhost and, unlike fetch,
     // read the messages. Reject handshakes without same-origin evidence so
     // project structure never leaks to other sites open in the browser.
-    if hmr_origin_is_cross_site(&headers, &state.config, peer.ip()) {
-        return with_security_headers(
-            (StatusCode::FORBIDDEN, "Cross-origin HMR connection blocked").into_response(),
-        );
+    if is_cross_site(&headers) {
+        return (StatusCode::FORBIDDEN, "Cross-origin HMR connection blocked").into_response();
     }
     bounded_upgrade(ws).on_upgrade(move |mut socket| async move {
         let mut reload_rx = state.reload_tx.subscribe();

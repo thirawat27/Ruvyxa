@@ -37,6 +37,8 @@ mod image_optimizer;
 mod image_usage;
 mod output_audit;
 mod prerender;
+mod request_config;
+mod request_policy;
 mod route_types;
 mod runtime_config;
 mod server_references;
@@ -65,6 +67,7 @@ pub(crate) use image_optimizer::{
 };
 pub(crate) use image_usage::scan_raw_image_usage;
 pub(crate) use prerender::*;
+pub(crate) use request_policy::request_policy;
 pub(crate) use route_types::*;
 pub(crate) use runtime_config::*;
 pub(crate) use site_discovery::{SiteConfigOptions, resolve_site_url, write_discovery_files};

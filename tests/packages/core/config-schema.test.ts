@@ -191,8 +191,6 @@ const authored: RuvyxaConfig = {
     },
   },
   middleware: {
-    workers: 2,
-    timeoutMs: 5000,
     builtin: {
       cors: {
         origins: ['https://example.com'],

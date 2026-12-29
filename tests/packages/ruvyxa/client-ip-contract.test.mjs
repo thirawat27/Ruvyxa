@@ -1,17 +1,9 @@
 /**
- * The deployed host's half of `tests/fixtures/client-ip-conformance.json`.
+ * `tests/fixtures/client-ip-conformance.json`, replayed.
  *
  * Every per-client control in the framework is keyed on who the client is: the
  * built-in `rate` middleware, the server-action rate limiter, and the action
- * replay guard's per-client quota. Two implementations answered that question
- * and they disagreed — `RateLimitLayer::extract_key` in
- * `crates/ruvyxa_middleware/src/builtin.rs` read the transport peer and never
- * looked at a forwarded header, so one project with one `middleware.builtin.rate`
- * block was limited per real client once deployed and as a single shared bucket
- * when the native server ran behind a reverse proxy.
- *
- * The Rust half is `forwarded_scan_matches_the_shared_conformance_table` in
- * `crates/ruvyxa_middleware/src/client_ip.rs`.
+ * replay guard's per-client quota.
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -38,9 +30,7 @@ const contract = JSON.parse(
  * `set` is the whole point of the second form: a proxy that adds its own field
  * line instead of extending the caller's is the ordinary deployment (HAProxy's
  * `option forwardfor` does exactly that), and the caller's line is the first
- * one. This host is accidentally right about it, because `Headers.get()` joins
- * every instance with `", "`; the native host read only the first until
- * `forwarded_client_ip` started using `get_all`.
+ * one. `Headers.get()` joins every instance with `", "`.
  */
 function headersFor(testCase) {
   if (!testCase.headerLines) return new Headers(testCase.headers)
@@ -128,10 +118,8 @@ describe('serverless handler client identity', () => {
   })
 
   it('selects an IPv6 hop by the same rule as an IPv4 one', () => {
-    // IPv6 stays out of the shared table because the two hosts spell an
-    // address back differently and a bucket key never leaves the process that
-    // made it. Which hop is chosen is the part that has to agree, so each host
-    // covers it here.
+    // The shared table is IPv4; a bucket key never leaves the process that made
+    // it, so how an IPv6 address is spelled back is this module's own business.
     const trusted = parseTrustedProxies(['2001:db8::/32'])
     const headers = new Headers({ 'x-forwarded-for': '2001:db9::5, 2001:db8::2' })
     assert.equal(clientAddress(headers, trusted), '2001:db9:0:0:0:0:0:5')

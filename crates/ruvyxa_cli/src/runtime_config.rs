@@ -18,7 +18,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
 use std::sync::Mutex;
-use std::time::Duration;
 
 use anyhow::Context;
 use clap::ValueEnum;
@@ -104,14 +103,22 @@ pub(crate) fn dev_server_config(
     let out_dir = args.root.join(config.out_dir());
     server.app_dir = args.root.join(config.app_dir());
     server.public_dir = args.root.join("public");
-    server.client_dir = out_dir.join("client");
-    server.prerender_dir = out_dir.join("prerender");
     crate::build::report_inert_cache_handler(config);
     server.style_entries = config.style_entries(&args.root);
     server.prebundle_dependencies = config.build.prebundle_dependencies.unwrap_or(true);
     server.error_overlay = config.debug.overlay.unwrap_or(true);
     server.debug_traces = config.debug.traces.unwrap_or(false);
-    apply_project_settings(&mut server, config)?;
+    server.cache_route_manifest = config.cache.route_manifest.unwrap_or(true);
+    server.cache_css = config.cache.css.unwrap_or(true);
+    server.runtime = config.javascript_runtime();
+    server.jsx_runtime = parse_jsx_runtime(config.build.jsx_runtime.as_deref())?;
+    server.es_target = parse_es_target(config.build.es_target.as_ref())?;
+    server.security_headers = config.security.security_headers.unwrap_or(true);
+    server.default_render_strategy = config.rendering.default_strategy;
+    server.default_revalidate = config.rendering.default_revalidate;
+    server.i18n = config.i18n.as_ref().map(I18nConfigOptions::routing);
+    server.policy = request_policy(config, server.i18n.as_ref());
+    server.shell = csr_shell_of(&config.site);
     // Generated `sitemap.xml` and `robots.txt`, written where the dev server
     // looks for them after `public/`. A build publishes both into the assets
     // directory; development had neither, so the command a project runs while
@@ -297,73 +304,6 @@ pub(crate) fn missing_build(root: &Path, out_dir: &Path, reason: &str) -> anyhow
             root.display()
         ));
     ruvyxa_diagnostics::RuvyxaError::from(diagnostic).into()
-}
-
-/// The settings `ruvyxa.config.ts` decides, apart from where the project's files
-/// are and what the dev server adds of its own.
-fn apply_project_settings(server: &mut ServerConfig, config: &ProjectConfig) -> anyhow::Result<()> {
-    server.cache_route_manifest = config.cache.route_manifest.unwrap_or(true);
-    server.cache_css = config.cache.css.unwrap_or(true);
-    server.data_cache_max_entries = config.cache.max_entries;
-    server.data_cache_max_bytes = config.cache.max_bytes;
-    server.runtime = config.javascript_runtime();
-    server.jsx_runtime = parse_jsx_runtime(config.build.jsx_runtime.as_deref())?;
-    server.es_target = parse_es_target(config.build.es_target.as_ref())?;
-    server.action_body_limit_bytes = config
-        .security
-        .action_body_limit_bytes
-        .unwrap_or(server.action_body_limit_bytes);
-    server.api_body_limit_bytes = config
-        .security
-        .api_body_limit_bytes
-        .unwrap_or(server.api_body_limit_bytes);
-    if let Some(rate_limit) = &config.security.action_rate_limit {
-        server.action_rate_limit_max = rate_limit.max.unwrap_or(server.action_rate_limit_max);
-        server.action_rate_limit_window = Duration::from_secs(
-            rate_limit
-                .window
-                .unwrap_or(server.action_rate_limit_window.as_secs()),
-        );
-    }
-    server.same_origin_actions = config
-        .security
-        .same_origin_actions
-        .unwrap_or(server.same_origin_actions);
-    server.fetch_metadata_actions = config
-        .security
-        .fetch_metadata_actions
-        .unwrap_or(server.fetch_metadata_actions);
-    server.trusted_proxies = parse_trusted_proxies(&config.security.trusted_proxy_ips)?;
-    server.security_headers = config
-        .security
-        .security_headers
-        .unwrap_or(server.security_headers);
-    server.middleware = config.middleware.clone();
-    // Compiled here, once, so a pattern the renderer let through still fails
-    // the command that would serve it rather than the first request it matches.
-    server.route_rules = ruvyxa_middleware::RouteRules::compile(
-        config.headers.clone(),
-        config.redirects.clone(),
-        config.rewrites.clone(),
-    )
-    .map_err(|error| anyhow::anyhow!(error))?;
-    // Only a `proxy` the renderer saw a handler on: a block with a matcher and
-    // no function has nothing to run.
-    server.proxy = config
-        .proxy
-        .as_ref()
-        .filter(|proxy| proxy.handler == Some(true))
-        .map(ruvyxa_middleware::CompiledProxy::compile)
-        .transpose()
-        .map_err(|error| anyhow::anyhow!(error))?;
-    server.content_engine = config.content_engine_enabled();
-    server.default_render_strategy = config.rendering.default_strategy;
-    server.default_revalidate = config.rendering.default_revalidate;
-    server.i18n = config.i18n.as_ref().map(I18nConfigOptions::routing);
-    server.dynamic_images.enabled = config.images.on_demand.enabled();
-    server.dynamic_images.max_width = config.images.on_demand.max_width();
-    server.dynamic_images.default_quality = config.images.quality.clamp(1, 100);
-    Ok(())
 }
 
 pub(crate) fn load_project_config(root: &Path) -> anyhow::Result<ProjectConfig> {

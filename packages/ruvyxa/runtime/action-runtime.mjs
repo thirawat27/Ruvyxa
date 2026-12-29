@@ -1,45 +1,28 @@
 /**
  * Shared server-action execution and request validation.
  *
- * Server actions used to exist only inside the Rust host: `worker-pool.mjs`
- * carried the execution half and `crates/ruvyxa_dev_server/src/action_security.rs`
- * carried the validation half, and the standalone/serverless handler had
- * neither. A deployed build therefore answered `POST /__ruvyxa/action` with a
- * 404 — every form in the `crud` template, in `examples/demo`, and in the
- * markup `ruvyxa add` generates, silently broke the moment it left `ruvyxa dev`.
- *
- * The fix is one implementation with two callers rather than a third copy, so
- * this module holds the parts that are host-independent: content-type
- * negotiation, payload parsing, CSRF checks, and the call into the action
- * itself.
+ * Content-type negotiation, payload parsing, CSRF checks, and the call into the
+ * action itself.
  *
  * Deliberately free of `node:` imports and of `Buffer`. It is copied verbatim
  * into function bundles next to `serverless-handler.mjs`, including bundles
  * targeting edge runtimes where neither exists.
  *
- * The validation order and outcomes below deliberately track
- * `validate_action_request` / `validate_action_payload` in
- * `crates/ruvyxa_dev_server/src/action_security.rs`; changing one without the
- * other makes a request that is accepted locally fail in production, or worse,
- * the reverse. `tests/fixtures/framework-endpoint-conformance.json` records
- * that both hosts must serve this endpoint, but not yet the field-by-field
- * table — do not treat it as covering these rules.
- *
- * The two cross-site checks are the exception: they now come from
- * `origin-policy.mjs`, the generated copy of `@ruvyxa/core/origin-policy`, and
- * both languages are held to `tests/fixtures/origin-policy-conformance.json`.
+ * The two cross-site checks come from `origin-policy.mjs`, the generated copy of
+ * `@ruvyxa/core/origin-policy`, which
+ * `tests/fixtures/origin-policy-conformance.json` holds.
  */
 
 import { fetchSiteIsCrossSite, originIsCrossSite, parseForwardedScheme } from './origin-policy.mjs'
 import { requestContext, runWithRequestContext } from './request-context.mjs'
 
-/** Payload encodings a server action accepts. Mirrors `action_content_type`. */
+/** Payload encodings a server action accepts. */
 const ACTION_CONTENT_TYPES = Object.freeze([
   'application/json',
   'application/x-www-form-urlencoded',
 ])
 
-/** Stable content-bound action module identity shared with the native host. */
+/** Stable content-bound action module identity. */
 export function actionReferenceId(routeId, source) {
   let hash = 0xcbf29ce484222325n
   for (const byte of new TextEncoder().encode(`${routeId}\0${source}`)) {
@@ -66,8 +49,7 @@ function actionContentType(headers) {
  * Whether the request is provably same-origin.
  *
  * A deployed function has no transport peer address to weigh
- * `X-Forwarded-Proto` against, so unlike the native host it cannot consult a
- * trusted-proxy list. It is reachable only through its platform's ingress, so
+ * `X-Forwarded-Proto` against, so it cannot consult a trusted-proxy list. It is reachable only through its platform's ingress, so
  * the ingress is the trusted proxy by construction and the header is read as
  * stated. The host comparison is the load-bearing check either way.
  */
@@ -160,7 +142,7 @@ export function parseActionPayload(payloadText, contentType) {
 }
 
 /** Wrap a plain action return value in the documented JSON envelope. */
-export function normalizeActionResult(result, invalidated) {
+function normalizeActionResult(result, invalidated) {
   if (result instanceof Response) return result
   return Response.json({ data: result, invalidated })
 }

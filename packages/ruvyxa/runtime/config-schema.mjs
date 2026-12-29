@@ -143,7 +143,7 @@ export const CONFIG_KEY_SCHEMA = Object.freeze({
     'llmsPath',
     'language',
   ],
-  'config.middleware': ['builtin', 'workers', 'timeoutMs'],
+  'config.middleware': ['builtin'],
   'config.middleware.builtin': ['cors', 'timing', 'log', 'rate', 'headers'],
   'config.middleware.builtin.cors': ['origins', 'methods', 'headers', 'credentials', 'maxAge'],
   'config.middleware.builtin.rate': ['max', 'window', 'key'],
@@ -197,4 +197,8 @@ export const REMOVED_CONFIG_KEYS = Object.freeze({
     'The native realtime socket was removed in 2.0. Delete the key and connect to a WebSocket service instead.',
   'config.collab':
     'The native collaboration socket was removed in 2.0. Delete the key and connect to a WebSocket service instead.',
+  'config.middleware.workers':
+    'proxy.handler has run inside the server since 2.0, so there are no workers to count. Delete the key.',
+  'config.middleware.timeoutMs':
+    'proxy.handler has run inside the server since 2.0. Delete the key, and bound slow work with AbortSignal.timeout() in the handler.',
 })

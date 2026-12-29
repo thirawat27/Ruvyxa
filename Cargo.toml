@@ -4,7 +4,6 @@ members = [
   "crates/ruvyxa_dev_server",
   "crates/ruvyxa_graph",
   "crates/ruvyxa_diagnostics",
-  "crates/ruvyxa_middleware",
   "crates/ruvyxa_bundler",
   "crates/ruvyxa_tui",
   "crates/ruvyxa_axum",
@@ -50,12 +49,9 @@ uninlined_format_args = "warn"
 [workspace.dependencies]
 anyhow = "1.0.105"
 axum = { version = "0.8.9", features = ["ws"] }
-base64 = "0.23.1"
 blake3 = "1.8.9"
 clap = { version = "4.6.10", features = ["derive"] }
-fancy-regex = "0.21.0"
 dashmap = "6.2.1"
-futures-core = "0.3.34"
 # Already compiled as part of axum's dependency tree; declaring it directly adds
 # no crate to the build and lets a bidirectional WebSocket be split into an
 # independent sender and receiver, which `tokio::select!` cannot do with a
@@ -113,8 +109,6 @@ serde-saphyr = { version = "3.0.0", default-features = false, features = ["deser
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["full"] }
-tower = { version = "0.5.3" }
-tower-http = { version = "0.7", features = ["fs", "trace", "compression-gzip", "compression-br"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 walkdir = "3.0"

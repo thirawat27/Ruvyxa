@@ -1,4 +1,4 @@
-//! Development observability for routes, bundles, server actions, and the render cache.
+//! Development observability for routes, bundles, and server actions.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::render_cache::RenderCacheSnapshot;
+use crate::client_bundles::ClientBundlesSnapshot;
 
 /// The most distinct rows either table keeps. Both are keyed by values a request
 /// supplies (an action's path and name arrive in its query, failed calls
@@ -51,7 +51,7 @@ struct ActionMetric {
 pub(crate) struct DevToolsSnapshot {
     uptime_seconds: u64,
     routes: serde_json::Value,
-    cache: RenderCacheSnapshot,
+    cache: ClientBundlesSnapshot,
     bundles: Vec<BundleMetric>,
     actions: Vec<ActionMetric>,
 }
@@ -111,7 +111,7 @@ impl DevToolsMetrics {
     pub(crate) fn snapshot(
         &self,
         routes: serde_json::Value,
-        cache: RenderCacheSnapshot,
+        cache: ClientBundlesSnapshot,
     ) -> DevToolsSnapshot {
         let (bundles, actions) = self.inner.lock().map_or_else(
             |_| (Vec::new(), Vec::new()),
@@ -140,14 +140,14 @@ pub(crate) fn dashboard_html() -> &'static str {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn metrics_aggregate_bundle_builds_and_action_timings() {
+    #[test]
+    fn metrics_aggregate_bundle_builds_and_action_timings() {
         let metrics = DevToolsMetrics::default();
         metrics.record_bundle("/", 10);
         metrics.record_bundle("/", 14);
         metrics.record_action("/todos", "save", Duration::from_millis(2), false);
         metrics.record_action("/todos", "save", Duration::from_millis(5), true);
-        let cache = crate::RenderCache::new(2, 60).snapshot().await;
+        let cache = crate::client_bundles::ClientBundles::default().snapshot();
         let snapshot = metrics.snapshot(serde_json::json!([]), cache);
         assert_eq!(snapshot.bundles[0].bytes, 14);
         assert_eq!(snapshot.bundles[0].builds, 2);
@@ -156,8 +156,8 @@ mod tests {
         assert_eq!(snapshot.actions[0].max_micros, 5_000);
     }
 
-    #[tokio::test]
-    async fn metric_tables_stop_growing_at_their_bound() {
+    #[test]
+    fn metric_tables_stop_growing_at_their_bound() {
         let metrics = DevToolsMetrics::default();
         for index in 0..MAX_METRIC_ROWS + 50 {
             metrics.record_bundle(&format!("/p{index}"), 1);
@@ -165,7 +165,7 @@ mod tests {
         }
         // A row already present keeps counting past the bound.
         metrics.record_bundle("/p0", 2);
-        let cache = crate::RenderCache::new(2, 60).snapshot().await;
+        let cache = crate::client_bundles::ClientBundles::default().snapshot();
         let snapshot = metrics.snapshot(serde_json::json!([]), cache);
         assert_eq!(snapshot.bundles.len(), MAX_METRIC_ROWS);
         assert_eq!(snapshot.actions.len(), MAX_METRIC_ROWS);

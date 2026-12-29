@@ -740,8 +740,7 @@ describe('serverless i18n and dynamic image parity', () => {
     // RTMS-04. `Response.redirect()` demands an absolute URL, so this host
     // reached for `new URL(redirect, request.url)` and inherited whatever origin
     // the transport derived from the raw `Host` header -- which on the
-    // standalone server is the client's. The native host
-    // (`render_pipeline.rs`'s locale redirect) sends the path alone, and RFC
+    // standalone server is the client's. The path alone is enough: RFC
     // 9110 has allowed a relative `Location` since 2014. The realistic harm is
     // cache poisoning: the response carries no `Vary: Host`, so a shared cache
     // keyed on path alone can store the forged target and serve it to real
@@ -792,12 +791,9 @@ describe('serverless i18n and dynamic image parity', () => {
     assert.equal(calls.length, 1)
   })
 
-  it('refuses an image src the native host refuses, segment for segment', async () => {
-    // `rejects_external_and_traversing_sources_before_io` and the `?`/`#` guard
-    // in `crates/ruvyxa_dev_server/src/dynamic_image.rs` decide the same thing
-    // under `ruvyxa dev` and `ruvyxa start`. This host used to check only the
-    // leading slash and the backslash, so `/../a.png` and `/a.png?x=1` reached
-    // the adapter's optimizer — one URL answering on one deployment target and
+  it('refuses an image src that is external or traverses', async () => {
+    // Checking only the leading slash and the backslash is not enough: `/../a.png` and `/a.png?x=1` reached
+    // the adapter's optimizer that way — one URL answering on one deployment target and
     // 400ing on another, with nothing in the markup or the status to show it.
     const calls = []
     const handler = createHandler({
@@ -987,12 +983,7 @@ describe('ISR cache freshness', () => {
 
 /**
  * What a `readPrerendered` answer means and what each strategy does with it,
- * replayed from the fixture the worker and the Axum host replay too.
- *
- * The rule lived in three places with no fixture and drifted twice: the worker
- * called a bare string fresh while `normalizeCacheEntry` here called it stale,
- * and the Axum host treated a stale document as a miss while `serveIncremental`
- * here serves it and refreshes behind the response.
+ * replayed from the shared fixture.
  */
 describe('stored document conformance', () => {
   function handlerServing(strategy, answer, counters) {
@@ -1053,9 +1044,7 @@ describe('stored document conformance', () => {
   }
 
   // The window the store is handed is decided before it crosses to the
-  // handler, on every host. This handler always did so, in three places that
-  // each spelled `?? 60`; the Axum host handed the route's absent value through
-  // and a store computing `stale` from `undefined` never reported one.
+  // handler: a store computing `stale` from `undefined` never reports one.
   for (const entry of storedDocumentConformance.windows) {
     it(`windows: ${entry.name}`, async () => {
       assert.equal(isrWindow(entry.revalidate ?? undefined), entry.expect)
@@ -1286,12 +1275,11 @@ describe('optional catch-all parity with the dev server', () => {
 /**
  * The half of `/__ruvyxa/rsc` a status code on the payload endpoint cannot see.
  *
- * The native host answers both verbs on this path: `GET` renders a route's
+ * The path answers two verbs: `GET` renders a route's
  * payload, `POST` runs one of the server functions that route exposes. The
- * deployed handler answered `GET` and refused `POST` with a `405`, so clicking
- * anything wired to a server function on a deployed server-components page
- * threw `Connection closed.` in the browser and blanked the document, while the
- * same page worked under `ruvyxa dev` and `ruvyxa start`.
+ * deployed handler once answered `GET` and refused `POST` with a `405`, so
+ * clicking anything wired to a server function threw `Connection closed.` in
+ * the browser and blanked the document.
  */
 describe('server functions on a deployed server-components route', () => {
   function rscRoute() {
@@ -1317,7 +1305,7 @@ describe('server functions on a deployed server-components route', () => {
    *
    * This endpoint's origin check is fail-closed when neither `Origin` nor
    * `Sec-Fetch-Site` is present, which is what `/__ruvyxa/action` has always
-   * done and what `/__ruvyxa/rsc` now does on both hosts. A probe that sends
+   * done and what `/__ruvyxa/rsc` does. A probe that sends
    * neither is not the request any real caller makes: both browser halves of
    * this endpoint — `rsc-client-runtime.mjs` and `@ruvyxa/react`'s router — run
    * in a browser, and a browser always sends one of the two.
@@ -1598,7 +1586,7 @@ describe('deployed document validators', () => {
   it('serves a stored PPR shell without a validator', async () => {
     // A PPR shell is stored bytes and is served from the store like SSG, but
     // its cache-control row is `no-store` on every host, so a validator on it
-    // would be a 304 the native host never answers. `prerenderedResponse` marks
+    // would answer a 304 for a document the browser may not reuse. `prerenderedResponse` marks
     // only the strategies `DOCUMENT_VALIDATOR_STRATEGIES` names.
     const response = await get(documentHandler('ppr'))
     assert.equal(response.status, 200)
@@ -1809,16 +1797,7 @@ describe('log records', () => {
   })
 })
 
-describe('rate limiter conformance with the native middleware', () => {
-  // The deployed half of `tests/fixtures/rate-limit-conformance.json`. The
-  // native half is `the_shared_rate_limit_conformance_table_is_answered_the_same_way`
-  // in `crates/ruvyxa_middleware/src/builtin.rs`.
-  //
-  // Both hosts enforce one `middleware.builtin.rate` block and nothing held
-  // them to one answer, so the same defect was fixed in the native limiter
-  // while every deployed build still carried it: at capacity the sweep freed
-  // only buckets whose whole window had elapsed, and the limiter then refused
-  // every key it had not already seen.
+describe('rate limiter conformance', () => {
   const contract = JSON.parse(
     readFileSync(path.join(workspaceRoot, 'tests/fixtures/rate-limit-conformance.json'), 'utf8'),
   )
@@ -1841,8 +1820,7 @@ describe('rate limiter conformance with the native middleware', () => {
   /**
    * The request one key case describes.
    *
-   * How the client is attributed is host-local: the native host reads a
-   * transport peer, and a deployed function has none, so it reads the
+   * A deployed function has no transport peer, so the client is read from the
    * forwarded chain. With no trusted proxies configured the rightmost hop is
    * the client, which is the address the case names.
    */
@@ -1926,12 +1904,8 @@ describe('rate limiter conformance with the native middleware', () => {
 /**
  * The shared preflight table, replayed against `createHandler`.
  *
- * `crates/ruvyxa_middleware/src/builtin.rs` replays the same cases against the
- * layered native stack. The two disagreed: the native host puts the limiter
- * outside CORS so an `OPTIONS` is charged, and this handler answered preflights
- * before the limiter saw them — so the same `rateLimit.max` bought a different
- * number of real requests depending on where a project was deployed, and a
- * cross-origin page sends one preflight for every request it cannot simplify.
+ * The limiter sits outside CORS, so an `OPTIONS` is charged: a cross-origin page
+ * sends one preflight for every request it cannot simplify.
  */
 describe('a preflight against the shared rate-limit table', () => {
   const contract = JSON.parse(
@@ -2016,7 +1990,7 @@ describe('the shared query normalisation', () => {
     readFileSync(path.join(workspaceRoot, 'tests/fixtures/i18n-routing-conformance.json'), 'utf8'),
   )
 
-  it('is what URL.search does, for every case the native host replays', () => {
+  it('is what URL.search does, for every case in the shared table', () => {
     assert.ok(contract.queryCases.cases.length > 0, 'an empty table asserts nothing')
     for (const testCase of contract.queryCases.cases) {
       assert.equal(

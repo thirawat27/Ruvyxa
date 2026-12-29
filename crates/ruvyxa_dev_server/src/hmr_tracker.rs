@@ -34,8 +34,8 @@ struct HmrState {
     /// server-only dependencies, and a manifest refresh must preserve both.
     route_graphs: BTreeMap<String, BTreeMap<DependencyGraph, BTreeSet<PathBuf>>>,
     /// Content version last accepted for each worker-produced graph. The
-    /// version is independent per lane so an action rebuild cannot suppress a
-    /// server or client graph update for the same route.
+    /// version is independent per lane so a server rebuild cannot suppress a
+    /// client graph update for the same route.
     graph_versions: BTreeMap<String, BTreeMap<DependencyGraph, String>>,
 }
 
@@ -44,7 +44,6 @@ enum DependencyGraph {
     Manifest,
     Server,
     Client,
-    Action,
 }
 
 impl Default for HmrTracker {
@@ -159,24 +158,6 @@ impl HmrTracker {
         source_files: &[PathBuf],
     ) {
         self.register_versioned_graph(route_path, DependencyGraph::Client, version, source_files);
-    }
-
-    /// Register an action bundle without replacing the route's render graph.
-    pub(crate) fn register_versioned_action_route(
-        &self,
-        route_path: &str,
-        version: &str,
-        source_files: &[PathBuf],
-    ) {
-        self.register_versioned_graph(route_path, DependencyGraph::Action, version, source_files);
-    }
-
-    pub(crate) fn server_graph_version(&self, route_path: &str) -> Option<String> {
-        self.graph_version(route_path, DependencyGraph::Server)
-    }
-
-    pub(crate) fn action_graph_version(&self, route_path: &str) -> Option<String> {
-        self.graph_version(route_path, DependencyGraph::Action)
     }
 
     fn register_graph(&self, route_path: &str, graph: DependencyGraph, source_files: &[PathBuf]) {
@@ -545,44 +526,12 @@ mod tests {
             std::slice::from_ref(&impossible_same_version),
         );
 
-        assert_eq!(
-            tracker.server_graph_version("/").as_deref(),
-            Some("version-1")
-        );
         assert_eq!(tracker.compute_update(&[first]).affected_routes, vec!["/"]);
         assert!(
             tracker
                 .compute_update(&[impossible_same_version])
                 .affected_routes
                 .is_empty()
-        );
-    }
-
-    #[test]
-    fn action_graph_replaces_independently_from_server_graph() {
-        let tracker = HmrTracker::new();
-        let server = PathBuf::from("/app/page-dependency.ts");
-        let old_action = PathBuf::from("/app/action-old.ts");
-        let new_action = PathBuf::from("/app/action-new.ts");
-
-        tracker.register_versioned_route("/", "server-1", std::slice::from_ref(&server));
-        tracker.register_versioned_action_route("/", "action-1", std::slice::from_ref(&old_action));
-        tracker.register_versioned_action_route("/", "action-2", std::slice::from_ref(&new_action));
-
-        assert_eq!(
-            tracker.action_graph_version("/").as_deref(),
-            Some("action-2")
-        );
-        assert_eq!(tracker.compute_update(&[server]).affected_routes, vec!["/"]);
-        assert!(
-            tracker
-                .compute_update(&[old_action])
-                .affected_routes
-                .is_empty()
-        );
-        assert_eq!(
-            tracker.compute_update(&[new_action]).affected_routes,
-            vec!["/"]
         );
     }
 

@@ -291,7 +291,7 @@ use std::time::Duration;
 
 use ruvyxa_dev_server::{
     JavaScriptRuntime, MAX_ACTION_BODY_LIMIT_BYTES, MAX_ACTION_RATE_LIMIT_REQUESTS,
-    MAX_ACTION_RATE_LIMIT_WINDOW_SECS, MAX_API_BODY_LIMIT_BYTES, TrustedProxies,
+    MAX_ACTION_RATE_LIMIT_WINDOW_SECS, MAX_API_BODY_LIMIT_BYTES,
 };
 use ruvyxa_graph::{DiscoverOptions, RenderStrategy, RouteParams, discover_routes};
 
@@ -1213,16 +1213,17 @@ fn server_configs_apply_action_security_options() {
 
     {
         let server = dev_server_config(&args, &config).unwrap();
-        assert_eq!(server.action_body_limit_bytes, 8192);
-        assert_eq!(server.api_body_limit_bytes, 16384);
-        assert_eq!(server.action_rate_limit_max, 240);
-        assert_eq!(server.action_rate_limit_window, Duration::from_secs(30));
-        assert!(!server.same_origin_actions);
-        assert!(!server.fetch_metadata_actions);
         assert_eq!(
-            server.trusted_proxies,
-            TrustedProxies::parse_all(["10.0.0.2", "2001:db8::2", "172.16.0.0/12"]).unwrap(),
-            "exact addresses and CIDR ranges must both reach the server"
+            server.policy["security"],
+            json!({
+                "actionLimit": 8192,
+                "apiLimit": 16384,
+                "actionRateLimit": { "max": 240, "window": 30 },
+                "sameOrigin": false,
+                "fetchMeta": false,
+                "trustedProxyIps": ["10.0.0.2", "2001:db8::2", "172.16.0.0/12"],
+                "headers": false
+            })
         );
         assert!(!server.security_headers);
         assert!(matches!(
@@ -2399,7 +2400,7 @@ fn prerender_html_includes_the_document_head_the_live_renderer_composes() {
             // the stylesheet it emitted rather than inlining the rule text, so
             // a baked page and a request-time render reference one file.
             styles: Arc::from(r#"<link rel="stylesheet" href="/__ruvyxa/client/styles.abc.css">"#),
-            shell: CsrShell::default(),
+            shell: ruvyxa_dev_server::CsrShell::default(),
         },
     );
 
@@ -4861,7 +4862,7 @@ async fn a_fully_warm_prerender_reads_each_artifact_once_and_starts_no_worker() 
     let head = PrerenderHead {
         asset_links: "".into(),
         styles: "".into(),
-        shell: CsrShell::default(),
+        shell: ruvyxa_dev_server::CsrShell::default(),
     };
 
     // The same cache identity the phase derives, so the artifacts stored here

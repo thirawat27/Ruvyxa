@@ -45,9 +45,6 @@ const dispatched = contract.endpoints.filter((endpoint) => endpoint.serverless =
 const PROBE_HOST = 'example.test'
 const SAME_ORIGIN = `https://${PROBE_HOST}`
 
-/** The three answers `requiredOrigin` and `rateLimited` may give. */
-const GUARD_VALUES = new Set(['both', 'native', 'none'])
-
 /**
  * The headers a dispatch probe sends.
  *
@@ -58,7 +55,7 @@ const GUARD_VALUES = new Set(['both', 'native', 'none'])
  */
 function probeHeaders(endpoint, probe) {
   const headers = { ...probe.requiredHeaders }
-  if (endpoint.requiredOrigin !== 'none') {
+  if (endpoint.requiredOrigin) {
     headers.host = PROBE_HOST
     headers.origin = SAME_ORIGIN
   }
@@ -173,52 +170,26 @@ describe('framework endpoint conformance', () => {
     assert.ok(checked > 0, 'the contract must require a header on at least one dispatched endpoint')
   })
 
-  it('declares, per dispatched endpoint, which host runs which guard', () => {
-    // `requiredHeaders` can express a header gate and nothing else, which is how
-    // `/__ruvyxa/action` came to run four guards and `/__ruvyxa/rsc` one with
-    // this table green: the two hosts were held level on a rule that was not the
-    // load-bearing one. Every dispatched endpoint answers both questions, so a
-    // new one cannot arrive without deciding, and a misspelling is not a quiet
-    // "no".
+  it('declares, per dispatched endpoint, which guards stand in front of it', () => {
+    // A new endpoint cannot arrive without deciding, and a misspelling is not a
+    // quiet "no".
     for (const endpoint of dispatched) {
       for (const field of ['requiredOrigin', 'rateLimited']) {
-        assert.ok(
-          GUARD_VALUES.has(endpoint[field]),
-          `${endpoint.path} must declare ${field} as one of both/native/none, not ${JSON.stringify(
-            endpoint[field],
-          )}`,
-        )
+        assert.equal(typeof endpoint[field], 'boolean', `${endpoint.path} must declare ${field}`)
       }
     }
   })
 
-  it('runs every origin guard the contract says this host runs', async () => {
+  it('runs every origin guard the contract names', async () => {
     const handler = handlerWithNoRoutes()
 
-    for (const endpoint of dispatched.filter((e) => e.requiredOrigin !== 'none')) {
+    for (const endpoint of dispatched.filter((e) => e.requiredOrigin)) {
       assert.ok(
         guardedRequests[endpoint.path],
         `${endpoint.path} declares an origin guard but no request in this suite reaches it`,
       )
       const crossSite = await sendGuarded(handler, endpoint.path, 'https://evil.test')
-      if (endpoint.requiredOrigin === 'both') {
-        assert.equal(
-          crossSite.status,
-          403,
-          `${endpoint.path} must refuse a cross-site call on this host too`,
-        )
-      } else {
-        // The other direction, so `native` cannot go stale. `/__ruvyxa/rsc` is
-        // guarded on the Axum host and not here: `handleRscPayload` and
-        // `handleRscAction` still check the navigation header alone, which the
-        // built-in CORS layer can make answerable. When that lands, this
-        // assertion fails and the contract moves to `both`.
-        assert.notEqual(
-          crossSite.status,
-          403,
-          `${endpoint.path} refuses a cross-site call on this host; change requiredOrigin to "both"`,
-        )
-      }
+      assert.equal(crossSite.status, 403, `${endpoint.path} must refuse a cross-site call`)
       const sameOrigin = await sendGuarded(handler, endpoint.path, SAME_ORIGIN)
       assert.notEqual(
         sameOrigin.status,
@@ -228,7 +199,7 @@ describe('framework endpoint conformance', () => {
     }
   })
 
-  it('runs every rate limiter the contract says this host runs', async () => {
+  it('runs every rate limiter the contract names', async () => {
     // Two hits, so the ceiling is reached in three requests rather than 601.
     const handler = createHandler({
       routes: [],
@@ -238,7 +209,7 @@ describe('framework endpoint conformance', () => {
       security: { actionRateLimit: { max: 2, window: 60 } },
     })
 
-    for (const endpoint of dispatched.filter((e) => e.rateLimited !== 'none')) {
+    for (const endpoint of dispatched.filter((e) => e.rateLimited)) {
       assert.ok(
         guardedRequests[endpoint.path],
         `${endpoint.path} declares a rate limiter but no request in this suite reaches it`,
@@ -247,18 +218,11 @@ describe('framework endpoint conformance', () => {
       for (let attempt = 0; attempt < 3; attempt++) {
         statuses.push((await sendGuarded(handler, endpoint.path, SAME_ORIGIN)).status)
       }
-      if (endpoint.rateLimited === 'both') {
-        assert.equal(
-          statuses.at(-1),
-          429,
-          `${endpoint.path} must refuse a call past its ceiling; saw ${statuses.join(', ')}`,
-        )
-      } else {
-        assert.ok(
-          !statuses.includes(429),
-          `${endpoint.path} is rate limited on this host; change rateLimited to "both"`,
-        )
-      }
+      assert.equal(
+        statuses.at(-1),
+        429,
+        `${endpoint.path} must refuse a call past its ceiling; saw ${statuses.join(', ')}`,
+      )
     }
   })
 

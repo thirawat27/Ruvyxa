@@ -5,6 +5,7 @@ import {
   copyFile,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -2364,12 +2365,14 @@ export const marker = 'reached'
         }`,
       )
 
-      const described = await runJsonResult(projectWorker, [root, 'describe'], {})
-      assert.equal(described.exitCode, 0)
-      // A warning, not an error: the worker still describes a usable engine.
-      assert.match(described.stderr, /RUV2207/)
-      assert.match(described.stderr, /is not set/)
-      assert.equal(described.parsed.result.content.length, 5)
+      await mkdir(path.join(root, 'app'))
+      const outDir = path.join(root, 'out')
+      const written = await runJsonResult(projectWorker, [root, 'content.write'], { outDir })
+      assert.equal(written.exitCode, 0)
+      // A warning, not an error: the engine still writes all of its artifacts.
+      assert.match(written.stderr, /RUV2207/)
+      assert.match(written.stderr, /is not set/)
+      assert.equal((await readdir(path.join(outDir, 'assets'))).length, 5)
     })
   })
 
@@ -2397,15 +2400,19 @@ export const marker = 'reached'
       })
       assert.equal(rendered.config.content, true)
       // The renderer carries nothing executable; the worker materializes the
-      // engine from the same config and reports the paths it will answer.
+      // engine from the same config.
       assert.equal(rendered.config.plugins, undefined)
 
-      const described = await runJson(projectWorker, [root, 'describe'], {})
-      assert.deepEqual(described.result, {
-        proxy: false,
-        reactCompiler: false,
-        content: ['/content.json', '/search-index.json', '/rss.xml', '/sitemap.xml', '/llms.txt'],
-      })
+      await mkdir(path.join(root, 'app'))
+      const outDir = path.join(root, 'out')
+      await runJson(projectWorker, [root, 'content.write'], { outDir })
+      assert.deepEqual((await readdir(path.join(outDir, 'assets'))).sort(), [
+        'content.json',
+        'llms.txt',
+        'rss.xml',
+        'search-index.json',
+        'sitemap.xml',
+      ])
     })
   })
 
@@ -2741,8 +2748,6 @@ export const marker = 'reached'
           build: { prerenderCache: false },
           render: { strategy: 'isr', revalidate: 90 },
           middleware: {
-            workers: 2,
-            timeoutMs: 15000,
             builtin: { timing: false, headers: { 'X-Frame-Options': 'DENY' } }
           }
         }`,
@@ -2756,8 +2761,6 @@ export const marker = 'reached'
       })
       assert.deepEqual(config.config.build, { prerenderCache: false })
       assert.deepEqual(config.config.middleware, {
-        workers: 2,
-        timeoutMs: 15000,
         builtin: { timing: false, headers: { 'X-Frame-Options': 'DENY' } },
       })
     })

@@ -121,11 +121,11 @@ describe('default image max width', () => {
   /**
    * `defaultMaxWidth` had a Rust replay and no JavaScript one.
    *
-   * `dynamic_image.rs` asserts it, so the two Rust declarations stay level. The
+   * The CLI's tests assert it for the Rust side. The
    * JavaScript side had three more — one in `@ruvyxa/adapter-cloudflare`, two in
    * `@ruvyxa/adapter-vercel` — each written into a deployed function as a
    * literal, and each outside every gate. Raising the Rust default would have
-   * left the deployed optimizer refusing widths the native host resizes, on
+   * left the deployed optimizer refusing widths the CLI allows, on
    * exactly the two targets that can optimize at all.
    */
   it('is one number, and every adapter that emits it reads that one', async () => {
@@ -182,10 +182,9 @@ describe('serverless handler dynamic image bounds', () => {
     return { calls, request }
   }
 
-  it('answers an absent q with the project quality the native host uses', async () => {
+  it('answers an absent q with the quality the project configured', async () => {
     // The value a project configures, carried here as `runtime.image.quality`.
-    // `dynamic_image.rs` resolves the same absent parameter to the same number,
-    // so one URL is one image wherever the project is deployed.
+    // One URL is one image wherever the project is deployed.
     const configured = table.quality.min + 1
     const { calls, request } = imageHandler({ imageQuality: configured })
 
@@ -243,11 +242,11 @@ describe('serverless handler dynamic image bounds', () => {
     // ends are read from their own source instead, the same way the static-asset
     // table's membership is.
     const buildSource = readFileSync(
-      path.join(workspaceRoot, 'crates/ruvyxa_cli/src/build.rs'),
+      path.join(workspaceRoot, 'crates/ruvyxa_cli/src/request_policy.rs'),
       'utf8',
     )
     const imagePolicy = buildSource.match(/"image": \{([\s\S]*?)\n {16}\}/)
-    assert.ok(imagePolicy, 'runtime image policy not found in build.rs')
+    assert.ok(imagePolicy, 'runtime image policy not found in request_policy.rs')
     assert.match(
       imagePolicy[1],
       /"quality": config\.images\.quality/,
@@ -442,16 +441,12 @@ describe('adapter on-demand revalidation', () => {
 })
 
 /**
- * The request-body ceilings, on the two hosts that are not the Rust one.
+ * The request-body ceilings.
  *
- * `crates/ruvyxa_dev_server` declares three numbers, `crates/ruvyxa_cli`
- * writes them into the manifest a deployment reads, this handler falls back to
- * its own copy when the manifest is older than the field, and the standalone
- * server the six self-hosted adapters emit carries a fourth. Only the pairing
- * between the last two was ever checked, and only for the server-function
- * bound. A comment in `requestBodyPolicy` said the rest used the "same bound
- * as the native host's `MAX_SERVER_ACTION_BODY`", which is the arrangement
- * `tests/fixtures/` exists to replace.
+ * `crates/ruvyxa_cli` writes them into the manifest a deployment reads, this
+ * handler falls back to its own copy when the manifest is older than the field,
+ * and the standalone server carries a fourth. `tests/fixtures/` holds them
+ * together.
  *
  * The numbers are read out of source rather than imported because both places
  * declare them locally: the handler is copied into a function bundle that
@@ -475,7 +470,7 @@ describe('request body limits', () => {
     return value
   }
 
-  it('bounds the deployed handler by the numbers the native host bounds itself by', () => {
+  it('bounds the deployed handler by the shared numbers', () => {
     assert.equal(
       declaredBytes(handlerSource, 'DEFAULT_ACTION_BODY_LIMIT', 'serverless-handler.mjs'),
       limits.action.bytes,
@@ -492,10 +487,7 @@ describe('request body limits', () => {
 
   it('refuses with the shared status, and keeps the messages the table records', () => {
     assert.match(handlerSource, new RegExp(`textResponse\\(${refusalStatus},`))
-    // The messages are the deployed hosts' alone: the native host refuses in
-    // its `DefaultBodyLimit` layer, which answers with axum's own text before
-    // the handler that carries the string ever runs. Asserted so a rename is
-    // a decision, not so the two are claimed to answer alike.
+    // Asserted so a rename is a decision.
     for (const limit of Object.values(limits)) {
       if (limit.message === null) continue
       assert.ok(

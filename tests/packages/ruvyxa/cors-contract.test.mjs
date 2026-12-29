@@ -106,7 +106,7 @@ describe('built-in CORS conformance', () => {
   })
 
   it('grants no origin credentialed access through a wildcard', async () => {
-    // The native host rejects this configuration before it binds a port. A
+    // The CLI rejects this configuration when it loads it. A
     // deployed function has no startup to fail in, so it fails the only way it
     // can: no origin is allowed and no CORS header is sent.
     assert.equal(fixture.credentialedWildcard.allowsAnyOrigin, false)
@@ -119,15 +119,14 @@ describe('built-in CORS conformance', () => {
     }
   })
 
-  it('is rejected at startup by the native host', () => {
-    // The fixture claims the two hosts refuse a credentialed wildcard at the
-    // earliest point each can. This half of that claim lives in Rust, so what
-    // is checkable from here is that the rejection is still written down.
-    assert.equal(fixture.credentialedWildcard.nativeRejectsAtStartup, true)
-    const stack = readFileSync(
-      path.join(workspaceRoot, 'crates/ruvyxa_middleware/src/stack.rs'),
+  it('is rejected when the configuration is loaded', () => {
+    // The CLI refuses it for `dev`, `build`, and `start` alike. This half lives
+    // in Rust, so what is checkable from here is that it is still written down.
+    assert.equal(fixture.credentialedWildcard.rejectedByConfig, true)
+    const config = readFileSync(
+      path.join(workspaceRoot, 'crates/ruvyxa_cli/src/request_config.rs'),
       'utf8',
     )
-    assert.match(stack, /CORS credentials cannot be enabled with the wildcard origin/)
+    assert.match(config, /cannot be enabled with the wildcard origin/)
   })
 })

@@ -11,11 +11,8 @@
 //! configuration and the `serve` that owns the watcher's lifetime; the rules
 //! for what a change means live here with the tests that pin them.
 
-#[cfg(test)]
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -25,48 +22,35 @@ use ruvyxa_graph::discover_routes;
 use tokio::sync::broadcast;
 use tracing::{info, warn};
 
+use crate::client_bundles::ClientBundles;
+use crate::dev_host::{DevHost, Edit};
 #[cfg(test)]
 use crate::discover_options;
+use crate::hmr_message::{hmr_payload, hmr_update_kind};
 use crate::hmr_tracker::{HmrEventType, HmrTracker, HmrUpdate};
-use crate::render_cache::RenderCache;
 use crate::worker_pool::NodeWorkerPool;
-use crate::{INSTRUMENTATION_FILES, RuntimeCache, ServerConfig, trace};
+use crate::{Problem, RuntimeCache, ServerConfig, refresh_host, trace};
 
 pub(crate) struct WatcherRuntime {
     pub(crate) config: ServerConfig,
     pub(crate) reload_tx: broadcast::Sender<String>,
     pub(crate) runtime_cache: Arc<RuntimeCache>,
     pub(crate) worker_pool: Arc<NodeWorkerPool>,
-    pub(crate) render_cache: Arc<RenderCache>,
+    pub(crate) client_bundles: Arc<ClientBundles>,
     pub(crate) hmr_tracker: Arc<HmrTracker>,
     pub(crate) edit_traces: Arc<trace::TraceStore>,
+    pub(crate) host: Arc<DevHost>,
+    pub(crate) problem: Problem,
     pub(crate) tokio_handle: tokio::runtime::Handle,
-}
-
-async fn refresh_hmr_manifest(
-    config: &ServerConfig,
-    runtime_cache: &RuntimeCache,
-    hmr_tracker: &HmrTracker,
-) -> Result<()> {
-    let (manifest, _) = runtime_cache.route_snapshot(config).await?;
-    hmr_tracker.populate_from_manifest(&manifest.routes);
-    Ok(())
 }
 
 /// Everything one accepted batch of filesystem events acts on.
 ///
 /// Held by the coalescing thread rather than captured by the `notify` callback:
-/// the callback now does nothing but filter and forward, so the work below runs
-/// once per batch instead of once per raw OS event.
+/// the callback does nothing but filter and forward, so the work runs once per
+/// batch instead of once per raw OS event.
 struct WatchBatchContext {
-    config: ServerConfig,
-    reload_tx: broadcast::Sender<String>,
-    runtime_cache: Arc<RuntimeCache>,
-    worker_pool: Arc<NodeWorkerPool>,
-    render_cache: Arc<RenderCache>,
-    hmr_tracker: Arc<HmrTracker>,
-    edit_traces: Arc<trace::TraceStore>,
-    tokio_handle: tokio::runtime::Handle,
+    runtime: WatcherRuntime,
     root: PathBuf,
     roots: Arc<WatchRoots>,
 }
@@ -76,35 +60,18 @@ pub(crate) fn start_watcher(
     watch_paths: &[PathBuf],
     runtime: WatcherRuntime,
 ) -> Result<RecommendedWatcher> {
-    let WatcherRuntime {
-        config,
-        reload_tx,
-        runtime_cache,
-        worker_pool,
-        render_cache,
-        hmr_tracker,
-        edit_traces,
-        tokio_handle,
-    } = runtime;
     let roots = Arc::new(WatchRoots::new(root));
+    let handle = runtime.tokio_handle.clone();
     let context = WatchBatchContext {
-        config,
-        reload_tx,
-        runtime_cache,
-        worker_pool,
-        render_cache,
-        hmr_tracker,
-        edit_traces,
-        tokio_handle,
+        runtime,
         root: root.to_path_buf(),
         roots: Arc::clone(&roots),
     };
 
     // The coalescer runs on a thread of its own, not on the one `notify` calls
-    // back on and not on the Tokio runtime. The batch handler takes blocking
-    // locks and broadcasts to every worker; leaving it on the notify thread is
-    // what let one save stall the events behind it, and moving it onto an async
-    // worker would block a thread the render pipeline needs.
+    // back on, so one save does not stall the events behind it. It waits for
+    // each batch: two edits applied at once could reach the browser before the
+    // server has the second.
     let (events_tx, events_rx) = std::sync::mpsc::channel::<Vec<PathBuf>>();
     std::thread::Builder::new()
         .name("ruvyxa-watch-coalescer".to_string())
@@ -113,7 +80,7 @@ pub(crate) fn start_watcher(
                 events_rx,
                 WATCH_COALESCE_WINDOW,
                 WATCH_COALESCE_MAX_WINDOW,
-                |paths| handle_watch_batch(&context, paths),
+                |paths| handle.block_on(handle_watch_batch(&context, paths)),
             );
         })
         .map_err(|error| {
@@ -272,55 +239,16 @@ fn coalesce_watch_events<S, F>(
     }
 }
 
-/// Act on one coalesced edit: invalidate, reconcile, and send one HMR frame.
-fn handle_watch_batch(context: &WatchBatchContext, paths: Vec<PathBuf>) {
+/// Act on one coalesced edit: forget what it changed, tell the server process,
+/// and only then tell the browser, which asks for the page again at once.
+async fn handle_watch_batch(context: &WatchBatchContext, paths: Vec<PathBuf>) {
     let WatchBatchContext {
-        config,
-        reload_tx,
-        runtime_cache,
-        worker_pool,
-        render_cache,
-        hmr_tracker,
-        edit_traces,
-        tokio_handle,
+        runtime,
         root,
         roots,
     } = context;
-    let instrumentation_changed = instrumentation_source_changed(roots, &paths);
-
-    // Use HmrTracker for selective invalidation.
-    let mut hmr_update = hmr_tracker.compute_update(&paths);
-    if hmr_update.full_reload || instrumentation_changed {
-        hmr_update.full_reload = true;
-        hmr_update.event_type = HmrEventType::FullReload;
-    }
-    // Selective cache invalidation based on affected routes.
-    let rediscover = should_rediscover(&hmr_update, roots, &paths);
-    invalidate_runtime_caches(runtime_cache, rediscover, &paths);
-    if rediscover {
-        render_cache.invalidate_all_blocking();
-        let refresh_config = config.clone();
-        let refresh_cache = runtime_cache.clone();
-        let refresh_tracker = hmr_tracker.clone();
-        tokio_handle.spawn(async move {
-            if let Err(error) =
-                refresh_hmr_manifest(&refresh_config, &refresh_cache, &refresh_tracker).await
-            {
-                warn!(%error, "HMR route manifest refresh failed");
-            }
-        });
-    } else {
-        // Selectively invalidate render cache for affected routes only.
-        for route_path in &hmr_update.affected_routes {
-            render_cache.invalidate_route_blocking(route_path);
-        }
-    }
-
-    // Invalidate worker bundle caches for changed files.
-    let path_strings: Vec<String> = paths
-        .iter()
-        .map(|path| path.display().to_string())
-        .collect();
+    let mut update = runtime.hmr_tracker.compute_update(&paths);
+    let rediscover = should_rediscover(&update, roots, &paths);
     let hmr_paths = paths
         .iter()
         .map(|path| {
@@ -331,247 +259,123 @@ fn handle_watch_batch(context: &WatchBatchContext, paths: Vec<PathBuf>) {
         })
         .collect::<Vec<_>>();
     let trace_id = trace::edit_id(&hmr_paths);
-    let trace_kind = hmr_update_kind(&hmr_update, &hmr_paths);
-    edit_traces.start(
+    let traces = &runtime.edit_traces;
+    traces.start(
         &trace_id,
         &hmr_paths,
-        &hmr_update.affected_routes,
-        trace_kind,
-    );
-    edit_traces.record(
-        &trace_id,
-        "cache",
-        if hmr_update.full_reload {
-            "all route and render caches invalidated"
-        } else {
-            "affected route and style caches invalidated"
-        },
+        &update.affected_routes,
+        hmr_update_kind(&update, &hmr_paths),
     );
     info!(
         trace_id = %trace_id,
         files = hmr_paths.len(),
-        routes = hmr_update.affected_routes.len(),
+        routes = update.affected_routes.len(),
         "HMR edit accepted"
     );
-    let worker_result = (!instrumentation_changed)
-        .then(|| worker_pool.invalidate_from_watcher(path_strings.clone(), Some(&trace_id)));
-    match &worker_result {
-        Some(Ok(workers)) => {
-            edit_traces.record(
-                &trace_id,
-                "worker",
-                format!("queued invalidation for {workers} workers"),
-            );
-        }
-        Some(Err(error)) => {
-            edit_traces.record(&trace_id, "worker", format!("invalidation failed: {error}"));
-        }
-        None => {
-            edit_traces.record(
-                &trace_id,
-                "worker",
-                "instrumentation change requires recycle",
-            );
-        }
-    }
-    if worker_result.as_ref().is_some_and(|result| result.is_err()) {
-        hmr_update.full_reload = true;
-        hmr_update.event_type = HmrEventType::FullReload;
+    if let Some(file) = hmr_paths.iter().find(|path| is_config_file(path)) {
+        warn!("{file} changed; restart `ruvyxa dev` to apply it");
     }
 
-    if instrumentation_changed {
-        let recycle_pool = Arc::clone(worker_pool);
-        let recycle_reload = reload_tx.clone();
-        let restart_payload = hmr_payload(
-            &hmr_update,
-            &hmr_paths,
-            &trace_id,
-            config.debug_traces,
-            None,
-        );
-        let issue_update = hmr_update.clone();
-        let issue_paths = hmr_paths.clone();
-        let issue_trace = trace_id.clone();
-        let trace_store = Arc::clone(edit_traces);
-        let trace_ack = config.debug_traces;
-        tokio_handle.spawn(async move {
-            let payload = match recycle_pool.recycle().await {
-                Ok(workers) => {
-                    info!(workers, "recycled workers after instrumentation change");
-                    trace_store.record(
-                        &issue_trace,
-                        "worker",
-                        format!("recycled {workers} workers"),
-                    );
-                    restart_payload
-                }
-                Err(error) => {
-                    warn!(%error, "worker recycle after instrumentation change failed");
-                    trace_store.record(&issue_trace, "worker", format!("recycle failed: {error}"));
-                    hmr_payload(
-                        &issue_update,
-                        &issue_paths,
-                        &issue_trace,
-                        trace_ack,
-                        Some((
-                            "RUV1707",
-                            "Worker restart failed; restart the development server.",
-                        )),
-                    )
-                }
-            };
-            let _ = recycle_reload.send(payload);
-            trace_store.record(&issue_trace, "hmr", "message broadcast");
-        });
-    } else if let Some(Err(error)) = worker_result {
-        warn!(%error, "worker invalidation failed; recycling workers");
-        let recycle_pool = Arc::clone(worker_pool);
-        let recycle_reload = reload_tx.clone();
-        let issue_update = hmr_update.clone();
-        let issue_paths = hmr_paths.clone();
-        let issue_trace = trace_id.clone();
-        let trace_store = Arc::clone(edit_traces);
-        let trace_ack = config.debug_traces;
-        tokio_handle.spawn(async move {
-            let issue = match recycle_pool.recycle().await {
-                Ok(workers) => {
-                    info!(workers, "recycled workers after invalidation failure");
-                    trace_store.record(
-                        &issue_trace,
-                        "worker",
-                        format!("recycled {workers} workers"),
-                    );
-                    (
-                        "RUV1706",
-                        "Worker cache invalidation failed; workers were restarted.",
-                    )
-                }
-                Err(error) => {
-                    warn!(%error, "worker recycle after invalidation failure failed");
-                    trace_store.record(&issue_trace, "worker", format!("recycle failed: {error}"));
-                    (
-                        "RUV1707",
-                        "Worker restart failed; restart the development server.",
-                    )
-                }
-            };
-            let payload = hmr_payload(
-                &issue_update,
-                &issue_paths,
-                &issue_trace,
-                trace_ack,
-                Some(issue),
-            );
-            let _ = recycle_reload.send(payload);
-            trace_store.record(&issue_trace, "hmr", "message broadcast");
-        });
-    } else {
-        // Send targeted HMR payload with affected routes.
-        let payload = hmr_payload(
-            &hmr_update,
-            &hmr_paths,
-            &trace_id,
-            config.debug_traces,
-            None,
-        );
-        let _ = reload_tx.send(payload);
-        edit_traces.record(&trace_id, "hmr", "message broadcast");
-    }
-}
-
-/// Serialize the HMR wire message in one place so the watcher, browser runtime,
-/// and shared contract fixture cannot drift independently.
-static NEXT_HMR_SEQUENCE: AtomicU64 = AtomicU64::new(1);
-
-fn hmr_update_kind(update: &HmrUpdate, paths: &[String]) -> &'static str {
-    if update.full_reload {
-        return "restart";
-    }
-    match update.event_type {
-        HmrEventType::CssUpdate => "css",
-        HmrEventType::ComponentUpdate => {
-            let server_route = paths.iter().any(|path| {
-                path.split('/').any(|segment| segment == "server")
-                    || path.ends_with("/action.ts")
-                    || path.ends_with("/action.js")
-                    || path.ends_with("/route.ts")
-                    || path.ends_with("/route.js")
-            });
-            if server_route {
-                "server-route"
-            } else {
-                "client-boundary"
-            }
-        }
-        HmrEventType::FullReload => "restart",
-    }
-}
-
-/// An HMR issues message for a failure that no file change produced.
-///
-/// A client bundle is built when the browser asks for it, not when a file is
-/// saved, so a bundling failure had no watcher event to travel on. It was
-/// answered with a 500 on the script URL — which a browser reports as a script
-/// that failed to load and nothing more — while the document around it stayed a
-/// perfectly ordinary 200. The page then sat there server-rendered and inert,
-/// and the only trace of the real error was a line in the terminal.
-///
-/// Sent over the channel the overlay already listens on, with `fullReload`
-/// false: reloading would re-request the same failing bundle and do it again.
-pub(crate) fn hmr_issue_payload(code: &str, message: &str, route: &str) -> String {
-    let sequence = NEXT_HMR_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    serde_json::json!({
-        "protocol": "ruvyxa.hmr",
-        "protocolVersion": 1,
-        "sequence": sequence,
-        "traceId": trace::edit_id(std::slice::from_ref(&route.to_string())),
-        "traceAck": false,
-        "type": "issues",
-        "kind": "issues",
-        "modules": [],
-        "paths": [],
-        "affectedRoutes": [route],
-        "fullReload": false,
-        "issues": [{ "code": code, "message": message }],
-    })
-    .to_string()
-}
-
-fn hmr_payload(
-    update: &HmrUpdate,
-    paths: &[String],
-    trace_id: &str,
-    trace_ack: bool,
-    issue: Option<(&'static str, &'static str)>,
-) -> String {
-    let sequence = NEXT_HMR_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let (message_type, kind) = if issue.is_some() {
-        ("issues", "issues")
-    } else {
-        let kind = hmr_update_kind(update, paths);
-        if kind == "restart" {
-            ("restart", kind)
+    invalidate_runtime_caches(&runtime.runtime_cache, rediscover, &paths).await;
+    let issue = invalidate_workers(runtime, &paths, &trace_id).await;
+    runtime
+        .client_bundles
+        .invalidate((!rediscover).then_some(&update.affected_routes));
+    traces.record(
+        &trace_id,
+        "cache",
+        if rediscover {
+            "all routes invalidated"
         } else {
-            ("partial", kind)
+            "affected routes and styles invalidated"
+        },
+    );
+
+    let edit = Edit {
+        paths,
+        everything: rediscover,
+    };
+    let restarted = refresh_host(
+        &runtime.config,
+        &runtime.runtime_cache,
+        &runtime.host,
+        &runtime.problem,
+        Some(&edit),
+    )
+    .await;
+    if rediscover {
+        // Read again for the server process just now, so this is a copy.
+        match runtime.runtime_cache.route_snapshot(&runtime.config).await {
+            Ok((manifest, _)) => runtime.hmr_tracker.populate_from_manifest(&manifest.routes),
+            Err(error) => warn!(%error, "HMR route manifest refresh failed"),
+        }
+    }
+    if restarted || issue.is_some() {
+        update.full_reload = true;
+        update.event_type = HmrEventType::FullReload;
+    }
+    traces.record(
+        &trace_id,
+        "server",
+        if restarted { "restarted" } else { "updated" },
+    );
+
+    let trace_ack = runtime.config.debug_traces;
+    let payload = hmr_payload(&update, &hmr_paths, &trace_id, trace_ack, issue);
+    let _ = runtime.reload_tx.send(payload);
+    traces.record(&trace_id, "hmr", "message broadcast");
+}
+
+/// Whether a project-relative path is the configuration, which the command
+/// reads once, before the server starts.
+fn is_config_file(path: &str) -> bool {
+    ["ts", "mts", "js", "mjs"]
+        .iter()
+        .any(|extension| path.strip_prefix("ruvyxa.config.") == Some(extension))
+}
+
+/// Have the workers that compile browser modules forget `paths`, replacing them
+/// if they cannot be told. Returns what the developer has to know about it.
+async fn invalidate_workers(
+    runtime: &WatcherRuntime,
+    paths: &[PathBuf],
+    trace_id: &str,
+) -> Option<(&'static str, &'static str)> {
+    let paths = paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>();
+    let pool = &runtime.worker_pool;
+    let error = match pool.invalidate_from_watcher(paths, Some(trace_id)) {
+        Ok(workers) => {
+            let detail = format!("queued invalidation for {workers} workers");
+            runtime.edit_traces.record(trace_id, "worker", detail);
+            return None;
+        }
+        Err(error) => error,
+    };
+    warn!(%error, "worker invalidation failed; recycling workers");
+    let (detail, issue) = match pool.recycle().await {
+        Ok(workers) => (
+            format!("recycled {workers} workers"),
+            (
+                "RUV1706",
+                "Worker cache invalidation failed; workers were restarted.",
+            ),
+        ),
+        Err(error) => {
+            warn!(%error, "worker recycle after invalidation failure failed");
+            (
+                format!("recycle failed: {error}"),
+                (
+                    "RUV1707",
+                    "Worker restart failed; restart the development server.",
+                ),
+            )
         }
     };
-    let mut payload = serde_json::json!({
-        "protocol": "ruvyxa.hmr",
-        "protocolVersion": 1,
-        "sequence": sequence,
-        "traceId": trace_id,
-        "traceAck": trace_ack,
-        "type": message_type,
-        "kind": kind,
-        "modules": paths,
-        "paths": paths,
-        "affectedRoutes": update.affected_routes,
-        "fullReload": update.full_reload,
-    });
-    if let Some((code, message)) = issue {
-        payload["issues"] = serde_json::json!([{ "code": code, "message": message }]);
-    }
-    payload.to_string()
+    runtime.edit_traces.record(trace_id, "worker", detail);
+    Some(issue)
 }
 
 pub(crate) fn watch_paths(config: &ServerConfig) -> Vec<PathBuf> {
@@ -669,12 +473,16 @@ fn ignored_watch_path(roots: &WatchRoots, path: &Path) -> bool {
 /// branch invalidates. Kept across one, the table tells the router that stale
 /// bundle is fine and the next soft navigation renders the code from before the
 /// save.
-fn invalidate_runtime_caches(runtime_cache: &RuntimeCache, rediscover: bool, paths: &[PathBuf]) {
-    runtime_cache.invalidate_client_routes();
+async fn invalidate_runtime_caches(
+    runtime_cache: &RuntimeCache,
+    rediscover: bool,
+    paths: &[PathBuf],
+) {
+    runtime_cache.invalidate_client_routes().await;
     if rediscover {
-        runtime_cache.invalidate();
+        runtime_cache.invalidate().await;
     } else {
-        runtime_cache.invalidate_styles_for_paths(paths);
+        runtime_cache.invalidate_styles_for_paths(paths).await;
     }
 }
 
@@ -718,23 +526,6 @@ fn source_was_removed(roots: &WatchRoots, paths: &[PathBuf]) -> bool {
     })
 }
 
-fn instrumentation_source_changed(roots: &WatchRoots, paths: &[PathBuf]) -> bool {
-    let root = &roots.canonical;
-    paths.iter().any(|path| {
-        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
-            return false;
-        };
-        if !INSTRUMENTATION_FILES.contains(&file_name) {
-            return false;
-        }
-        let absolute = if path.is_absolute() {
-            path.clone()
-        } else {
-            root.join(path)
-        };
-        absolute.parent().map(canonicalized).as_deref() == Some(root.as_path())
-    })
-}
 pub(crate) fn format_update_elapsed(elapsed: Duration) -> String {
     if elapsed >= Duration::from_millis(1) {
         return format!("{}ms", elapsed.as_millis());
@@ -768,67 +559,16 @@ mod tests {
     }
 
     #[test]
-    fn hmr_payload_matches_the_shared_wire_contract() {
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../../tests/fixtures/hmr-contract.json"))
-                .unwrap();
-        assert_eq!(fixture["protocol"], "ruvyxa.hmr");
-        assert_eq!(fixture["protocolVersion"], 1);
-        assert_eq!(fixture["fallback"], "reload");
-        let required_fields = fixture["requiredFields"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|field| field.as_str().unwrap())
-            .collect::<BTreeSet<_>>();
-
-        for event in fixture["messages"].as_array().unwrap() {
-            let (event_type, full_reload, path) = match event["event"].as_str().unwrap() {
-                "css" => (HmrEventType::CssUpdate, false, "app/global.css"),
-                "client" => (HmrEventType::ComponentUpdate, false, "app/Button.tsx"),
-                "server" => (HmrEventType::ComponentUpdate, false, "app/server/data.ts"),
-                "structural" => (HmrEventType::FullReload, true, "app/layout.tsx"),
-                "failure" => (HmrEventType::FullReload, true, "app/page.tsx"),
-                kind => panic!("unknown fixture HMR event: {kind}"),
-            };
-            let update = HmrUpdate {
-                affected_routes: vec!["/docs".to_string()],
-                full_reload,
-                changed_files: vec![PathBuf::from(path)],
-                event_type,
-            };
-            let payload: serde_json::Value = serde_json::from_str(&hmr_payload(
-                &update,
-                &[path.to_string()],
-                "0123456789abcdef0123456789abcdef",
-                false,
-                (event["event"] == "failure").then_some((
-                    "RUV1706",
-                    "Worker cache invalidation failed; workers were restarted.",
-                )),
-            ))
-            .unwrap();
-            let actual_fields: BTreeSet<&str> = payload
-                .as_object()
-                .unwrap()
-                .keys()
-                .map(String::as_str)
-                .collect();
-            assert!(required_fields.is_subset(&actual_fields));
-            assert_eq!(payload["protocol"], fixture["protocol"]);
-            assert_eq!(payload["protocolVersion"], fixture["protocolVersion"]);
-            assert_eq!(payload["traceId"], "0123456789abcdef0123456789abcdef");
-            assert_eq!(payload["type"], event["type"]);
-            assert_eq!(payload["kind"], event["kind"]);
-            if event["event"] == "failure" {
-                assert_eq!(payload["issues"][0]["code"], "RUV1706");
-                assert_eq!(payload["fullReload"], true);
-            }
-            assert!(
-                payload["sequence"]
-                    .as_u64()
-                    .is_some_and(|sequence| sequence > 0)
-            );
+    fn only_the_project_configuration_asks_for_a_restart() {
+        for file in ["ruvyxa.config.ts", "ruvyxa.config.mjs"] {
+            assert!(is_config_file(file), "{file}");
+        }
+        for file in [
+            "app/ruvyxa.config.ts",
+            "ruvyxa.config.test.ts",
+            "ruvyxa.config.json",
+        ] {
+            assert!(!is_config_file(file), "{file}");
         }
     }
 
@@ -859,14 +599,7 @@ mod tests {
                 "the table must be readable before the event"
             );
 
-            // The watcher invalidates from its own thread, which is why these
-            // take the blocking lock and cannot be called on the async runtime.
-            let invalidated = Arc::clone(&cache);
-            tokio::task::spawn_blocking(move || {
-                invalidate_runtime_caches(&invalidated, rediscover, &[PathBuf::from("a.tsx")]);
-            })
-            .await
-            .unwrap();
+            invalidate_runtime_caches(&cache, rediscover, &[PathBuf::from("a.tsx")]).await;
 
             assert!(
                 cache.cached_client_routes().await.is_err(),
@@ -953,10 +686,9 @@ mod tests {
         )
         .unwrap();
 
-        cache.invalidate_async().await;
-        refresh_hmr_manifest(&config, &cache, &tracker)
-            .await
-            .unwrap();
+        cache.invalidate().await;
+        let (manifest, _) = cache.route_snapshot(&config).await.unwrap();
+        tracker.populate_from_manifest(&manifest.routes);
 
         assert_eq!(tracker.tracked_route_count(), 2);
         assert_eq!(
@@ -1191,7 +923,6 @@ mod tests {
                 "a node_modules path must be discarded"
             );
         }
-        assert!(!instrumentation_source_changed(&roots, &paths));
 
         assert_eq!(
             PATH_CANONICALIZATIONS.with(std::cell::Cell::get),
@@ -1199,37 +930,6 @@ mod tests {
             "one event over {} paths must canonicalize the root once",
             paths.len()
         );
-    }
-
-    #[test]
-    fn instrumentation_watcher_filenames_match_the_shared_contract() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/instrumentation-files-conformance.json"
-        ))
-        .unwrap();
-        let files = fixture["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| value.as_str().unwrap())
-            .collect::<Vec<_>>();
-
-        assert_eq!(files, INSTRUMENTATION_FILES);
-
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let roots = WatchRoots::new(root);
-        for file in INSTRUMENTATION_FILES {
-            assert!(instrumentation_source_changed(&roots, &[root.join(file)]));
-        }
-        assert!(!instrumentation_source_changed(
-            &roots,
-            &[root.join("app/instrumentation.ts")]
-        ));
-        assert!(!instrumentation_source_changed(
-            &roots,
-            &[root.join("instrumentation.ts.bak")]
-        ));
     }
 
     #[test]

@@ -1,31 +1,11 @@
 {
   "$comment": [
-    "Shared built-in CORS conformance table.",
+    "What the `middleware.builtin.cors` block sends.",
     "",
-    "The `middleware.builtin.cors` block is applied by two hosts that cannot share",
-    "code, and a project is served by whichever one it was deployed to:",
-    "  - crates/ruvyxa_middleware/src/{config,builtin}.rs   (`dev`, `start`, `preview`)",
-    "  - packages/ruvyxa/runtime/serverless-handler.mjs     (every serverless adapter)",
-    "",
-    "They had disagreed. The Rust config filled `methods` with an implicit",
-    "GET/POST/PUT/DELETE/OPTIONS when a project named none, and the JavaScript",
-    "handler had no such default — so `cors: { origins: [...] }` with no `methods`",
-    "answered a cross-origin PUT preflight with the method list under `ruvyxa dev`",
-    "and with no `Access-Control-Allow-Methods` at all once deployed, which the",
-    "browser reads as a blocked request. Nothing failed a build or appeared in a",
-    "log; the split only showed up in a browser pointed at production.",
-    "",
-    "The narrower behavior is the shared one. `docs/en/13-security.md` already asks",
-    "a project to name its origins, methods, and headers explicitly, and closing",
-    "the gap the other way would have widened the cross-origin surface of every",
-    "deployed application that had relied on the default without asking for it.",
-    "",
-    "Every implementation replays this file:",
-    "  - crates/ruvyxa_middleware/src/config.rs                (Rust test)",
-    "  - tests/packages/ruvyxa/cors-contract.test.mjs          (JavaScript test)",
-    "",
-    "Add a case here first when changing what the built-in CORS layer sends; a port",
-    "that drifts then fails in the language that drifted rather than in a browser."
+    "`tests/packages/ruvyxa/cors-contract.test.mjs` replays this file against",
+    "packages/ruvyxa/runtime/serverless-handler.mjs, which applies the block in",
+    "`dev`, `start`, and every deployed build. Add a case here first when changing",
+    "what the built-in CORS layer sends."
   ],
 
   "$defaultsNote": [
@@ -68,15 +48,12 @@
 
   "$credentialedWildcardNote": [
     "`Access-Control-Allow-Credentials: true` alongside a reflected wildcard origin",
-    "lets any site read authenticated responses. Both hosts refuse, at the earliest",
-    "point each one can: the native server rejects the configuration before it",
-    "binds a port, and the handler — which is handed a config it cannot reject,",
-    "because a deployed function has no startup to fail in — treats no origin as",
-    "allowed and sends no CORS headers at all. Different mechanism, same outcome:",
-    "no origin is ever granted credentialed access through a wildcard."
+    "lets any site read authenticated responses. The CLI refuses the configuration",
+    "with RUV1602, and the handler — which is handed a config it cannot reject —",
+    "treats no origin as allowed and sends no CORS headers at all."
   ],
   "credentialedWildcard": {
     "allowsAnyOrigin": false,
-    "nativeRejectsAtStartup": true
+    "rejectedByConfig": true
   }
 }

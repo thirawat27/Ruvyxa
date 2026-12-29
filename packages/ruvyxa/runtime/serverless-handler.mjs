@@ -60,7 +60,7 @@ const MAX_REVALIDATION_PATH_LENGTH = 2_048
 const MAX_PENDING_PATH_REVALIDATIONS = 1_024
 
 /**
- * Replay-guard bounds, held with the native host by
+ * Replay-guard bounds, stated in
  * `tests/fixtures/action-contract.json`.
  */
 const ACTION_NONCE_TTL_MS = 10 * 60 * 1000
@@ -73,7 +73,7 @@ const MAX_ACTION_NONCES = 10_000
  * *and per path and action*, so one caller spreading requests over two actions
  * earns two fresh buckets while the nonce pool stays one — enough for a single
  * address to saturate it and have every other caller's actions refused for a
- * TTL. Mirrors `ACTION_NONCE_MAX_PER_CLIENT` in `action_security.rs`.
+ * TTL.
  */
 const MAX_ACTION_NONCES_PER_CLIENT = MAX_ACTION_NONCES / 10
 
@@ -89,10 +89,8 @@ const IMAGE_PATH = '/__ruvyxa/image'
  *
  * This endpoint has no origin policy the way `/__ruvyxa/action` does: a
  * third-party page being unable to set a non-safelisted header without a
- * preflight nothing answers *is* the whole defence. It was four inline literals
- * in this file, matching two constants in `framework_endpoints.rs`, an export in
- * `rsc-client-runtime.mjs`, and one more literal in `@ruvyxa/react`'s router.
- * Named locally rather than imported, because this module is copied into
+ * preflight nothing answers *is* the whole defence. The browser half sends the
+ * names `rsc-client-runtime.mjs` exports. Named locally rather than imported, because this module is copied into
  * function bundles whose file set is registered in three places; the names are
  * held across hosts by `requiredHeaders` in
  * `tests/fixtures/framework-endpoint-conformance.json` instead.
@@ -103,14 +101,13 @@ const SERVER_ACTION_HEADER = 'x-ruvyxa-action'
 /** Defaults matching `ruvyxa build`'s validated `security` block. */
 const DEFAULT_API_BODY_LIMIT = 10 * 1024 * 1024
 const DEFAULT_ACTION_BODY_LIMIT = 1024 * 1024
-/** Largest server-function call body, matching `framework_endpoints.rs`. */
+/** Largest server-function call body. */
 const RSC_ACTION_BODY_LIMIT = 4 * 1024 * 1024
 const DEFAULT_ACTION_RATE_MAX = 600
 const DEFAULT_ACTION_RATE_WINDOW_SECONDS = 60
 /**
  * How long an external `rewrites()` destination has to answer before the hop
- * is answered `504`. The native host does not proxy external destinations at
- * all, so there is no second number to agree with.
+ * is answered `504`.
  */
 const DEFAULT_EXTERNAL_REWRITE_TIMEOUT_MS = 30_000
 
@@ -118,10 +115,8 @@ const DEFAULT_EXTERNAL_REWRITE_TIMEOUT_MS = 30_000
  * The bounds a caller of `/__ruvyxa/image` is held to, and the quality an
  * absent `q` resolves to.
  *
- * The native host encodes the same four numbers in
- * `crates/ruvyxa_dev_server/src/dynamic_image.rs` and neither side can import
- * the other's, so `tests/fixtures/dynamic-image-conformance.json` holds them
- * together.
+ * `tests/fixtures/dynamic-image-conformance.json` states the four numbers; the
+ * CLI validates a project's own values against the same table.
  *
  * `DEFAULT_IMAGE_QUALITY` is a fallback, not the answer: a project's own
  * `image.quality` arrives as the `imageQuality` option and wins. It is reached
@@ -164,7 +159,12 @@ const MAX_IMAGE_WIDTH = 8192
  *   deployed runtimes ignored it entirely: a function had no request body cap
  *   at all, `security.headers: false` had no effect, and `trustedProxyIps` was
  *   unused, while `ruvyxa start` enforced all three.
- * @property {string} [notFoundDocument] - Pre-rendered `app/not-found.tsx`, returned with 404 for an unmatched URL.
+ * @property {string | ((pathname: string) => Promise<string|null>)} [notFoundDocument]
+ *   The document for an unmatched URL: `app/not-found.tsx`, pre-rendered by a build.
+ * @property {(pathname: string) => {route: RouteEntry, params: object}|null} [matchRoute]
+ *   How `ruvyxa dev` supplies routes that change; `routes` is ignored with it.
+ * @property {(error: unknown, pathname: string) => Response|undefined} [errorResponse]
+ *   Replaces the bare 500 for a route that threw. Only `ruvyxa dev` passes it.
  * @property {(path: string, revalidate?: number) => string|{html: string, stale: boolean}|null|Promise<string|{html: string, stale: boolean}|null>} [readPrerendered]
  *   Read of a pre-rendered document. ISR-capable adapters return freshness
  *   explicitly; a legacy string result is treated as stale.
@@ -183,9 +183,8 @@ const MAX_IMAGE_WIDTH = 8192
  *   Apply Ruvyxa's non-breaking security headers unless the response already
  *   defines a value for that header.
  * @property {{builtin?: object}} [middleware]
- *   Validated built-in middleware policy emitted by the Ruvyxa build. The
- *   Fetch-native implementation mirrors the Axum/Tower CORS, rate-limit,
- *   timing, logging, and custom-header behavior without Node.js polyfills.
+ *   Validated built-in middleware policy emitted by the Ruvyxa build. CORS,
+ *   rate limiting, timing, logging, and custom headers use Fetch types only.
  * @property {{locales: string[], defaultLocale: string, localeParam: string, detectLocale: boolean, cookie: string}} [i18n]
  * @property {(request: Request, input: {src: string, width: number, quality: number}) => Promise<Response>} [optimizeImage]
  * @property {number} [imageQuality]
@@ -211,15 +210,13 @@ const MAX_IMAGE_WIDTH = 8192
 export const HANDLER_RUNTIME_FILES = Object.freeze([
   'serverless-handler.mjs',
   'route-match.mjs',
-  // `headers()`, `redirects()`, `rewrites()`: the same table the native host
-  // evaluates, so a rule cannot hold under `ruvyxa start` and not once deployed.
+  // `headers()`, `redirects()`, `rewrites()`.
   'route-rules.mjs',
   'request-context.mjs',
   'action-runtime.mjs',
   // `action-runtime.mjs` imports this for its two cross-site checks.
   'origin-policy.mjs',
-  // Which export answers a method, and what a 405 has to say. Shared with the
-  // two native hosts so the three cannot disagree about it.
+  // Which export answers a method, and what a 405 has to say.
   'api-methods.mjs',
   'flight.mjs',
   'static-paths.mjs',
@@ -286,11 +283,7 @@ const DEFAULT_REVALIDATE_SECONDS = 60
  * `cache-control` a CDN reads, and it is handed to `readPrerendered` and
  * `writePrerendered` — so to a project's `cache.handler` — on every ISR read and
  * write, where a store that computes `stale` from it (as every platform's own
- * does) gets `NaN` from `undefined` and never reports a document stale. This
- * host always applied the default before that boundary, in three places that
- * each spelled `?? 60`; the Axum host handed the route's absent value through,
- * so one project's ISR page expired after sixty seconds on every platform and
- * never under `ruvyxa start`. `isr_window` in
+ * does) gets `NaN` from `undefined` and never reports a document stale. `isr_window` in
  * `crates/ruvyxa_graph/src/cache_policy.rs` is the Rust half, and
  * `tests/fixtures/stored-document-conformance.json` holds both to one answer.
  */
@@ -408,7 +401,7 @@ export function logRecord(format, level, message, fields = {}) {
   write(rendered === '' ? `[ruvyxa] ${message}` : `[ruvyxa] ${message} ${rendered}`)
 }
 
-/** Security defaults shared with the native and standalone runtimes. */
+/** Security defaults shared with the standalone runtimes. */
 export const DEFAULT_SECURITY_HEADERS = Object.freeze({
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'strict-origin-when-cross-origin',
@@ -680,11 +673,10 @@ export function createHandler(options) {
   // serverless dispatch use the same precedence and indexed static-route path.
   // This host canonicalizes at its request boundary, so it deliberately uses
   // the canonical-input entry point and never decodes a segment twice.
-  const matchRoute = createCanonicalRouteMatcher(routes)
+  const matchRoute = options.matchRoute ?? createCanonicalRouteMatcher(routes)
 
   // `headers()`, `redirects()`, `rewrites()` from `ruvyxa.config.ts`, compiled
-  // once. Their order is the documented one, which the native host also
-  // applies: headers are decided on the request as it arrived, redirects come
+  // once. Their order is the documented one: headers are decided on the request as it arrived, redirects come
   // before any route, `beforeFiles` rewrites before files and pages,
   // `afterFiles` before dynamic routes, and `fallback` just before the 404.
   const routeRules = compileRouteRules({
@@ -799,9 +791,8 @@ export function createHandler(options) {
    * Apply the request body limit, then the route rules and `proxy.handler`,
    * then route.
    *
-   * The order is the native server's: built-in middleware wraps the router,
-   * `handle_request` caps the body with `to_bytes(api_body_limit_bytes)`, and
-   * only then does `proxy.handler` run. Capping after the proxy stage instead
+   * Built-in middleware wraps the router, the body is capped, and only then does
+   * `proxy.handler` run. Capping after the proxy stage instead
    * would hand the handler a body no limit applied to, which is the one caller
    * most likely to read it into memory.
    */
@@ -810,7 +801,7 @@ export function createHandler(options) {
     if (ingress.response) return ingress.response
     try {
       // `redirects()` first, then the proxy, then everything else — the
-      // documented order, which the native host also applies. Both are decided on the
+      // documented order. Both are decided on the
       // request as it arrived; a framework endpoint reaches neither.
       const ruleRequest = ruleRequestForRoutes(ingress.request)
       if (ruleRequest && routeRulesEnabled) {
@@ -877,8 +868,8 @@ export function createHandler(options) {
   }
 
   /**
-   * Select the same body owner as the native router. Actions have their own
-   * Axum body layer and do not pass through the generic API fallback limit.
+   * Which body limit a request gets. Actions have their own and do not pass
+   * through the API limit.
    */
   function requestBodyPolicy(request) {
     const pathname = endpointPathname(request)
@@ -887,9 +878,8 @@ export function createHandler(options) {
     }
     // A server-function call is arguments, not an upload: React encodes them
     // as text unless one is a file, and a file large enough to matter belongs
-    // in a route handler that can stream it. Same bound as the native host's
-    // `MAX_SERVER_ACTION_BODY`, applied in the same place the other endpoint
-    // bounds are, so a call accepted locally is accepted here.
+    // in a route handler that can stream it. Applied in the same place
+    // the other endpoint bounds are.
     if (pathname === RSC_PATH) {
       return { limit: RSC_ACTION_BODY_LIMIT, message: 'Server-function call too large' }
     }
@@ -900,11 +890,9 @@ export function createHandler(options) {
    * The paths this host answers itself, decided before routing.
    *
    * The four `dispatch` rows of
-   * `tests/fixtures/framework-endpoint-conformance.json`. On the native host
-   * these are axum routes and the page handler is the fallback, so a reserved
-   * path never reaches `proxy.handler`; this host keeps the same order. The
-   * request boundary has already decoded and normalized the path using the
-   * same segment rules as the Rust development server.
+   * `tests/fixtures/framework-endpoint-conformance.json`. A reserved path never
+   * reaches `proxy.handler`. The request boundary has already decoded and
+   * normalized the path.
    *
    * @returns the response promise, or `null` when the path is not one of them.
    */
@@ -951,8 +939,7 @@ export function createHandler(options) {
    *
    * A platform's CDN answers files before this function runs. A self-hosted
    * server has no CDN, so it passes `publicFile` and is asked here: after
-   * `redirects()`, `proxy.handler`, and `beforeFiles`, which is where the native
-   * host looks too. Asking before the handler sent a file under a path the
+   * `redirects()`, `proxy.handler`, and `beforeFiles`. Asking before the handler sent a file under a path the
    * proxy guards to anybody.
    *
    * `exact` accepts only the file spelled by the path, not `<path>.html` or
@@ -991,7 +978,7 @@ export function createHandler(options) {
 
     // `beforeFiles` rewrites, ahead of every endpoint and route — after the
     // proxy, which may have changed the path this reads. Framework endpoints
-    // are exempt on both hosts: a rule that rewrote `/__ruvyxa/action` would
+    // are exempt: a rule that rewrote `/__ruvyxa/action` would
     // break every server action on the site.
     const ruleRequest =
       routeRulesEnabled && !rewritten && !pathname.startsWith('/__ruvyxa/')
@@ -1005,13 +992,13 @@ export function createHandler(options) {
     const framework = frameworkEndpoint(pathname, request, url, runtimeContext)
     if (framework) return framework
 
-    const named = publishedFile(request, pathname, runtimeContext, true)
+    const named = await publishedFile(request, pathname, runtimeContext, true)
     if (named) return named
 
     const match = matchRoute(pathname)
     // Ahead of the late rewrites, which start where files end: a catch-all
     // `fallback` rule would otherwise answer for every published page.
-    const file = match ? null : publishedFile(request, pathname, runtimeContext, false)
+    const file = match ? null : await publishedFile(request, pathname, runtimeContext, false)
     if (file) return file
     const afterTarget = rewriteAfterFiles(ruleRequest, match)
     if (afterTarget !== null) return rewriteTo(afterTarget, request, runtimeContext)
@@ -1027,19 +1014,13 @@ export function createHandler(options) {
       //
       // RFC 9110 has allowed a relative `Location` since 2014 and every browser
       // resolves one against the request URL, so this is the same answer for
-      // every legitimate request — and it is byte for byte what the native
-      // host's locale redirect in `render_pipeline.rs` sends.
+      // every legitimate request.
       if (redirect) return new Response(null, { status: 307, headers: { location: redirect } })
-      // The application's own not-found page, pre-rendered by the build.
-      //
-      // `app/not-found.tsx` is the file every reader coming from another
-      // framework writes for this, and a deployed build ignored it: only a
-      // `notFound()` call inside a *matched* route reached it, so the one
-      // request every deployment receives and no route owns was answered with
-      // this bare string — while the same code under `ruvyxa dev` rendered the
-      // project's page with its layout and styles.
-      if (notFoundDocument) {
-        return new Response(notFoundDocument, {
+      // The application's own `app/not-found.tsx`, if it has one.
+      const document =
+        typeof notFoundDocument === 'function' ? await notFoundDocument(pathname) : notFoundDocument
+      if (document) {
+        return new Response(document, {
           status: 404,
           headers: {
             'content-type': 'text/html; charset=utf-8',
@@ -1052,9 +1033,8 @@ export function createHandler(options) {
 
     const { route, params } = match
 
-    // A missing static file must not be answered by a page render. The Rust
-    // server resolves public files before routing, so `/logo.png` never
-    // reaches the router there; in a deploy the CDN checks the filesystem
+    // A missing static file must not be answered by a page render. A
+    // self-hosted server resolves public files before routing; in a deploy the CDN checks the filesystem
     // first and then hands the miss to this function, where a bare dynamic
     // segment such as `/[lang]` happily captures `logo.png` and returns a 200
     // HTML document. Browsers then show a broken image, and every favicon or
@@ -1084,7 +1064,7 @@ export function createHandler(options) {
           ? await handleApi(route, request, params)
           : await handlePage(route, request, pathname, params, runtimeContext)
       if (response.status !== 404) return response
-      return publishedFile(request, pathname, runtimeContext, false) ?? response
+      return (await publishedFile(request, pathname, runtimeContext, false)) ?? response
     } catch (error) {
       return failedRequest(error, pathname)
     }
@@ -1101,7 +1081,7 @@ export function createHandler(options) {
     const message = error instanceof Error ? error.message : String(error)
     console.error(`[ruvyxa] Error handling ${logValue(pathname)}:`, logValue(message))
     // Logged and never sent: internal error text is not for clients.
-    return textResponse(500, 'Internal Server Error')
+    return options.errorResponse?.(error, pathname) ?? textResponse(500, 'Internal Server Error')
   }
 
   async function handleApi(route, request, params) {
@@ -1270,8 +1250,7 @@ export function createHandler(options) {
    * serves both, and a reference and an action name are separate namespaces that
    * can legitimately spell the same thing on one route. The path is the
    * canonical one, so alternate spellings of one route cannot each open a fresh
-   * bucket. Both are the native key's two deliberate differences, kept here so
-   * the two hosts refuse the same call at the same count.
+   * bucket.
    */
   function rscActionRateLimitResponse(request, requestPath, reference) {
     const key = boundedKey(
@@ -1285,10 +1264,8 @@ export function createHandler(options) {
   /**
    * The Flight payload for a soft navigation into a server-components route.
    *
-   * Mirrors `rsc_payload_endpoint` in the native server: the same header gate,
-   * the same origin and fetch-metadata pair, the same content type, and the same
-   * `Vary` — the browser router calls one endpoint and must not be able to tell
-   * which host answered.
+   * The header gate, the origin and fetch-metadata pair, the content type, and
+   * `Vary` are what the browser router relies on.
    *
    * This reported 501 in every deployed build until the generated route
    * registry learned to render through the server-components pipeline, so a
@@ -1349,8 +1326,7 @@ export function createHandler(options) {
         logValue(message),
       )
       // The text is deliberately not the error's: this endpoint answers a
-      // browser, and the native server does not expose internal render text
-      // either.
+      // browser.
       return textResponse(500, 'Server-components payload render failed')
     }
   }
@@ -1361,17 +1337,10 @@ export function createHandler(options) {
    * `POST` to the same path that serves the route's payload, because it is the
    * same question asked twice — `GET` renders the route, `POST` runs one of the
    * functions it exposes — and because a second path would mean a second
-   * reserved route and a second place the same-origin header is checked. This
-   * mirrors `rsc_action_endpoint` in the native server, down to the header names
-   * and the body bound.
+   * reserved route and a second place the same-origin header is checked.
    *
-   * Nothing answered this in a deployed build until now: the endpoint accepted
-   * `GET` and refused everything else with a `405`. Clicking anything wired to a
-   * server function on a deployed server-components page therefore threw
-   * `Connection closed.` in the browser and blanked the document, while the same
-   * page worked under `ruvyxa dev` and `ruvyxa start`. It is the third time a
-   * capability has existed on one of the two request hosts and not the other,
-   * which is what `tests/fixtures/framework-endpoint-conformance.json` exists to catch.
+   * `tests/fixtures/framework-endpoint-conformance.json` lists it, so a host
+   * that stops answering it fails a test rather than blanking a page.
    */
   async function handleRscAction(request, url) {
     if (request.headers.get(RSC_REQUEST_HEADER) !== '1') {
@@ -1389,14 +1358,11 @@ export function createHandler(options) {
 
     // After validation and before anything is imported or run, the position
     // `handleServerAction` uses: a malformed request is cheap to refuse and must
-    // not consume a client's budget. The key is the canonical request path, the
-    // same string the native host takes from its resolved route, so both hosts
-    // bucket one route's calls together however the caller spelled it.
+    // not consume a client's budget. The key is the canonical request path, so
+    // one route's calls share a bucket however the caller spelled it.
     //
-    // Ahead of the route lookup rather than behind it, which is the one place
-    // this differs from the native ordering: an unmatched path is answered from
-    // this map instead of costing a matcher walk per request, and the two hosts
-    // still refuse a real call at the same count.
+    // Ahead of the route lookup, so an unmatched path is answered from this map
+    // instead of costing a matcher walk per request.
     const limited = rscActionRateLimitResponse(request, pathname, reference)
     if (limited) return limited
 
@@ -1565,15 +1531,8 @@ export function createHandler(options) {
   /**
    * Serve `POST /__ruvyxa/action`.
    *
-   * The native server exposes this endpoint from its router and validates it in
-   * `action_security.rs`. Nothing served it here, so every `<form
-   * action="/__ruvyxa/action?...">` — the shape the `crud` template, the demo,
-   * and `ruvyxa add` all generate — fell through to route matching and returned
-   * 404 in production while working under `ruvyxa dev`.
-   *
-   * The checks run in the same order as the native ones so a request accepted
-   * locally is accepted here and vice versa; they live in `action-runtime.mjs`,
-   * which documents what it tracks on the Rust side.
+   * The shape every generated form posts to. The checks live in
+   * `action-runtime.mjs`.
    */
   async function handleServerAction(request, url) {
     if (request.method !== 'POST') {
@@ -1623,8 +1582,7 @@ export function createHandler(options) {
       const validated = validateActionPayload(request.headers, payloadText)
       if (validated.response) return validated.response
 
-      // Rate limiting comes after validation and before the action runs, the
-      // same position the native endpoint uses: a malformed request is cheap to
+      // Rate limiting comes after validation and before the action runs: a malformed request is cheap to
       // reject and must not consume a client's budget.
       const limited = actionRateLimitResponse(request, canonicalTarget, actionName)
       if (limited) return limited
@@ -1668,8 +1626,7 @@ export function createHandler(options) {
         `[ruvyxa] Server action ${logValue(actionName)} on ${logValue(canonicalTarget)} failed:`,
         logValue(message),
       )
-      // Serverless is production: the detail stays in the platform log, exactly
-      // as the native server does outside dev.
+      // Serverless is production: the detail stays in the platform log.
       return textResponse(500, 'Internal Server Error')
     }
   }
@@ -1736,11 +1693,7 @@ export function createHandler(options) {
   /**
    * Fixed-window action rate limiter, keyed per client, path, and action.
    *
-   * Mirrors `action_rate_limit_key`. The native limiter hashes into a fixed
-   * slot array because it must survive an address-rotating attacker on a
-   * long-lived process; a function instance is short-lived and already bounded
-   * by `MAX_TRACKED_RATE_LIMIT_KEYS`, so the simpler map used by the built-in
-   * middleware is reused here rather than adding a second scheme.
+   * Bounded by `MAX_TRACKED_RATE_LIMIT_KEYS`, like the built-in middleware's.
    */
   function actionRateLimitResponse(request, targetPath, actionName) {
     // Bounded for the same reason the built-in limiter's key is: the path is
@@ -1766,8 +1719,8 @@ export function createHandler(options) {
   function prerenderedResponse(strategy, html, extraHeaders = {}) {
     // Marked only for the strategies `DOCUMENT_VALIDATOR_STRATEGIES` names. A
     // PPR shell is stored bytes too, but its table row is `no-store` on every
-    // host, and a validator on a `no-store` document is a `304` the native
-    // host would never answer.
+    // host, and a validator on a `no-store` document is a `304` nobody
+    // asked for.
     const validator = DOCUMENT_VALIDATOR_STRATEGIES.includes(strategy)
       ? { [DOCUMENT_VALIDATOR_HEADER]: '1' }
       : {}
@@ -1883,9 +1836,8 @@ export function createHandler(options) {
    * before, and "no header" is not "do not cache" to a shared cache: a CDN
    * given nothing may store a response under heuristic freshness, which on an
    * `ssr` page means one visitor's document served to the next. The policy
-   * itself is one table — `documentCacheControl` — so the value a deployed
-   * function sends and the value the native host sends for the same route
-   * cannot drift. A header the render already set always wins: a page that
+   * itself is one table — `documentCacheControl` — so the value the build
+   * publishes for a platform and the value sent here cannot drift. A header the render already set always wins: a page that
    * chose its own caching meant it.
    *
    * `requestScoped` outranks the strategy. `documentCacheControl` describes the
@@ -1895,7 +1847,7 @@ export function createHandler(options) {
    * page reaches everybody else — the same reason the stores above refuse it,
    * applied to the other cache the response can reach. Mirrors the `formData`
    * branch in `servePageDocument`, which answers `no-store` for exactly this
-   * reason, and `insert_document_cache_control` on the native host.
+   * reason.
    */
   async function handlePage(route, request, pathname, params, runtimeContext) {
     const rendered = await servePageDocument(route, request, pathname, params, runtimeContext)
@@ -1924,10 +1876,8 @@ export function createHandler(options) {
     // A form whose `action` is a server function and whose page has no
     // JavaScript posts to the page's own URL: React writes the reference into
     // hidden fields rather than into an `action` attribute, so there is no
-    // other endpoint for it to reach. `posted_form()` recognises this on the
-    // native host; nothing here did, so the deployed build re-rendered the page
-    // and dropped the submission on the floor — a `200` with the initial state
-    // in it, which is indistinguishable from a form that was never submitted.
+    // other endpoint for it to reach. Ignoring
+    // it would drop the submission behind a `200` with the initial state in it.
     //
     // Ahead of the strategy switch, and answering `no-store` whatever the route
     // says: a `ssg` route serves a file to readers and renders to submitters,
@@ -1941,15 +1891,10 @@ export function createHandler(options) {
 
     // PPR is a stored shell like SSG and CSR: the build wrote it, its dynamic
     // slots fill in client-side on hydration, and `revalidatePath()` replaces
-    // it through the same store. This handler used to render a PPR page in
-    // full on every request while still *writing* the forced render to the
-    // store — a document it then never read — so a deployment paying for a
-    // shared store got per-request renders, and the Axum host, which serves
-    // the stored shell, disagreed with it about what a PPR URL answers.
-    // Streaming the shell ahead of the slots needs a platform hook this
+    // it through the same store.  Streaming the shell ahead of the slots needs a platform hook this
     // generic handler does not have; a platform wrapper overrides it where one
     // exists. `tests/fixtures/stored-document-conformance.json` holds the
-    // three hosts to one answer per strategy.
+    // answer per strategy.
     if (strategy === 'csr' || strategy === 'ssg' || strategy === 'ppr') {
       return servePrerendered(route, request, pathname, params, forced, forcedClaim)
     }
@@ -1980,8 +1925,7 @@ export function createHandler(options) {
    * a route that does not render through the pipeline, an empty body, or a
    * content type a `<form>` cannot produce. The two encodings are the ones
    * React asks for when it writes the hidden fields and the one a form that
-   * overrode `encType` sends; both decode to `FormData`. Same test as
-   * `posted_form()` on the native host, in the same order.
+   * overrode `encType` sends; both decode to `FormData`.
    */
   async function postedFormData(route, request) {
     if (route.render?.serverComponents !== true) return null
@@ -2040,7 +1984,7 @@ export function createHandler(options) {
     // Only for a submission. An ordinary page render calling `revalidatePath()`
     // is not a thing this host has ever applied, and starting to would change
     // every route's behaviour; a server function called by the form it was
-    // posted to is exactly the case where the native host applies them.
+    // posted to is the case that applies them.
     if (formData) {
       await settleRequestCaches(context)
     }
@@ -2081,11 +2025,6 @@ export function createHandler(options) {
 /**
  * Whether `src` names a file under the project's `public/` directory.
  *
- * The rule `optimize` in `crates/ruvyxa_dev_server/src/dynamic_image.rs`
- * applies before it touches the disk, and it has to be the same rule: one URL
- * that answers under `ruvyxa start` and 400s on a deployed build — or the
- * reverse — is a difference nothing about the markup or the status code shows.
- *
  * `.`, `..`, a backslash, a colon and the control characters are refused by
  * `isUnsafeSegment`, which is this module's one answer to what may become a
  * path. A query or fragment is refused outright: a `src` names a file rather
@@ -2111,8 +2050,7 @@ async function handleDynamicImage(request, optimizer, defaultQuality = DEFAULT_I
   const src = url.searchParams.get('src')
   const width = Number(url.searchParams.get('w'))
   const requestedQuality = url.searchParams.get('q')
-  // An absent `q` takes the project's configured quality, the same value
-  // `dynamic_image.rs` reaches for. A present one is still validated, so an
+  // An absent `q` takes the project's configured quality. A present one is still validated, so an
   // empty or non-numeric `q` is a 400 rather than a silent fall back to the
   // default — the caller asked for something and got something else.
   const quality = requestedQuality === null ? defaultQuality : Number(requestedQuality)
@@ -2136,27 +2074,16 @@ async function handleDynamicImage(request, optimizer, defaultQuality = DEFAULT_I
 /**
  * The prefixed path an unprefixed URL belongs at, or `null` to leave it alone.
  *
- * Mirrored by `locale_redirect_path` in `crates/ruvyxa_dev_server/src/i18n.rs`,
- * and both replay `tests/fixtures/i18n-routing-conformance.json`. Two things
- * here used to differ from that host, and neither was visible because every
- * test on both sides passed `detectLocale: true` and an ordinary path:
+ * `tests/fixtures/i18n-routing-conformance.json` holds the cases.
  *
- * `detectLocale: false` returned `null` from this function, which turned locale
- * routing off rather than locale *detection* off — a deployed build answered
- * every unprefixed URL with a 404 while `ruvyxa dev` served it. The option
- * chooses which signals name the locale; with it off the default locale is the
- * answer, and the redirect still happens. `preferredLocale` holds that now.
+ * With `detectLocale: false` the redirect still happens: the option chooses
+ * which signals name the locale, and `preferredLocale` answers the default one.
  *
- * The reserved namespace was excluded by byte prefix, so `/__ruvyxa-notes` — a
- * page a project may legitimately own — was redirected under `ruvyxa dev` and
- * silently excluded once deployed. It is matched by whole segment now, as
- * `/api` already was.
+ * The reserved namespace is matched by whole segment, so `/__ruvyxa-notes` — a
+ * page a project may legitimately own — is redirected like any other.
  *
  * `search` is the request's query string including its leading `?`, or `''`.
- * Both hosts built `Location` from the path alone, so `GET /about?q=hello`
- * answered `/en/about` and every query-bearing entry point on an i18n site lost
- * its parameters on the first, unprefixed hit — search, pagination, UTM tags,
- * an OAuth `?code=`/`?state=` callback. A 307 preserves the method and the body
+ * A 307 preserves the method and the body
  * and says nothing about the query: the query is part of the target URI and has
  * to be reproduced explicitly.
  *
@@ -2202,8 +2129,8 @@ function localeRedirect(request, pathname, search, basePath, matchRoute, config)
  * Routing matches the decoded path, so the candidate carries literal spaces and
  * raw non-ASCII. `Headers` refuses any character above U+00FF, so putting the
  * candidate into `Location` as-is threw for every unprefixed Thai URL instead of
- * redirecting. `encoded_path` in `crates/ruvyxa_dev_server/src/i18n.rs` is the
- * other host's copy; `tests/fixtures/i18n-routing-conformance.json` holds both.
+ * redirecting.
+ * `tests/fixtures/i18n-routing-conformance.json` holds the cases.
  */
 function encodedLocationPath(path) {
   let encoded = ''
@@ -2222,8 +2149,7 @@ const LOCATION_PATH_RESERVED = new Set(['"', '#', '%', '<', '>', '?', '`', '{', 
 
 function preferredLocale(headers, config) {
   // Detection off means the cookie and Accept-Language are not consulted, not
-  // that locale routing stops — `preferred_locale` in
-  // `crates/ruvyxa_dev_server/src/i18n.rs` answers the same way.
+  // that locale routing stops.
   if (config.detectLocale === false) return config.defaultLocale
   const locales = Array.isArray(config.locales) ? config.locales : []
   const canonical = (value) =>
@@ -2300,9 +2226,7 @@ export function escapeHtmlAttribute(value) {
       .replaceAll('<', '&lt;')
       .replaceAll('>', '&gt;')
       // `&#39;`, not `&apos;`: HTML 4 does not define the latter. Kept level with
-      // `escape_html` on the native host, which escapes the same values for the
-      // same documents -- a character taught to one and not the other is how the
-      // two hosts come to emit different bytes for one input.
+      // `escape_html` in the CLI, which writes the prerendered documents.
       .replaceAll("'", '&#39;')
   )
 }
@@ -2312,10 +2236,7 @@ export const MAX_TRACKED_RATE_LIMIT_KEYS = 10_000
 /**
  * The widest a tracked rate-limit key may be, in characters.
  *
- * Matches the sixty-four hex digits `bounded_key` in
- * `crates/ruvyxa_middleware/src/builtin.rs` produces, so
- * `tests/fixtures/rate-limit-conformance.json` can hold one bound over both
- * hosts.
+ * `tests/fixtures/rate-limit-conformance.json` states the bound.
  */
 const MAX_RATE_LIMIT_KEY_LENGTH = 64
 
@@ -2347,21 +2268,15 @@ function identityDigest(value) {
  * The fixed-width map key one client identity is tracked under.
  *
  * The identity is not bounded and is not ours: `key: "header:x-api-key"` takes
- * the header verbatim, and `crates/ruvyxa_middleware/src/stack.rs` accepts any
- * valid header name for `key:`, so the only limit on a tracked key was the
- * server's header size
- * limit — ten thousand of those retain tens of megabytes. The crate's "bounded
- * memory" promise was true of the *count* and not of the *size*. This makes it
- * true of both.
+ * the header verbatim, so the only limit on a tracked key would be the server's
+ * header size limit — ten thousand of those retain tens of megabytes.
  *
- * The native twin hashes with blake3, which this host cannot reach: this module
- * is copied verbatim into edge bundles where `node:crypto` does not exist, and
- * `crypto.subtle` is async while this limiter is not. So an identity already
- * inside the bound is kept as it is, and a longer one is truncated onto a digest
- * of the whole. What the two hosts must agree on is the observable contract —
- * bounded length, one key per identity, and no two identities collapsing into
- * one bucket — and that is what
- * `tests/fixtures/rate-limit-conformance.json` holds them to.
+ * Not a cryptographic hash: this module is copied verbatim into edge bundles
+ * where `node:crypto` does not exist, and `crypto.subtle` is async while this
+ * limiter is not. So an identity already inside the bound is kept as it is, and
+ * a longer one is truncated onto a digest of the whole.
+ * `tests/fixtures/rate-limit-conformance.json` states the contract: bounded
+ * length, one key per identity, and no two identities collapsing into one bucket.
  *
  * @param {string} identity
  */
@@ -2392,18 +2307,11 @@ function createFetchMiddleware(config, trustedProxies = [], ingressHeaders = [],
 
     // The limiter runs first, preflight included.
     //
-    // This used to answer a preflight before the limiter saw it, so an `OPTIONS`
-    // cost nothing here and one token on the native host — where the limiter
-    // deliberately sits *outside* CORS, as `CorsPolicy` in
-    // `crates/ruvyxa_middleware/src/builtin.rs` explains at length. The same
-    // `rateLimit.max` therefore bought a different number of real requests
-    // depending on where the project was deployed, and a browser doing
-    // cross-origin work sends one preflight per request it cannot simplify.
+    // A preflight costs a token like any other request, so `rateLimit.max` buys
+    // the same number of requests wherever the project is deployed.
     //
     // A 429 for a preflight still owes the browser its CORS headers. Without
-    // them the page sees an opaque network failure rather than a rate limit,
-    // which is the same reasoning behind `RateLimitLayerWithKey::with_cors` on
-    // the native side.
+    // them the page sees an opaque network failure rather than a rate limit.
     let response
     const limited = rateLimitResponse(request, rate, buckets, trustedProxies, ingressHeaders)
     if (limited) {
@@ -2470,9 +2378,7 @@ function corsPreflightResponse(request, cors) {
  * negotiated. `Allow-Origin`, `Allow-Credentials`, and `Vary` do belong on
  * both, because the browser checks those on the actual response too.
  *
- * Mirrored by `apply_cors_headers` in `crates/ruvyxa_middleware/src/builtin.rs`;
- * `tests/packages/ruvyxa/serverless-handler.test.mjs` holds the split for this
- * host and `builtin.rs`'s own tests hold it for the other.
+ * `tests/packages/ruvyxa/serverless-handler.test.mjs` holds the split.
  */
 function withCorsHeaders(response, request, cors, preflight = false) {
   if (!cors) return response
@@ -2538,10 +2444,8 @@ function rateLimitResponse(request, rate, buckets, trustedProxies, ingressHeader
  * The key of the bucket whose window started earliest, or `undefined` if none.
  *
  * The bucket to give up when the map is full and the sweep freed nothing: the
- * client that has gone quietest. `RateLimitLayer::allow` picks the same one
- * with `min_by_key` over `last_refill`. A tie is broken by whichever the map
- * yields first, which differs between the two hosts and is deliberately not
- * part of the shared contract.
+ * client that has gone quietest. A tie is broken by whichever the map yields
+ * first.
  *
  * @param {Map<string, {remaining: number, startedAt: number}>} buckets
  */
@@ -2565,9 +2469,7 @@ function leastRecentlyStartedKey(buckets) {
  * limiter ends up enforcing two different policies depending on which door a
  * request came through.
  *
- * Mirrors `RateLimitLayer::allow` in `crates/ruvyxa_middleware/src/builtin.rs`,
- * and `tests/fixtures/rate-limit-conformance.json` is what holds the two to one
- * answer.
+ * `tests/fixtures/rate-limit-conformance.json` states the answers.
  */
 export function consumeFixedWindow(
   buckets,
@@ -2602,8 +2504,7 @@ export function consumeFixedWindow(
       // re-admitted with a full allowance the moment it returns, so the cost
       // of the flood falls on the strictness of the limit rather than on
       // availability. Scanning for the oldest rather than trusting the Map's
-      // insertion order costs what the native host already pays for the same
-      // decision, and does not quietly become wrong the day a bucket is
+      // insertion order does not quietly become wrong the day a bucket is
       // restarted in place.
       while (buckets.size >= MAX_TRACKED_RATE_LIMIT_KEYS) {
         const oldestKey = leastRecentlyStartedKey(buckets)
@@ -2633,9 +2534,6 @@ function rateLimited(message, retryAfterSeconds) {
 
 /**
  * Which identity one request is rate-limited under, bounded before it is kept.
- *
- * Mirrors `RateLimitLayer::extract_key` in
- * `crates/ruvyxa_middleware/src/builtin.rs`.
  *
  * A configured header that is absent — or present and empty, which identifies
  * nobody either — falls back to the client address rather than to a shared
@@ -2672,17 +2570,14 @@ export function rateLimitKey(request, configuredKey, trustedProxies, ingressHead
  * on it is a header the caller typed. One client rotating a fresh value per
  * request got a fresh bucket per request, which defeats the built-in `rate`
  * middleware, the server-action rate limiter, and the action replay guard's
- * per-client quota at once. `stack.rs` already refuses `rate.key:
- * "header:cf-connecting-ip"` for exactly that reason; the default path must not
- * do quietly what the configured path is rejected for.
+ * per-client quota at once.
  *
  * Failing that — a standalone server behind nginx, Traefik, or a service mesh —
  * `X-Forwarded-For` is scanned from the right, skipping addresses listed in
  * `security.trustedProxyIps`. Each hop appends the peer it actually saw, so
  * rightmost entries are proxy-written while leftmost entries arrive from the
  * client and are forgeable. Taking the leftmost entry would let one client
- * rotate fabricated addresses straight through the limiter, which is the bug
- * `forwarded_client_ip` in the native server exists to avoid.
+ * rotate fabricated addresses straight through the limiter.
  */
 export function clientAddress(headers, trustedProxies, ingressHeaders = []) {
   for (const name of ingressHeaders) {
@@ -3024,7 +2919,7 @@ function nowMilliseconds() {
  *
  * Weak is what a revalidation asks for: `*` matches any stored representation,
  * and a `W/` prefix on either side is ignored rather than making the comparison
- * fail. Mirrors `etag_matches` on the native host.
+ * fail.
  */
 function etagMatches(header, etag) {
   const value = String(header ?? '').trim()
@@ -3044,12 +2939,7 @@ function etagMatches(header, etag) {
  * representations rather than byte-identical ones — which is exactly what a weak
  * validator states.
  *
- * Truncated to sixteen hex characters, the width `compute_etag` on the native
- * host uses. The two hosts deliberately do not produce the *same* value — one
- * hashes with blake3 and one with SHA-256 — because a validator is opaque and
- * scoped to the origin that issued it, and no client ever holds one from both.
- * What has to agree is which documents get one at all, which is
- * `DOCUMENT_VALIDATOR_STRATEGIES`.
+ * Which documents get one is `DOCUMENT_VALIDATOR_STRATEGIES`.
  */
 async function documentValidator(body) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body))
@@ -3098,7 +2988,7 @@ async function withDocumentValidator(request, response) {
  * first copy of it — the security headers, the rule headers — threw out of
  * `handle()` and the platform reported a crashed function. Thrown here, inside
  * the route's own `try`, it is the route's failure and answers 500 like any
- * other. `worker-pool.mjs` refuses it the same way for the native host.
+ * other.
  */
 function refuseNetworkError(response, route) {
   if (response.type !== 'error' && response.status !== 0) return response
@@ -3140,10 +3030,7 @@ function isUnsafeSegment(segment) {
   for (const char of segment) {
     if (char === '/' || char === '\\' || char === ':') return true
     const code = char.codePointAt(0)
-    // C0 *and* C1. Rust's `char::is_control()` covers U+0080–U+009F and this
-    // copy stopped at U+007F, so the writer refused a segment the readers would
-    // have accepted — a divergence the shared table had no case for until now.
-    // `line 346` above already spells the full range; these two agree again.
+    // C0 *and* C1. The build writer refuses the same range.
     if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true
   }
   return false

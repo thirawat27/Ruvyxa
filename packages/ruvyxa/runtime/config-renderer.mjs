@@ -223,8 +223,8 @@ async function sanitizeConfig(config) {
  * request it would have matched.
  *
  * `proxy.handler` is a function and cannot travel: it stays in the compiled
- * config module, where the JavaScript hosts import it, and only `handler: true`
- * is reported so the native host knows to route matching requests to it.
+ * config module, where the server imports it, and only `handler: true` is
+ * reported here.
  */
 async function resolveRouteRules(config) {
   const headers = await resolveRuleList(config.headers, 'config.headers')
@@ -542,7 +542,6 @@ function assertConfigValueShape(config) {
       maxEntries: 'number',
       maxBytes: 'number',
     },
-    middleware: { workers: 'number', timeoutMs: 'number' },
     adapter: 'object',
     adapterOptions: 'object',
   })

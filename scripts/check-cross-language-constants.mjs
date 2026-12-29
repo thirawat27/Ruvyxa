@@ -136,17 +136,6 @@ export const REGISTRY = [
     why: 'The specifier prefix both resolvers recognise as an oxc helper import. Teaching one and not the other is the two-module-graphs trap in its cheapest form.',
   },
   {
-    name: 'IMMUTABLE_CACHE_CONTROL',
-    kind: 'sameValue',
-    why: 'How long a hashed client bundle may be reused. `ruvyxa start` sends it and the emitted standalone server sends it for the same file, so a project that disagreed would ship one lifetime in development and another in production.',
-  },
-  {
-    name: 'INSTRUMENTATION_FILES',
-    kind: 'fixture',
-    held: 'tests/fixtures/instrumentation-files-conformance.json',
-    why: 'A list, replayed by both.',
-  },
-  {
     name: 'ISR_EXPIRE_SECONDS',
     kind: 'fixture',
     held: 'tests/fixtures/deploy-output-conformance.json',
@@ -164,16 +153,6 @@ export const REGISTRY = [
     why: 'A local scratch name, not one fact: `compiler.rs` marks `import.meta.env` and `glob.mjs` marks `import.meta.glob`. Nothing is meant to agree.',
   },
   {
-    name: 'MAX_CACHE_BYTES',
-    kind: 'sameValue',
-    why: 'How much memory resized images may hold. `ruvyxa dev` and the self-hosted server each keep their own cache of the same images.',
-  },
-  {
-    name: 'MAX_CACHE_ENTRIES',
-    kind: 'sameValue',
-    why: 'How many resized images are kept, beside `MAX_CACHE_BYTES` and for the same reason.',
-  },
-  {
     name: 'MAX_IMAGE_QUALITY',
     kind: 'fixture',
     held: 'tests/fixtures/dynamic-image-conformance.json',
@@ -185,20 +164,15 @@ export const REGISTRY = [
     why: "Node's own ceiling on a timer delay (2^31-1), not a Ruvyxa policy — but both halves schedule against it, and a host that clamped differently would silently fire immediately.",
   },
   {
-    name: 'MAX_SOURCE_BYTES',
-    kind: 'sameValue',
-    why: 'The largest image file that is resized on request. A split answers 413 in production for an image that worked in development, or the reverse.',
-  },
-  {
-    name: 'MAX_TRACKED_RATE_LIMIT_KEYS',
-    kind: 'sameValue',
-    why: 'The bound that keeps a rate limiter from being the memory-exhaustion vector it exists to prevent. A split gives one host a different resistance from the other under the same configuration.',
-  },
-  {
     name: 'MDX_COMPONENT_EXTENSIONS',
     kind: 'fixture',
     held: 'tests/fixtures/mdx-components-conformance.json',
     why: 'A list, replayed by both.',
+  },
+  {
+    name: 'MESSAGE_PREFIX',
+    kind: 'sameValue',
+    why: 'What marks a line of the development server’s stdout as a message to `ruvyxa dev` rather than something the project printed. A split leaves the host waiting for a ready line it will never recognise.',
   },
   {
     name: 'MODULE_KIND_EXTENSIONS',
@@ -212,11 +186,6 @@ export const REGISTRY = [
     why: 'The file the prerenderer writes the 404 document to and the adapter runner looks for. A split serves no 404 page at all.',
   },
   {
-    name: 'PUBLIC_ASSET_CACHE_CONTROL',
-    kind: 'sameValue',
-    why: 'The same fact for an unhashed `public/` asset. Both hosts also restate it on the 304 that answers its revalidation, so the value is read three times and must be one.',
-  },
-  {
     name: 'ROUTE_SLOT_PRELUDE',
     kind: 'fixture',
     held: 'tests/fixtures/entry-composition-conformance.json',
@@ -228,33 +197,9 @@ export const REGISTRY = [
     why: 'The element the document writer puts the inline Flight payload in and the client runtime reads it out of. A split hydrates from nothing.',
   },
   {
-    name: 'RSC_REQUEST_HEADER',
-    kind: 'fixture',
-    held: 'tests/fixtures/framework-endpoint-conformance.json',
-    why: 'Part of the endpoint conformance table both hosts replay.',
-  },
-  {
-    name: 'SEGMENT',
-    kind: 'fixture',
-    held: 'tests/fixtures/route-rules-conformance.json',
-    why: 'The character class one `:name` captures, in both path-to-regexp compilers. A split would make `/blog/:slug` match a different set of paths on the native host than in a deployed build, which the conformance table names case by case.',
-  },
-  {
     name: 'TOKEN',
     kind: 'unrelated',
     why: 'Two local scratch names. `tests.rs` holds the literal a source-map fixture plants in generated code so the test can find its position; `route-rules.ts` holds the regex that finds `:name` in a rewrite destination. Nothing is meant to agree.',
-  },
-  {
-    name: 'SERVER_ACTION_HEADER',
-    kind: 'fixture',
-    held: 'tests/fixtures/framework-endpoint-conformance.json',
-    why: 'Part of the endpoint conformance table both hosts replay.',
-  },
-  {
-    name: 'STATIC_ASSET_EXTENSIONS',
-    kind: 'fixture',
-    held: 'tests/fixtures/static-asset-conformance.json',
-    why: 'A list, replayed by both.',
   },
   {
     name: 'STATIC_PARAMS_EXPORTS',

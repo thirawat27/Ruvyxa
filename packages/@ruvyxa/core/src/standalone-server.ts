@@ -7,6 +7,7 @@ import {
 import { publishedFilesSource } from './standalone-files.js'
 import { fetchTransport } from './standalone-fetch-transport.js'
 import { onDemandImageSource } from './standalone-images.js'
+import { peerSource } from './standalone-peer.js'
 import { renderSlotSource } from './standalone-render-slots.js'
 
 /**
@@ -53,6 +54,12 @@ export interface StandaloneServerOptions {
    * @default true
    */
   publicFiles?: boolean
+  /**
+   * Emit the server for `ruvyxa dev`: its manifest supplies routes that change,
+   * the project's own `public/`, an answer for a route that threw, and a log.
+   * @internal
+   */
+  development?: boolean
 }
 
 /**
@@ -128,9 +135,9 @@ try {
 `
     : ''
 
-  return `// First, so application modules see the project's \`.env\` when they load.
-import './server-env.mjs';
-import { clientAddress, createHandler, logRecord, parseTrustedProxies, prerenderRelativePath } from './serverless-handler.mjs';
+  const development = options.development === true
+  // First, so application modules see the project's `.env` when they load.
+  return `${development ? '' : "import './server-env.mjs';\n"}import { clientAddress, createHandler, logRecord, parseTrustedProxies, prerenderRelativePath } from './serverless-handler.mjs';
 import { parseByteRange } from './static-paths.mjs';
 import { projectProxy, documentCacheHandler, loadActionModule, loadRouteModule } from './route-modules.mjs';
 import { WorkerAdmissionController } from './worker-admission.mjs';
@@ -156,12 +163,12 @@ const RUVYXA_RUNTIME = ${JSON.stringify(runtime)};
 // value carrying a newline cannot become a record nobody wrote either way; see
 // \`logValue\` in serverless-handler.mjs for the request that proved it could.
 const LOG_FORMAT = process.env.RUVYXA_LOG_FORMAT === 'json' ? 'json' : 'text';
-const log = (level, message, fields) => logRecord(LOG_FORMAT, level, message, fields ?? {});
+const log = ${development ? 'manifest.log' : '(level, message, fields) => logRecord(LOG_FORMAT, level, message, fields ?? {})'};
 
 const here = import.meta.dirname;
 const prerenderDir = path.join(here, 'prerender');
 const isrCacheDir = ${isrCacheDirectory};
-${isrCacheSetup}const publicDir = path.resolve(here, '..', 'public');
+${isrCacheSetup}const publicDir = ${development ? 'manifest.publicDir' : "path.resolve(here, '..', 'public')"};
 
 ${platformDocumentStoreSource()}
 
@@ -183,94 +190,12 @@ ${images.handlerOptions}${documentCacheOptionsSource('platformReadPrerendered', 
   // inline in the manifest: an unmatched URL is answered with the page the
   // application actually wrote, on every host.
   notFoundDocument: manifest.notFoundDocument,
-  supportedStrategies: ['ssr', 'ssg', 'csr', 'isr', 'ppr', 'api'],
+${development ? '  matchRoute: manifest.matchRoute,\n  errorResponse: manifest.errorResponse,\n' : ''}  supportedStrategies: ['ssr', 'ssg', 'csr', 'isr', 'ppr', 'api'],
 });
 
-// The headers that state who a request belongs to when something in front of
-// this server overwrote them, and that state nothing at all when nothing did.
-const FORWARDED_IDENTITY_HEADERS = ['x-forwarded-for', 'x-real-ip'];
+${peerSource(development)}
 
-const TRUSTED_PROXIES = parseTrustedProxies(runtimePolicy.security?.trustedProxyIps);
-
-/**
- * Whether this connection's own peer may state who the client is.
- *
- * \`createHandler\` scans \`X-Forwarded-For\` from the right and has no peer to
- * weigh it against — a deployed function does not have one. This is a socket
- * server and does: \`ruvyxa start\` has always gated the forwarded chain on the
- * transport peer, and this program did not, so every self-hosted deployment
- * reachable without a header-overwriting proxy in front of it believed whatever
- * the caller typed. One client rotating the header collected a fresh bucket per
- * request from the built-in \`rate\` middleware, the server-action rate limiter,
- * and the action replay guard's per-client quota at once, and poisoned the
- * \`client\` field in the request log so the abuse was invisible afterwards.
- *
- * The rule itself is \`clientAddress\` from serverless-handler.mjs, asked rather
- * than restated: it attributes a request to the rightmost hop that is *not* a
- * trusted proxy, so a peer it declines to attribute is one. A second copy of
- * the prefix matcher here would be a second answer to who may speak for a
- * client, which is the shape this whole module exists to avoid.
- *
- * Loopback is trusted without configuration, matching the native host: a proxy
- * terminating on the same host is the ordinary deployment. Anything else has to
- * be named in \`security.trustedProxyIps\`.
- */
-function peerMayStateClientIdentity(peer) {
-  // Without this a peer that is not an address at all — a closed socket, a
-  // Unix domain socket — would reach the check below, be attributed to nobody,
-  // and read as trusted.
-  if (!peerIsAddress(peer)) return false;
-  return clientAddress(new Headers({ 'x-forwarded-for': peer }), TRUSTED_PROXIES) === 'unknown';
-}
-
-/**
- * Whether the transport reported a peer that parses as an address.
- * \`parseTrustedProxies\` drops whatever is not one, so a one-entry result is the
- * proof.
- */
-function peerIsAddress(peer) {
-  return typeof peer === 'string' && peer.trim() !== '' && parseTrustedProxies([peer]).length === 1;
-}
-
-/**
- * Attribute the request to the peer it arrived from, in place.
- *
- * The handler has no socket, so \`clientAddress\` can only name a client that a
- * forwarded header names. Dropping an untrusted peer's headers and stopping
- * there left every direct client reading as \`unknown\` — one shared bucket for
- * the \`rate\` middleware, the server-action limiter, and the replay quota, so
- * one busy client throttled every other. \`ruvyxa start\` keys on the transport
- * peer, and this does what a proxy does to say the same thing: append the peer
- * it actually saw.
- *
- * - A trusted peer's chain is kept and the peer appended, which \`clientAddress\`
- *   then skips as a trusted hop. A trusted peer that sent only \`x-real-ip\` is
- *   left alone: an \`x-forwarded-for\` holding only the proxy would shadow it.
- * - Otherwise whatever the caller wrote is dropped and the peer becomes the
- *   whole chain. A peer that is not an address leaves no chain at all, and
- *   \`clientAddress\` falls through to \`unknown\` — the direction a limiter is
- *   allowed to be wrong in.
- *
- * Returns whether anything changed, so a transport that has to rebuild its
- * \`Request\` to change it can skip that when nothing did.
- */
-function attributeToPeer(headers, peer) {
-  const stated = FORWARDED_IDENTITY_HEADERS.some((name) => headers.has(name));
-  if (stated && peerMayStateClientIdentity(peer)) {
-    const chain = headers.get('x-forwarded-for');
-    if (chain === null) return false;
-    headers.set('x-forwarded-for', chain + ', ' + peer.trim());
-    return true;
-  }
-  for (const name of FORWARDED_IDENTITY_HEADERS) headers.delete(name);
-  if (peerIsAddress(peer)) {
-    headers.set('x-forwarded-for', peer.trim());
-    return true;
-  }
-  return stated;
-}
-
-${publishedFilesSource()}
+${publishedFilesSource(development)}
 const DEFAULT_SECURITY_HEADERS = ${JSON.stringify(DEFAULT_SECURITY_HEADERS)};
 
 // \`security.headers: false\` turns these off in \`ruvyxa start\`; this server has
@@ -475,10 +400,9 @@ const DRAIN_DELAY_MS = Math.min(
 /**
  * How long the handler may take to produce a response.
  *
- * A route whose render never settles has nothing to stop it here. On
- * \`ruvyxa start\` the same render is a worker round-trip the native host bounds
- * at \`RUVYXA_WORKER_TIMEOUT_MS\` (30s), and on a serverless adapter the platform
- * bounds the invocation — this is the only host where a hung render holds its
+ * A route whose render never settles has nothing else to stop it here. On a
+ * serverless adapter the platform bounds the invocation — this is the only host
+ * where a hung render holds its
  * connection, its memory, and whatever it was waiting on for as long as the
  * process lives. One such route under ordinary traffic is a slow leak that ends
  * as an out-of-memory kill with no error in the log.
@@ -694,8 +618,8 @@ function metricsResponse(method, authorization) {
 
 function healthResponse(method) {
   // The path exists; this verb does not. A 404 here would say the endpoint is
-  // absent, which is what the native host answers 405 to avoid — see the
-  // method-dispatch rules the three hosts already share.
+  // absent, which sends somebody looking for a deployment
+  // problem.
   if (method !== 'GET' && method !== 'HEAD') {
     return new Response('Method Not Allowed', {
       status: 405,
