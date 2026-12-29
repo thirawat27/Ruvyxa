@@ -9,7 +9,7 @@
     "error envelope `publicFlightError` produces. Two things read one back:",
     "",
     "  - decodeFlightPayload, beside the encoder in flight.mjs",
-    "  - decodeFlight in packages/@ruvyxa/react/src/router.ts",
+    "  - decodeFlight in packages/@ruvyxa/react/src/flight-decoder.ts",
     "",
     "The second is the one that runs. Nothing in this repository calls the",
     "first outside its own unit test, and nothing at all called the second: the",

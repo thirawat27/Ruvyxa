@@ -661,18 +661,18 @@ before believing it.
   refused, because a bound that is only ever tested from above passes at half its value.
 - A wire format with two readers needs the _reading_ one tested.
   `packages/ruvyxa/runtime/flight.mjs` writes every Flight payload and decodes one beside the
-  encoder; `decodeFlight` in `packages/@ruvyxa/react/src/router.ts` decodes the ones that arrive.
-  Nothing outside its own unit test called the first, and nothing at all called the second — so the
-  round trip beside the encoder made the format look covered while the decoder every browser runs on
-  every soft navigation into a server-components route was exercised by nothing. A divergence
-  produces no error anybody sees: `startFlight` rejects, the router falls back to `hardNavigate`,
-  and the navigation quietly becomes a full page load. `tests/fixtures/flight-conformance.json`
-  hands both decoders the same bytes. Its three limits were the same shape one level down —
-  `MAX_NODES`/`MAX_DEPTH` against inline `10_000`/`64`, and `DEFAULT_FLIGHT_LIMIT` against
-  `FLIGHT_BYTE_LIMIT` — and both halves are JavaScript, which the cross-language gate never looks
-  at. What the two do _not_ share is the value they hand back: this one rebuilds every object with
-  `Object.create(null)` and sorted keys so an encode is deterministic, and that is asserted rather
-  than left to be discovered.
+  encoder; `decodeFlight` in `packages/@ruvyxa/react/src/flight-decoder.ts` decodes the ones that
+  arrive. Nothing outside its own unit test called the first, and nothing at all called the second —
+  so the round trip beside the encoder made the format look covered while the decoder every browser
+  runs on every soft navigation into a server-components route was exercised by nothing. A
+  divergence produces no error anybody sees: `startFlight` rejects, the router falls back to
+  `hardNavigate`, and the navigation quietly becomes a full page load.
+  `tests/fixtures/flight-conformance.json` hands both decoders the same bytes. Its three limits were
+  the same shape one level down — `MAX_NODES`/`MAX_DEPTH` against inline `10_000`/`64`, and
+  `DEFAULT_FLIGHT_LIMIT` against `FLIGHT_BYTE_LIMIT` — and both halves are JavaScript, which the
+  cross-language gate never looks at. What the two do _not_ share is the value they hand back: this
+  one rebuilds every object with `Object.create(null)` and sorted keys so an encode is
+  deterministic, and that is asserted rather than left to be discovered.
 - A bound in a handler is not the bound until a layer says so. Axum applies `DefaultBodyLimit` — 2
   MiB unless the route overrides it — while _extracting_ `Bytes`, so it decides before the handler
   runs. `POST /__ruvyxa/rsc` carried no layer, which made its `MAX_SERVER_ACTION_BODY` of 4 MiB
