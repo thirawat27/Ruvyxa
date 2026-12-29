@@ -586,7 +586,7 @@ pub fn apply_header_rules(
             }
         }
     }
-    result.into_iter().map(|(_, pair)| pair).collect()
+    result.into_iter().filter_map(crate::wire_header).collect()
 }
 
 #[derive(Debug, Clone)]

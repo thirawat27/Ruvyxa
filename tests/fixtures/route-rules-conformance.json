@@ -234,6 +234,24 @@
 
   "headers": [
     {
+      "$why": "a non-Latin value is percent-encoded, because a header cannot carry it",
+      "rules": [{ "source": "/:path*", "headers": [{ "key": "x-path", "value": "ก/:path*" }] }],
+      "request": { "path": "/บทความ" },
+      "result": [["x-path", "%E0%B8%81/%E0%B8%9A%E0%B8%97%E0%B8%84%E0%B8%A7%E0%B8%B2%E0%B8%A1"]]
+    },
+    {
+      "$why": "a line break in a value cannot start another header",
+      "rules": [{ "source": "/:path*", "headers": [{ "key": "x-path", "value": ":path*" }] }],
+      "request": { "path": "/a\r\nx-evil: 1" },
+      "result": [["x-path", "a%0D%0Ax-evil: 1"]]
+    },
+    {
+      "$why": "a substituted name that is not a header name leaves the header out",
+      "rules": [{ "source": "/:path*", "headers": [{ "key": "x-:path*", "value": "1" }] }],
+      "request": { "path": "/บทความ" },
+      "result": []
+    },
+    {
       "$why": "a later rule overrides an earlier one for the same key",
       "rules": [
         { "source": "/:path*", "headers": [{ "key": "x-hello", "value": "there" }] },

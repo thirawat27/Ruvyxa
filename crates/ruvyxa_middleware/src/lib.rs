@@ -80,6 +80,7 @@ pub mod client_ip;
 pub mod config;
 pub mod route_rules;
 pub mod stack;
+mod wire_header;
 pub mod worker_host;
 
 pub use client_ip::{
@@ -91,6 +92,7 @@ pub use route_rules::{
     RouteCondition, RouteRules, RuleRequest,
 };
 pub use stack::MiddlewareStack;
+pub(crate) use wire_header::wire_header;
 pub use worker_host::{
     ContentArtifact, WireRequest, WireRequestResult, WireResponse, WorkerDescriptor, WorkerHost,
 };

@@ -369,6 +369,18 @@ export function compileHeaderRules(rules) {
         return { rule, compiled: compileSource(rule.source) };
     });
 }
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+/**
+ * A header value as it can go on the wire: every character outside printable
+ * ASCII percent-encoded as UTF-8, everything else as written.
+ *
+ * Parameters come from the decoded path, so `/บทความ` puts Thai text in the
+ * value. A `Headers` object refuses it by throwing, which failed the request;
+ * the Rust host dropped the header instead.
+ */
+function encodeHeaderValue(value) {
+    return value.replace(/[^\t\x20-\x7E]+/g, encodeUriComponent);
+}
 /** Response headers every matching rule sets, later rules overriding earlier. */
 export function applyHeaderRules(rules, request) {
     const result = new Map();
@@ -378,7 +390,11 @@ export function applyHeaderRules(rules, request) {
             continue;
         for (const header of rule.headers) {
             const key = substitute(header.key, params);
-            result.set(key.toLowerCase(), [key, substitute(header.value, params)]);
+            // A substituted name that is not a header name has no encoding to fall
+            // back on, so the header is left out.
+            if (!HEADER_NAME.test(key))
+                continue;
+            result.set(key.toLowerCase(), [key, encodeHeaderValue(substitute(header.value, params))]);
         }
     }
     return [...result.values()];
