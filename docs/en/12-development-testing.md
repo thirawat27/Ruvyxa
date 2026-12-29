@@ -43,6 +43,21 @@ cargo publish -p ruvyxa-axum --locked
 It depends on nothing else in the workspace, which is what keeps that a single command — a workspace
 crate added as a dependency would have to be published first, with everything it depends on.
 
+A version with a hyphen, such as `2.0.0-next.0`, is published under the npm tag `next`, and
+`npm install ruvyxa` keeps fetching the last finished release. To try one:
+
+```bash
+npm create ruvyxa@next my-app
+```
+
+A published version cannot be replaced. To undo a release, point `latest` back at the previous
+version for every package, then release a fix under a new number:
+
+```bash
+npm dist-tag add ruvyxa@1.1.6 latest
+npm dist-tag add create-ruvyxa@1.1.6 latest
+```
+
 For the broad fixture, use the exact commands established by the repository guide:
 
 ```bash

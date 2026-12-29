@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { distTag } from './dist-tag.mjs'
 import { workspacePackageDirs } from './workspace-packages.mjs'
 
 const args = process.argv.slice(2)
@@ -45,19 +46,15 @@ for (const name of packageNames) {
     continue
   }
 
-  console.log(`Publishing ${name}@${pkg.version}`)
+  const tag = distTag(pkg.version)
+  const publishArgs = `--filter ${name} publish --access public --no-git-checks --tag ${tag}`
+  console.log(`Publishing ${name}@${pkg.version} as ${tag}`)
   if (dryRun) {
-    console.log(`[dry-run] pnpm --filter ${name} publish --access public --no-git-checks`)
+    console.log(`[dry-run] pnpm ${publishArgs}`)
     continue
   }
 
-  const publish = spawnPackageManager(
-    'pnpm',
-    ['--filter', name, 'publish', '--access', 'public', '--no-git-checks'],
-    {
-      stdio: 'inherit',
-    },
-  )
+  const publish = spawnPackageManager('pnpm', publishArgs.split(' '), { stdio: 'inherit' })
 
   if (publish.status !== 0) {
     process.exit(publish.status ?? 1)

@@ -576,3 +576,25 @@ fn the_security_workflow_audits_development_dependencies() {
         "security.yml audits only production dependencies, and the root manifest has none",
     );
 }
+
+/// npm gives a version the `latest` tag unless told otherwise, so a prerelease
+/// published by hand here would be what every new project installs. The script
+/// passes the tag; `dist-tag.test.mjs` covers which one.
+#[test]
+fn packages_are_published_only_by_the_script_that_picks_the_npm_tag() {
+    let release = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.github/workflows/release.yml"),
+    )
+    .unwrap();
+    let publishes: Vec<_> = release
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#') && !line.starts_with("- name:"))
+        .filter(|line| line.contains(" publish ") || line.contains("publish-if-new"))
+        .collect();
+    assert!(!publishes.is_empty());
+    for line in publishes {
+        assert!(line.contains("node scripts/publish-if-new.mjs"), "{line}");
+    }
+}

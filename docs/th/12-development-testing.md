@@ -30,6 +30,20 @@ comment, doc-comment attachment, silent default, cross-language constant, templa
 sync และ Knip ระหว่างทำงานให้รันตัวที่แคบกว่าโดยตรง; เงื่อนไขว่าควรรันตัวไหนเมื่อใด อยู่ใน repository guide
 [`AGENTS.md`](../../AGENTS.md)
 
+เวอร์ชันที่มีขีด เช่น `2.0.0-next.0` จะ publish ใต้ npm tag `next` ส่วน `npm install ruvyxa`
+ยังได้รุ่นสมบูรณ์ล่าสุดเหมือนเดิม วิธีลองคือ:
+
+```bash
+npm create ruvyxa@next my-app
+```
+
+เวอร์ชันที่ publish แล้วแทนที่ไม่ได้ ถ้าต้องย้อนกลับ ให้ชี้ `latest` ของทุก package กลับไปรุ่นก่อน แล้วออกตัวแก้ด้วยเลขใหม่:
+
+```bash
+npm dist-tag add ruvyxa@1.1.6 latest
+npm dist-tag add create-ruvyxa@1.1.6 latest
+```
+
 สำหรับ broad fixture ให้ใช้คำสั่งที่ repository guide กำหนดไว้ตรงตัว:
 
 ```bash
