@@ -1,6 +1,6 @@
 {
   "name": "ruvyxa-monorepo",
-  "version": "1.2.0",
+  "version": "2.0.0-next.0",
   "private": true,
   "type": "module",
   "description": "A production-minded web framework built around clarity, speed, control, and predictable application delivery.",

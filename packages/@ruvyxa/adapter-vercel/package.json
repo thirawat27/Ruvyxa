@@ -1,6 +1,6 @@
 {
   "name": "@ruvyxa/adapter-vercel",
-  "version": "1.2.0",
+  "version": "2.0.0-next.0",
   "description": "Shape Ruvyxa builds for Vercel-style serverless deployments with typed output metadata.",
   "license": "Apache-2.0",
   "type": "module",

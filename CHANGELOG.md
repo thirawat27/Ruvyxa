@@ -4,6 +4,8 @@
 
 1.2.0 was never published to npm, so an upgrade from 1.1.6 also includes the section below.
 
+Prereleases are published under the `next` tag: `npm create ruvyxa@next my-app`.
+
 **Upgrading:** uninstall `@ruvyxa/auth`, `@ruvyxa/database`, `@ruvyxa/realtime`, and
 `@ruvyxa/testing`, replace what they did as described here, and delete `realtime` and `collab` from
 `ruvyxa.config.ts`. A project that still needs one of them stays on 1.1.6.
