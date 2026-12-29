@@ -1,6 +1,6 @@
 {
   "name": "@ruvyxa/adapter-cloudflare",
-  "version": "2.0.0-next.0",
+  "version": "2.0.0",
   "description": "Shape Ruvyxa builds for Cloudflare edge targets with typed worker and asset output metadata.",
   "license": "Apache-2.0",
   "type": "module",

@@ -1,6 +1,6 @@
 {
   "name": "@ruvyxa/adapter-bun",
-  "version": "2.0.0-next.0",
+  "version": "2.0.0",
   "description": "Run Ruvyxa on Bun-flavored hosts with typed adapter metadata for entrypoints and assets.",
   "license": "Apache-2.0",
   "type": "module",
