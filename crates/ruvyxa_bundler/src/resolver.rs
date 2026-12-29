@@ -3674,23 +3674,26 @@ mod tests {
         // page.tsx → Button.tsx, Card.tsx
         // Button.tsx → utils.ts
         // Card.tsx → utils.ts (shared dep)
+        //
+        // No JSX: its runtime import resolves to whatever `node_modules` sits
+        // above the temporary directory, which is not this test's to count.
         fs::write(
             app.join("page.tsx"),
             r#"import Button from "./components/Button";
 import Card from "./components/Card";
-export default function Page() { return <Button /><Card /> }"#,
+export default function Page() { return [Button(), Card()] }"#,
         )
         .unwrap();
         fs::write(
             components.join("Button.tsx"),
             r#"import { cn } from "./utils";
-export default function Button() { return <button className={cn("btn")} /> }"#,
+export default function Button() { return cn("btn") }"#,
         )
         .unwrap();
         fs::write(
             components.join("Card.tsx"),
             r#"import { cn } from "./utils";
-export default function Card() { return <div className={cn("card")} /> }"#,
+export default function Card() { return cn("card") }"#,
         )
         .unwrap();
         fs::write(

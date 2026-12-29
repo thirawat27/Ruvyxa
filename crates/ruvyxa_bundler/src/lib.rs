@@ -1309,6 +1309,7 @@ mod tests {
             &context,
         )
         .unwrap();
+        let after_first = context.graph_cache().source_count();
         let second = bundle_with_context(
             client_input(&root, &app, page_b, vec![layout], "/b"),
             &context,
@@ -1319,7 +1320,9 @@ mod tests {
         assert!(second.code.contains("PageB"));
         assert!(first.source_map.is_some());
         assert!(second.source_map.is_some());
-        assert_eq!(context.graph_cache().source_count(), 4);
+        // The second route shares everything but its own page. A total would also
+        // count React when a `node_modules` above the temporary directory has it.
+        assert_eq!(context.graph_cache().source_count(), after_first + 1);
         assert!(context.graph_cache().resolution_count() >= 1);
     }
 
