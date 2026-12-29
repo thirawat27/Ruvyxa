@@ -2585,7 +2585,7 @@ mod tests {
     ///
     /// `ruvyxa start` and a standalone deployment serve the same `public/`
     /// directory, so a video that scrubs under one has to scrub under the
-    /// other. `parseByteRange` in `serverless-handler.mjs` answers this same
+    /// other. `parseByteRange` in `static-paths.mjs` answers this same
     /// file from `tests/packages/ruvyxa/byte-range-contract.test.mjs`.
     ///
     /// The interesting part is boundary arithmetic — inclusive ends, suffixes

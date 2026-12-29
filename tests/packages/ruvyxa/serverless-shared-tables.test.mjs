@@ -17,10 +17,12 @@ import path from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { isStaticAssetPath } from '../../../packages/ruvyxa/runtime/static-paths.mjs'
+
 const workspaceRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)))
 const handlerPath = path.join(workspaceRoot, 'packages/ruvyxa/runtime/serverless-handler.mjs')
 
-const { DEFAULT_SECURITY_HEADERS, isStaticAssetPath, createHandler } = await import(
+const { DEFAULT_SECURITY_HEADERS, createHandler } = await import(
   `file://${handlerPath.replaceAll('\\', '/')}`
 )
 const { platformDocumentStoreSource } = await import(
@@ -33,6 +35,10 @@ const { standaloneServerSource } = await import(
 )
 
 const handlerSource = readFileSync(handlerPath, 'utf8')
+const staticPathsSource = readFileSync(
+  path.join(workspaceRoot, 'packages/ruvyxa/runtime/static-paths.mjs'),
+  'utf8',
+)
 
 function fixture(name) {
   return JSON.parse(readFileSync(path.join(workspaceRoot, 'tests/fixtures', name), 'utf8'))
@@ -55,10 +61,10 @@ describe('serverless handler static asset table', () => {
     // Behaviour alone cannot see an extra entry — there is no candidate to
     // probe with — so the declared set is read from the source, the same way
     // the client bootstrap contract reads its Rust mirror.
-    const declared = handlerSource.match(
+    const declared = staticPathsSource.match(
       /const STATIC_ASSET_EXTENSIONS = new Set\(\[([\s\S]*?)\]\)/,
     )
-    assert.ok(declared, 'STATIC_ASSET_EXTENSIONS not found in serverless-handler.mjs')
+    assert.ok(declared, 'STATIC_ASSET_EXTENSIONS not found in static-paths.mjs')
     const entries = [...declared[1].matchAll(/'([^']+)'/g)].map((match) => match[1])
 
     assert.deepEqual(

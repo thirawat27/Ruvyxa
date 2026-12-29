@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, it } from 'node:test'
@@ -25,8 +25,9 @@ describe('generated standalone server', () => {
    * failure surfaces at deploy time on the user's machine, not here, so the
    * emitted program is parsed as the program it will actually be.
    */
-  it('emits syntactically valid JavaScript for every runtime', () => {
+  it('emits syntactically valid JavaScript for every runtime', (t) => {
     const directory = mkdtempSync(path.join(tmpdir(), 'ruvyxa-standalone-'))
+    t.after(() => rmSync(directory, { recursive: true, force: true }))
     for (const runtime of ['node', 'bun', 'deno'] as const) {
       const file = path.join(directory, `${runtime}.mjs`)
       writeFileSync(file, standaloneServerSource({ runtime, runtimePolicy: {} }), 'utf8')

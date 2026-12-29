@@ -46,7 +46,7 @@ describe('deno', () => {
     const source = server && 'handlerSource' in server ? String(server.handlerSource) : ''
     assert.match(source, /Deno\.serve\(/)
     assert.doesNotMatch(source, /from 'node:http'/)
-    assert.match(source, /isAssetPath\(url\.pathname\)/)
+    assert.match(source, /publicFile\(request, pathname, exact\)/)
     assert.match(source, /public, max-age=3600, must-revalidate/)
     // The handler's response is returned as it is, so a streamed render still
     // streams and nothing is buffered on the way out.

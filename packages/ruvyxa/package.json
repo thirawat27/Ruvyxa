@@ -29,6 +29,7 @@
     "runtime/glob.mjs",
     "runtime/order.mjs",
     "runtime/origin-policy.mjs",
+    "runtime/static-paths.mjs",
     "runtime/package-exports.mjs",
     "runtime/paths.mjs",
     "runtime/project-worker.mjs",

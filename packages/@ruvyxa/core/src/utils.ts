@@ -6,7 +6,7 @@ import type { BuildContext } from './types.js'
  * Restricted to images, fonts, media, and emitted web assets: none of these is
  * a plausible value for a dynamic route parameter, so a host rule keyed on
  * them cannot swallow a real page. Kept in sync with `STATIC_ASSET_EXTENSIONS`
- * in `packages/ruvyxa/runtime/serverless-handler.mjs` and
+ * in `packages/ruvyxa/runtime/static-paths.mjs` and
  * `crates/ruvyxa_dev_server/src/static_assets.rs`.
  */
 export const STATIC_ASSET_EXTENSIONS = [

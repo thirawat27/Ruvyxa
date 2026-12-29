@@ -1,15 +1,10 @@
 import {
-  CLIENT_BUNDLE_PREFIX,
   DEFAULT_SECURITY_HEADERS,
-  FALLBACK_CONTENT_TYPE,
-  IMMUTABLE_CACHE_CONTROL,
-  PUBLIC_ASSET_CACHE_CONTROL,
-  STATIC_ASSET_EXTENSIONS,
-  STATIC_CONTENT_TYPES,
   documentCacheOptionsSource,
   isrTemporaryCacheDirSource,
   platformDocumentStoreSource,
 } from './utils.js'
+import { publishedFilesSource } from './standalone-files.js'
 
 /**
  * A runtime the standalone server can be emitted for.
@@ -123,7 +118,8 @@ try {
 `
     : ''
 
-  return `import { clientAddress, createHandler, logRecord, parseByteRange, parseTrustedProxies, prerenderRelativePath } from './serverless-handler.mjs';
+  return `import { clientAddress, createHandler, logRecord, parseTrustedProxies, prerenderRelativePath } from './serverless-handler.mjs';
+import { parseByteRange } from './static-paths.mjs';
 import { projectProxy, documentCacheHandler, loadActionModule, loadRouteModule } from './route-modules.mjs';
 // The controller the render worker pool already runs on, reused rather than
 // rewritten: bounded FIFO admission is one decision, and two implementations of
@@ -272,157 +268,13 @@ function attributeToPeer(headers, peer) {
   return stated;
 }
 
-// Serialized from STATIC_CONTENT_TYPES so this server and the Rust one answer
-// from the same table; see tests/fixtures/static-asset-conformance.json.
-const MIME_TYPES = ${JSON.stringify(STATIC_CONTENT_TYPES)};
-
-/**
- * The name a file answers to, so two spellings of one file count once.
- *
- * \`resolve_public_asset\` compares canonicalized paths for the same reason: on a
- * case-insensitive file system \`logo.png\` and \`logo.PNG\` name one file, and an
- * ambiguity check that counted them twice would refuse a project that only has
- * one image. Used as a key and never as a path to open, so a symlink cannot
- * widen what this server is willing to serve.
- */
-function realFilePath(candidate) {
-  try {
-    return typeof realpathSync.native === 'function'
-      ? realpathSync.native(candidate)
-      : realpathSync(candidate);
-  } catch {
-    return candidate;
-  }
-}
-
-// A request path to a file inside publicDir, or null. A separator or \`..\` that
-// only appears once decoded would name another path than the proxy was asked about.
-function resolveStaticFile(pathname) {
-  let segments;
-  try {
-    segments = pathname.split('/').map(decodeURIComponent);
-  } catch {
-    return null;
-  }
-  const decoded = segments.join('/');
-  if (segments.some((part) => /^\\.\\.?$|[\\\\/\\0]/.test(part))) return null;
-  const resolved = path.resolve(publicDir, decoded.replace(/^\\/+/, ''));
-  if (resolved !== publicDir && !resolved.startsWith(publicDir + path.sep)) return null;
-  const candidates = decoded.endsWith('/')
-    ? [path.join(resolved, 'index.html')]
-    : [resolved, path.join(resolved, 'index.html'), resolved + '.html'];
-  // Mirror the Rust server's resolve_public_asset: a PNG/JPEG URL still
-  // resolves when the build published only the WebP output
-  // (image.keepOriginal: false), so the same markup works under \`ruvyxa start\`
-  // and under this standalone server.
-  if (/\\.(?:png|jpe?g)$/i.test(resolved)) {
-    candidates.push(resolved.replace(/\\.(?:png|jpe?g)$/i, '.webp'));
-  }
-  // And the other direction, which \`resolve_public_asset\` mirrors and this
-  // server did not. \`<Image>\` rewrites every source to \`webpUrl(src)\`
-  // unconditionally — it has no access to \`image.optimize\` — and
-  // \`image.optimize: false\` publishes the source untouched with no \`.webp\`
-  // beside it. Without this, every \`<Image>\` on the page 404s on every
-  // self-hosted deployment of such a project, invisibly, because \`ruvyxa dev\`
-  // and \`ruvyxa start\` both resolve it. The same applies to any source the
-  // optimizer skipped.
-  //
-  // Exactly one source may answer, which is the Rust guard's rule: \`logo.png\`
-  // and \`logo.jpg\` beside each other is the collision the build refuses, and a
-  // first-hit loop would resolve it by array order and make the two hosts
-  // disagree about the same publish directory. Upper-case spellings are
-  // candidates because a case-sensitive file system stores \`hero.PNG\` under
-  // that name, and are counted once because a case-insensitive one does not.
-  if (/\\.webp$/i.test(resolved)) {
-    const sources = new Map();
-    for (const extension of ['png', 'jpg', 'jpeg', 'PNG', 'JPG', 'JPEG']) {
-      const candidate = resolved.replace(/\\.webp$/i, '.' + extension);
-      try {
-        if (statSync(candidate).isFile()) sources.set(realFilePath(candidate), candidate);
-      } catch {
-        // no source published under that extension
-      }
-    }
-    if (sources.size === 1) candidates.push(...sources.values());
-  }
-  for (const candidate of candidates) {
-    try {
-      const stats = statSync(candidate);
-      if (stats.isFile()) return { file: candidate, size: stats.size, modified: stats.mtimeMs };
-    } catch {
-      // try the next candidate
-    }
-  }
-  return null;
-}
-
-/**
- * The validator a revalidation of this file is answered against.
- *
- * Without one, \`cache-control: public, max-age=3600, must-revalidate\` on a
- * public asset is a promise this server cannot keep: the browser comes back
- * after the hour with nothing to ask about, so every image, font, and video is
- * re-sent in full. \`ruvyxa start\` has always answered the same file with an
- * ETag and a 304, so a project got smaller responses from the development
- * command than from its own production build.
- *
- * Weak, and from size and mtime rather than a content hash, for two reasons.
- * The same file is served identity or gzipped depending on what the client
- * accepts, and those are equivalent representations rather than byte-identical
- * ones — which is what a weak validator states. And this server has no
- * fingerprint index in front of it, so hashing a file to decide whether to send
- * it is exactly the work a 304 exists to avoid.
- */
-function fileValidator(hit) {
-  const modified = Math.floor(hit.modified / 1000);
-  return {
-    etag: 'W/"' + hit.size.toString(16) + '-' + modified.toString(16) + '"',
-    lastModified: new Date(modified * 1000).toUTCString(),
-    modified,
-  };
-}
-
-/**
- * Whether \`if-none-match\` names the version the client already holds.
- *
- * Compared weakly, which is what a revalidation asks for: a \`W/\` prefix on
- * either side is ignored rather than making the comparison fail, and \`*\`
- * matches any existing representation.
- */
-function matchesEtag(header, etag) {
-  const value = String(header ?? '').trim();
-  if (value === '') return false;
-  if (value === '*') return true;
-  const bare = (candidate) => candidate.trim().replace(/^W\\//, '');
-  return value.split(',').some((candidate) => bare(candidate) === bare(etag));
-}
-
-/** Whether \`if-modified-since\` already covers this file's modification time. */
-function notModifiedSince(header, modified) {
-  if (typeof header !== 'string' || header.trim() === '') return false;
-  const since = Date.parse(header);
-  // Seconds, because that is the resolution the header carries: comparing a
-  // millisecond mtime against a second-resolution date makes every file look
-  // newer than the copy the client just received.
-  return Number.isFinite(since) && modified <= Math.floor(since / 1000);
-}
-
-const ASSET_EXTENSIONS = new Set(${JSON.stringify(STATIC_ASSET_EXTENSIONS)});
+${publishedFilesSource()}
 const DEFAULT_SECURITY_HEADERS = ${JSON.stringify(DEFAULT_SECURITY_HEADERS)};
 
 // \`security.headers: false\` turns these off in \`ruvyxa start\`; this server has
 // to agree, or the same project answers with different headers depending on
 // which one is serving it.
 const SECURITY_HEADERS_ENABLED = runtimePolicy.security?.headers !== false;
-
-// True when the last path segment names a static asset file. Matches
-// isStaticAssetPath in serverless-handler.mjs.
-function isAssetPath(pathname) {
-  const segment = pathname.slice(pathname.lastIndexOf('/') + 1);
-  const dot = segment.lastIndexOf('.');
-  if (dot <= 0 || dot === segment.length - 1) return false;
-  return ASSET_EXTENSIONS.has(segment.slice(dot + 1).toLowerCase());
-}
 
 // Response compression, which \`ruvyxa dev\` and \`ruvyxa start\` have always
 // done and this server did not: a self-hosted deployment sent every document
@@ -566,121 +418,6 @@ function withVaryAcceptEncoding(existing) {
     return present.join(', ');
   }
   return [...present, 'accept-encoding'].join(', ');
-}
-
-/**
- * Everything about serving one file except the sending of it.
- *
- * Status, every header, and which bytes are wanted, in one object. Reading
- * those bytes is the one part that is a runtime API rather than a decision, so
- * it is the one part a transport below is allowed to answer differently: a
- * second copy of this function is how two runtimes end up disagreeing about a
- * cache lifetime or a content type without anyone noticing.
- *
- * Returns null when no file matches, which is the caller's signal to fall
- * through to routing.
- */
-function staticResponsePlan(pathname, rangeHeader, conditional = {}) {
-  const hit = resolveStaticFile(pathname);
-  if (!hit) return null;
-
-  const validator = fileValidator(hit);
-  const cacheControl = pathname.startsWith(${JSON.stringify(CLIENT_BUNDLE_PREFIX)})
-    ? ${JSON.stringify(IMMUTABLE_CACHE_CONTROL)}
-    : ${JSON.stringify(PUBLIC_ASSET_CACHE_CONTROL)};
-
-  // A revalidation is answered before the range is parsed and before the file
-  // is opened: a 304 carries no body, so nothing below it has any work to do.
-  // \`if-none-match\` wins over \`if-modified-since\` when both are present, which
-  // is what RFC 9110 asks of a server that understands both.
-  const noneMatch = conditional.ifNoneMatch;
-  const fresh =
-    typeof noneMatch === 'string' && noneMatch.trim() !== ''
-      ? matchesEtag(noneMatch, validator.etag)
-      : notModifiedSince(conditional.ifModifiedSince, validator.modified);
-  if (fresh) {
-    return {
-      // No \`content-length\`: it describes the body a 200 would have carried,
-      // and declaring it beside an empty one is a framing error the client
-      // reads as a truncated response.
-      status: 304,
-      headers: {
-        etag: validator.etag,
-        'last-modified': validator.lastModified,
-        'cache-control': cacheControl,
-      },
-      file: hit.file,
-      partial: null,
-    };
-  }
-
-  // Ranges, decided by the same table the Rust server answers. This host and
-  // \`ruvyxa start\` serve the same public/ directory, so a video that scrubs
-  // under one has to scrub under the other.
-  // \`if-range\` makes the range conditional on the client still holding the
-  // representation it is continuing. Without it a resumed download assembled
-  // bytes from two different versions of the file into one corrupt result --
-  // and this server sends both an entity tag and a \`last-modified\`, so clients
-  // do send it. A mismatch is not an error: the whole file is the correct
-  // answer, and it is how the client learns the file changed underneath it.
-  // Same rule as \`requested_range\` on the native host, which serves the same
-  // public/ directory.
-  const ifRange = String(conditional.ifRange ?? '').trim();
-  const rangeStillApplies =
-    ifRange === ''
-      ? true
-      : ifRange.startsWith('"') || ifRange.startsWith('W/')
-        ? ifRange.replace(/^W\\//, '') === validator.etag.replace(/^W\\//, '')
-        : Date.parse(ifRange) === validator.modified * 1000;
-  const range = rangeStillApplies
-    ? parseByteRange(rangeHeader ?? '', hit.size)
-    : { kind: 'whole' };
-  if (range.kind === 'unsatisfiable') {
-    return {
-      status: 416,
-      headers: { 'accept-ranges': 'bytes', 'content-range': 'bytes */' + hit.size },
-      file: hit.file,
-      partial: null,
-    };
-  }
-  const partial = range.kind === 'partial' ? { start: range.start, end: range.end } : null;
-
-  // Keyed without the leading dot, and lowercased because a file system hands
-  // back \`hero.PNG\` exactly as it was written.
-  const contentType =
-    MIME_TYPES[path.extname(hit.file).slice(1).toLowerCase()] ??
-    ${JSON.stringify(FALLBACK_CONTENT_TYPE)};
-  const headers = {
-    'content-type': contentType,
-    'accept-ranges': 'bytes',
-    'content-length': String(partial ? partial.end - partial.start + 1 : hit.size),
-    // Same cache policy the Rust server applies to the same files: hashed
-    // bundles are immutable, everything else from public/ revalidates hourly
-    // instead of on every navigation.
-    'cache-control': cacheControl,
-    // What that revalidation is answered against, on the 200 as well as the
-    // 206: a client that resumes a download compares the two.
-    etag: validator.etag,
-    'last-modified': validator.lastModified,
-  };
-  if (partial) {
-    headers['content-range'] = 'bytes ' + partial.start + '-' + partial.end + '/' + hit.size;
-  }
-  // Declared for every compressible file, not only the ones actually
-  // compressed: a shared cache that stored one client's gzip copy without this
-  // would hand it to the next client whether or not that client can read it.
-  if (isCompressibleType(contentType, cacheControl)) headers['vary'] = 'accept-encoding';
-  return {
-    status: partial ? 206 : 200,
-    headers,
-    file: hit.file,
-    partial,
-    // A range was asked for and refused, because \`if-range\` named a version
-    // this is no longer serving. Recorded rather than inferred downstream:
-    // the Bun transport has to know, for the reason written above
-    // \`openStaticBody\` there.
-    declinedRange: !rangeStillApplies && String(rangeHeader ?? '').trim() !== '',
-  };
 }
 
 const port = Number(process.env.PORT || 3000);
@@ -996,12 +733,15 @@ function overloaded(reason) {
  * subscribers. What is being bounded is the render, which is the part that
  * competes for the CPU.
  *
- * Only the handler is admitted. A static file is answered before this and stays
- * answered under load, so a page that is failing does not take its own
- * stylesheet down with it.
+ * Only a render is admitted. A request for a published file goes through the
+ * handler, which may refuse or redirect it, but takes no slot and stays answered
+ * under load, so a page that is failing does not take its own stylesheet down
+ * with it.
  */
-async function handleAdmitted(buildRequest, pathname) {
-  if (!admission) return handleWithTimeout(await buildRequest());
+async function handleAdmitted(buildRequest, pathname, isRead, files) {
+  if (!admission || (isRead && namesPublishedFile(pathname))) {
+    return handleWithTimeout(await buildRequest(), files);
+  }
   const admitted = await admission.acquire();
   if (!admitted) {
     // Either the queue is full or the server is draining. Both mean the same
@@ -1013,7 +753,7 @@ async function handleAdmitted(buildRequest, pathname) {
     );
   }
   try {
-    return await handleWithTimeout(await buildRequest());
+    return await handleWithTimeout(await buildRequest(), files);
   } finally {
     admission.release();
   }
@@ -1021,8 +761,8 @@ async function handleAdmitted(buildRequest, pathname) {
 
 const RENDER_TIMED_OUT = Symbol('ruvyxa.renderTimedOut');
 
-async function handleWithTimeout(request) {
-  if (RENDER_TIMEOUT_MS === 0) return handler(request);
+async function handleWithTimeout(request, files) {
+  if (RENDER_TIMEOUT_MS === 0) return handler(request, files);
 
   let expire;
   const deadline = new Promise((resolve) => {
@@ -1031,7 +771,7 @@ async function handleWithTimeout(request) {
   // A rejection is carried rather than thrown, so that losing the race cannot
   // leave it unhandled: the request that would have caught it has already been
   // answered by the time it arrives.
-  const rendered = handler(request).then(
+  const rendered = handler(request, files).then(
     (response) => ({ response }),
     (error) => ({ error }),
   );
@@ -1141,9 +881,17 @@ const REQUEST_BODY_LIMIT = Math.max(
   RSC_ACTION_BODY_LIMIT,
 );
 
-function sendStatic(req, res, plan) {
+function setResponseHeaders(res, headers) {
+  for (const [name, value] of headers.entries()) {
+    if (name !== 'set-cookie') res.setHeader(name, value);
+  }
+  const setCookies = headers.getSetCookie?.() ?? [];
+  if (setCookies.length > 0) res.setHeader('set-cookie', setCookies);
+}
+
+function sendStatic(req, res, plan, headers = new Headers(plan.headers)) {
   res.statusCode = plan.status;
-  for (const [name, value] of Object.entries(plan.headers)) res.setHeader(name, value);
+  setResponseHeaders(res, headers);
   if (plan.status === 416 || plan.status === 304 || req.method === 'HEAD') {
     res.end();
     return;
@@ -1151,10 +899,10 @@ function sendStatic(req, res, plan) {
   const encoding = compressionFor(
     plan.status,
     req.method,
-    plan.headers['content-type'],
-    contentLengthOf(plan.headers['content-length']),
-    null,
-    plan.headers['cache-control'],
+    headers.get('content-type'),
+    contentLengthOf(headers.get('content-length')),
+    headers.get('content-encoding'),
+    headers.get('cache-control'),
     req.headers['accept-encoding'],
   );
   if (encoding) {
@@ -1340,22 +1088,6 @@ const server = createServer(async (req, res) => {
       }
     }
 
-    // Hashed client bundles and asset-shaped paths are served before routing,
-    // the order the Rust server uses. Page-shaped paths go through the handler
-    // first so ISR revalidation and dynamic routes keep working; unmatched
-    // paths fall back to static files.
-    if (isRead && (url.pathname.startsWith('/__ruvyxa/') || isAssetPath(url.pathname))) {
-      const plan = staticResponsePlan(url.pathname, req.headers.range, {
-        ifNoneMatch: req.headers['if-none-match'],
-        ifModifiedSince: req.headers['if-modified-since'],
-        ifRange: req.headers['if-range'],
-      });
-      if (plan) {
-        sendStatic(req, res, plan);
-        return;
-      }
-    }
-
     // The trust decision is made here, where the peer exists: the headers an
     // untrusted peer wrote are dropped rather than weighed, and the peer itself
     // is what the handler is told — see \`attributeToPeer\`. \`node:http\` has
@@ -1364,6 +1096,11 @@ const server = createServer(async (req, res) => {
     const headers = new Headers();
     for (const [key, value] of Object.entries(req.headers)) {
       if (value) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
+    }
+    const clientFile = isRead ? clientFilePlan(url.pathname, headers) : null;
+    if (clientFile) {
+      sendStatic(req, res, clientFile);
+      return;
     }
     attributeToPeer(headers, req.socket?.remoteAddress);
     // The body is read *before* a render slot is asked for. It used to be read
@@ -1391,30 +1128,20 @@ const server = createServer(async (req, res) => {
         bodyReads -= 1;
       }
     }
+    const files = publishedFiles();
     const response = await handleAdmitted(
       async () => new Request(url.toString(), requestInit),
       url.pathname,
+      isRead,
+      files,
     );
-
-    if (response.status === 404 && isRead) {
-      const plan = staticResponsePlan(url.pathname, req.headers.range, {
-        ifNoneMatch: req.headers['if-none-match'],
-        ifModifiedSince: req.headers['if-modified-since'],
-        ifRange: req.headers['if-range'],
-      });
-      if (plan) {
-        sendStatic(req, res, plan);
-        return;
-      }
+    if (files.plan) {
+      sendStatic(req, res, files.plan, response.headers);
+      return;
     }
 
     res.statusCode = response.status;
-    for (const [key, value] of response.headers.entries()) {
-      if (key === 'set-cookie') continue;
-      res.setHeader(key, value);
-    }
-    const setCookies = response.headers.getSetCookie?.() ?? [];
-    if (setCookies.length > 0) res.setHeader('set-cookie', setCookies);
+    setResponseHeaders(res, response.headers);
 
     const contentType = response.headers.get('content-type');
     const cacheControl = response.headers.get('cache-control');
@@ -1812,8 +1539,7 @@ function withSecurityHeaders(response) {
   });
 }
 
-async function staticResponse(plan, method) {
-  const headers = new Headers(plan.headers);
+async function staticResponse(plan, method, headers = new Headers(plan.headers)) {
   if (SECURITY_HEADERS_ENABLED) {
     // Added only where the plan is silent, which is what \`applySecurityHeaders\`
     // does on the Node transport and what \`apply_security_headers\` does on the
@@ -1937,18 +1663,8 @@ async function handleRequest(request, connection) {
     if (metrics) return withSecurityHeaders(metrics);
   }
 
-  // Hashed client bundles and asset-shaped paths are served before routing,
-  // the order the Rust server uses. Page-shaped paths go through the handler
-  // first so ISR revalidation and dynamic routes keep working; unmatched
-  // paths fall back to static files.
-  if (isRead && (url.pathname.startsWith('/__ruvyxa/') || isAssetPath(url.pathname))) {
-    const plan = staticResponsePlan(url.pathname, request.headers.get('range'), {
-      ifNoneMatch: request.headers.get('if-none-match'),
-      ifModifiedSince: request.headers.get('if-modified-since'),
-      ifRange: request.headers.get('if-range'),
-    });
-    if (plan) return withCompression(await staticResponse(plan, request.method), request);
-  }
+  const clientFile = isRead ? clientFilePlan(url.pathname, request.headers) : null;
+  if (clientFile) return withCompression(await staticResponse(clientFile, request.method), request);
 
   // The request goes to the handler as it arrived, attributed to its peer
   // rather than to a forwarded identity nothing in front of this server
@@ -1956,18 +1672,16 @@ async function handleRequest(request, connection) {
   // check reads \`content-length\` and answers 413 before a body is consumed,
   // so there is nothing for this transport to buffer or bound — the Node one
   // buffers only because \`node:http\` gave it a stream and not a \`Request\`.
+  const files = publishedFiles();
   const response = await handleAdmitted(
     () => admissibleRequest(request, peerAddress(request, connection)),
     url.pathname,
+    isRead,
+    files,
   );
-
-  if (response.status === 404 && isRead) {
-    const plan = staticResponsePlan(url.pathname, request.headers.get('range'), {
-      ifNoneMatch: request.headers.get('if-none-match'),
-      ifModifiedSince: request.headers.get('if-modified-since'),
-      ifRange: request.headers.get('if-range'),
-    });
-    if (plan) return withCompression(await staticResponse(plan, request.method), request);
+  if (files.plan) {
+    const headers = new Headers(response.headers);
+    return withCompression(await staticResponse(files.plan, request.method, headers), request);
   }
   return withCompression(withSecurityHeaders(response), request);
 }

@@ -9,7 +9,7 @@ import {
   STATIC_CONTENT_TYPES,
 } from '../../../packages/@ruvyxa/core/dist/utils.js'
 const standaloneServerText = readFileSync(
-  repoPath('packages/@ruvyxa/core/src/standalone-server.ts'),
+  repoPath('packages/@ruvyxa/core/src/standalone-files.ts'),
   'utf8',
 )
 

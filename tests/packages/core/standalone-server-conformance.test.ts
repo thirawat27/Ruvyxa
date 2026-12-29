@@ -60,6 +60,21 @@ function connectionFrom(peer: string) {
 }
 
 /**
+ * Every staged directory, removed when this file's process ends: the servers
+ * reading from them belong to suites that finish at different times.
+ */
+const stagedDeployments: string[] = []
+process.on('exit', () => {
+  for (const root of stagedDeployments) {
+    try {
+      rmSync(root, { recursive: true, force: true })
+    } catch {
+      // A server a failed test left running still holds it open on Windows.
+    }
+  }
+})
+
+/**
  * Stage the directory an adapter's `function` artifact produces.
  *
  * The real `serverless-handler.mjs` and the modules it imports are copied in,
@@ -76,14 +91,19 @@ function stageDeployment(
     hangingRoute = false,
     trustedProxyIps,
     rewrites,
+    policy,
+    proxySource = 'export const projectProxy = undefined',
   }: {
     apiLimit?: number
     hangingRoute?: boolean
     trustedProxyIps?: string[]
     rewrites?: { beforeFiles: { source: string; destination: string }[] }
+    policy?: Record<string, unknown>
+    proxySource?: string
   } = {},
 ): string {
   const root = mkdtempSync(path.join(tmpdir(), `ruvyxa-standalone-${runtime}-`))
+  stagedDeployments.push(root)
   const server = path.join(root, 'server')
   const publicDir = path.join(root, 'public')
   mkdirSync(server, { recursive: true })
@@ -97,7 +117,7 @@ function stageDeployment(
   if (!securityHeaders) security.headers = false
   if (trustedProxyIps) security.trustedProxyIps = trustedProxyIps
   if (apiLimit !== undefined) security.apiLimit = apiLimit
-  const runtimePolicy: Record<string, unknown> = {}
+  const runtimePolicy: Record<string, unknown> = { ...policy }
   if (Object.keys(security).length > 0) runtimePolicy.security = security
   if (rewrites) runtimePolicy.rewrites = rewrites
   writeFileSync(
@@ -125,6 +145,8 @@ function stageDeployment(
           // The URL the handler was handed, which is what `request.url` and
           // every origin derived from it are built from.
           { id: 'url', path: '/url', kind: 'api', file: 'url.ts' },
+          // Two chunks, seconds apart, in a compressible type.
+          { id: 'slow', path: '/slow', kind: 'api', file: 'slow.ts' },
         ],
       }) +
       '\n',
@@ -157,6 +179,22 @@ function stageDeployment(
       '        ),',
       '    }',
       '  }',
+      '  if (routeId === "slow") {',
+      '    return {',
+      '      GET: () =>',
+      '        new Response(',
+      '          new ReadableStream({',
+      '            async start(controller) {',
+      '              controller.enqueue(new TextEncoder().encode("<p>first</p>"))',
+      '              await new Promise((resolve) => setTimeout(resolve, 3000))',
+      '              controller.enqueue(new TextEncoder().encode("<p>last</p>"))',
+      '              controller.close()',
+      '            },',
+      '          }),',
+      "          { headers: { 'content-type': 'text/html; charset=utf-8' } },",
+      '        ),',
+      '    }',
+      '  }',
       '  if (routeId === "url") {',
       '    return { GET: ({ request }) => new Response(request.url) }',
       '  }',
@@ -181,7 +219,7 @@ function stageDeployment(
           '    `<!doctype html><title>${routeId}</title><p>${pathname}</p>` }',
       '}',
       'export async function loadActionModule() { return {} }',
-      'export const projectProxy = undefined',
+      proxySource,
       'export const documentCacheHandler = null',
       '',
     ].join('\n'),
@@ -2177,4 +2215,110 @@ describe('generated standalone server forwarded identity', () => {
       )
     }
   })
+})
+
+/**
+ * A file under `public/` goes through the same pipeline as a page.
+ *
+ * It used to be sent before the handler ran, so a `proxy.handler` guarding
+ * `/private/*` never saw the image inside it, and `headers()` and `redirects()`
+ * did not apply to files at all.
+ */
+describe('published files and the request pipeline', () => {
+  for (const runtime of runtimes) {
+    const launcher = executables[runtime]
+    describe(runtime, () => {
+      const server = stageDeployment(runtime, true, {
+        proxySource: `export const projectProxy = {
+  handler: (request) => {
+    const url = new URL(request.url)
+    if (url.pathname.startsWith('/private/')) return new Response('denied', { status: 401 })
+    if (url.pathname === '/hidden.html') return new Response('gone', { status: 404 })
+    if (url.pathname === '/moved.png') return new Request(new URL('/logo.png', url), request)
+  },
+}`,
+        policy: {
+          headers: [{ source: '/:file*', headers: [{ key: 'x-rule', value: ':file*' }] }],
+          redirects: [{ source: '/old.png', destination: '/logo.png', permanent: false }],
+          rewrites: { fallback: [{ source: '/:page(fallback|other)', destination: '/url' }] },
+          middleware: {
+            builtin: { cors: { origins: ['https://a.example'], methods: ['GET'] } },
+          },
+        },
+      })
+      const publicDir = path.join(server, '..', 'public')
+      mkdirSync(path.join(publicDir, 'private'), { recursive: true })
+      writeFileSync(path.join(publicDir, 'private', 'plan.png'), 'members only')
+      writeFileSync(path.join(publicDir, 'hidden.html'), 'hidden page')
+      writeFileSync(path.join(publicDir, 'old.png'), 'old')
+      let started: { client: Client; stop: () => void | Promise<void> } | undefined
+      let request: Client
+      const ready = (async () => {
+        started = launcher
+          ? await startProcessServer(launcher.executable, launcher.args, server)
+          : await startFetchServer(server)
+        request = started.client
+      })()
+      after(() => started?.stop())
+
+      it('asks the proxy before sending a file', async () => {
+        await ready
+        const refused = await request('/private/plan.png')
+        assert.equal(refused.status, 401)
+        assert.equal(await refused.text(), 'denied')
+      })
+
+      it('does not serve a page the proxy answered with 404', async () => {
+        await ready
+        const hidden = await request('/hidden.html')
+        assert.equal(hidden.status, 404)
+        assert.equal(await hidden.text(), 'gone')
+      })
+
+      it('serves the file a proxy rewrote to', async () => {
+        await ready
+        const moved = await request('/moved.png')
+        assert.equal(moved.status, 200)
+        assert.equal(await moved.text(), 'not-really-a-png')
+      })
+
+      it('finds a published page before a fallback rewrite', async () => {
+        await ready
+        const page = await request('/fallback')
+        assert.match(await page.text(), /<title>fallback<\/title>/)
+        const other = await request('/other')
+        assert.match(await other.text(), /\/url\?page=other$/)
+      })
+
+      it('applies redirects and header rules to a file', async () => {
+        await ready
+        const redirected = await request('/old.png', { redirect: 'manual' })
+        assert.equal(redirected.status, 307)
+        const file = await request('/logo.png', { headers: { origin: 'https://a.example' } })
+        assert.equal(file.headers.get('x-rule'), 'logo.png')
+        assert.equal(file.headers.get('access-control-allow-origin'), 'https://a.example')
+        assert.equal(file.headers.get('x-ruvyxa-file'), null)
+        assert.equal(await file.text(), 'not-really-a-png')
+      })
+
+      it('still answers ranges and revalidations through the pipeline', async () => {
+        await ready
+        const range = await request('/clip.mp4', { headers: { range: 'bytes=2-5' } })
+        assert.equal(range.status, 206)
+        assert.equal(await range.text(), '2345')
+        const etag = range.headers.get('etag') ?? ''
+        const again = await request('/clip.mp4', { headers: { 'if-none-match': etag } })
+        assert.equal(again.status, 304)
+        const head = await request('/clip.mp4', { method: 'HEAD' })
+        assert.equal(head.headers.get('content-length'), '10')
+      })
+
+      it('answers a non-Latin path whose value lands in a header', async () => {
+        await ready
+        const page = await request('/%E0%B8%81.png')
+        assert.equal(page.status, 404)
+        assert.equal(page.headers.get('x-rule'), '%E0%B8%81.png')
+      })
+    })
+  }
 })

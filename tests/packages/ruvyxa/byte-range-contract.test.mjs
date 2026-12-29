@@ -4,7 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 
-import { parseByteRange } from '../../../packages/ruvyxa/runtime/serverless-handler.mjs'
+import { parseByteRange } from '../../../packages/ruvyxa/runtime/static-paths.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const fixture = JSON.parse(
