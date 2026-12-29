@@ -414,6 +414,8 @@ function createRouter(): RouterInstance {
   // Guards against a slow first navigation overwriting a faster later one.
   let navigationId = 0
   let navigationAbort: AbortController | null = null
+  // The payload request a refresh of a server-components route is waiting on.
+  let refreshing: AbortController | null = null
   const flightCache = new Map<string, FlightEntry>()
   // The payload the current navigation is waiting on. Eviction never touches it.
   let activeFlight: FlightEntry | null = null
@@ -1010,6 +1012,8 @@ function createRouter(): RouterInstance {
     const id = ++navigationId
     navigationAbort?.abort()
     navigationAbort = null
+    refreshing?.abort()
+    refreshing = null
     if (pendingNavigationId !== null) pendingNavigationId = id
 
     await ensureManifest()
@@ -1171,6 +1175,36 @@ function createRouter(): RouterInstance {
   }
 
   /**
+   * Fetch the current server-components route's payload again and render it.
+   *
+   * The page is not in the browser, so re-rendering what is here would only
+   * repeat the payload already on screen. The newest refresh wins, and an
+   * answer for a page that is no longer showing is dropped.
+   */
+  async function refreshServerComponents(): Promise<void> {
+    const from = snapshot
+    const controller = new AbortController()
+    const isCurrent = () => refreshing === controller && snapshot === from
+    refreshing?.abort()
+    refreshing = controller
+    emit()
+    try {
+      const payload = await fetchRscPayload(from.pathname, controller.signal)
+      const factory = globals.__RUVYXA_RSC_ROUTES__?.[from.route]
+      if (!isCurrent() || !factory) return
+      snapshot = { ...from }
+      globals.__RUVYXA_ROOT__?.render(factory(payload, snapshot))
+    } catch (error) {
+      if (isCurrent()) throw error
+    } finally {
+      if (refreshing === controller) {
+        refreshing = null
+        emit()
+      }
+    }
+  }
+
+  /**
    * Re-render the current route from its already-loaded bundle.
    *
    * A registry miss is reported rather than swallowed. This call used to discard
@@ -1181,6 +1215,12 @@ function createRouter(): RouterInstance {
     // A refresh is what a mutation asks for, and the cached payloads are what
     // the mutation made wrong.
     invalidate()
+    if (globals.__RUVYXA_RSC_ROUTES__?.[snapshot.route]) {
+      refreshServerComponents().catch((error: unknown) => {
+        console.error(`Ruvyxa router could not refresh "${snapshot.route}"`, error)
+      })
+      return
+    }
     if (!renderRoute(snapshot)) {
       emit()
       throw new Error(
@@ -1202,6 +1242,7 @@ function createRouter(): RouterInstance {
    * `refresh()` rather than reporting a failure the caller cannot act on.
    */
   async function retry(): Promise<void> {
+    if (globals.__RUVYXA_RSC_ROUTES__?.[snapshot.route]) return refreshServerComponents()
     const matched = match(snapshot.pathname)
     const resolved = matched ? flightKey(matched.route, snapshot.pathname) : null
     if (!matched || !resolved) {
@@ -1277,7 +1318,7 @@ function createRouter(): RouterInstance {
     getSnapshot: () => snapshot,
     retry,
     getSearch: () => search,
-    getPending: () => pendingNavigationId !== null,
+    getPending: () => pendingNavigationId !== null || refreshing !== null,
     navigate,
     prefetch,
     refresh,
