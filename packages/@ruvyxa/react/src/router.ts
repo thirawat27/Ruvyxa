@@ -992,6 +992,14 @@ function createRouter(): RouterInstance {
     return settled
   }
 
+  /** Stop waiting for whatever the page being left had asked for. */
+  function abandonRequests(): void {
+    navigationAbort?.abort()
+    navigationAbort = null
+    refreshing?.abort()
+    refreshing = null
+  }
+
   async function navigate(
     href: string,
     options: NavigateOptions & { history?: 'push' | 'replace' | 'none' } = {},
@@ -1008,10 +1016,7 @@ function createRouter(): RouterInstance {
     const historyMode = options.history ?? (options.replace ? 'replace' : 'push')
     if (jumpWithinDocument(url, historyMode, options.scroll)) return
     const id = ++navigationId
-    navigationAbort?.abort()
-    navigationAbort = null
-    refreshing?.abort()
-    refreshing = null
+    abandonRequests()
     if (pendingNavigationId !== null) pendingNavigationId = id
 
     await ensureManifest()
