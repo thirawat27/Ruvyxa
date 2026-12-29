@@ -1,6 +1,7 @@
 import type { Adapter, AdapterArtifact, AdapterOutput, BuildContext } from '@ruvyxa/core'
 import {
   DEFAULT_IMAGE_MAX_WIDTH,
+  documentCacheOptionsSource,
   clientBuildOutput,
   headersFileContents,
   nonPublishableStrategies,
@@ -122,7 +123,7 @@ function workerStrategies(kvBinding: string | null): Adapter['supports'] {
  */
 function workerHandlerSource(runtimePolicy: unknown, kvBinding: string | null): string {
   return `import { createHandler } from './serverless-handler.mjs';
-import { projectProxy, loadActionModule, loadRouteModule } from './route-modules.mjs';
+import { projectProxy, documentCacheHandler, loadActionModule, loadRouteModule } from './route-modules.mjs';
 // A JS module, not a JSON import: import attributes for JSON are not uniformly
 // available across bundlers and Worker compatibility dates.
 import manifest from './manifest.mjs';
@@ -168,6 +169,32 @@ async function optimizeImage(request, { src, width, quality }) {
   });
 }
 
+const platformReadPrerendered = async (pathname, revalidate = 60) => {
+  // A Worker has no filesystem, so the store is KV and the read is async —
+  // which is the whole reason this returned \`null\` before \`readPrerendered\`
+  // was allowed to be asynchronous.
+  if (!isrStore) return null;
+  const entry = await isrStore.getWithMetadata(isrKey(pathname), { type: 'text' });
+  if (entry == null || entry.value == null) return null;
+  const storedAt = Number(entry.metadata && entry.metadata.storedAt);
+  // An entry with no usable stamp is stale rather than fresh: serving it is
+  // still correct, and it schedules the refresh that replaces it.
+  const fresh = Number.isFinite(storedAt) && Date.now() - storedAt < revalidate * 1000;
+  return { html: entry.value, stale: !fresh };
+};
+
+const platformWritePrerendered = async (pathname, html, revalidate = 60) => {
+  if (!isrStore) return;
+  await isrStore.put(isrKey(pathname), html, {
+    metadata: { storedAt: Date.now() },
+    // Kept well past the revalidation window on purpose. Serving a stale
+    // document while refreshing behind it is what ISR *is*, so expiring the
+    // entry the moment it goes stale would turn every refresh into a blocking
+    // render — the opposite of the strategy. KV's own floor is 60 seconds.
+    expirationTtl: Math.max(60, Math.round(revalidate * STALE_RETENTION_FACTOR)),
+  });
+};
+
 const handler = createHandler({
   routes: manifest.routes,
   middleware: runtimePolicy.middleware,
@@ -182,30 +209,7 @@ const handler = createHandler({
   importAction: loadActionModule,
   proxy: projectProxy,
   security: runtimePolicy.security,
-  readPrerendered: async (pathname, revalidate = 60) => {
-    // A Worker has no filesystem, so the store is KV and the read is async —
-    // which is the whole reason this returned \`null\` before \`readPrerendered\`
-    // was allowed to be asynchronous.
-    if (!isrStore) return null;
-    const entry = await isrStore.getWithMetadata(isrKey(pathname), { type: 'text' });
-    if (entry == null || entry.value == null) return null;
-    const storedAt = Number(entry.metadata && entry.metadata.storedAt);
-    // An entry with no usable stamp is stale rather than fresh: serving it is
-    // still correct, and it schedules the refresh that replaces it.
-    const fresh = Number.isFinite(storedAt) && Date.now() - storedAt < revalidate * 1000;
-    return { html: entry.value, stale: !fresh };
-  },
-  writePrerendered: async (pathname, html, revalidate = 60) => {
-    if (!isrStore) return;
-    await isrStore.put(isrKey(pathname), html, {
-      metadata: { storedAt: Date.now() },
-      // Kept well past the revalidation window on purpose. Serving a stale
-      // document while refreshing behind it is what ISR *is*, so expiring the
-      // entry the moment it goes stale would turn every refresh into a blocking
-      // render — the opposite of the strategy. KV's own floor is 60 seconds.
-      expirationTtl: Math.max(60, Math.round(revalidate * STALE_RETENTION_FACTOR)),
-    });
-  },
+${documentCacheOptionsSource('platformReadPrerendered', 'platformWritePrerendered')}
   // The project's own not-found page, pre-rendered by the build and carried
   // inline in the manifest: an unmatched URL is answered with the page the
   // application actually wrote, on every host.

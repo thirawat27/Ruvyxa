@@ -126,6 +126,31 @@ export const documentCacheHandler = null
 `
 }
 
+/**
+ * A registry whose one route clears a tag and a key, beside a project
+ * `cache.handler` that records what it is told in `calls`.
+ */
+export function invalidatingRouteModules(): string {
+  const server = pathToFileURL(repoPath('packages/@ruvyxa/core/dist/server.js')).href
+  return `import { invalidateCache, revalidateTag } from ${JSON.stringify(server)}
+export const calls = []
+const api = {
+  POST() {
+    revalidateTag('posts')
+    invalidateCache('post:1')
+    return new Response(JSON.stringify(calls))
+  },
+}
+export async function loadRouteModule() { return api }
+export async function loadActionModule() { return null }
+export const projectProxy = undefined
+export const documentCacheHandler = {
+  revalidateTag: async (tags) => { calls.push('tag ' + tags.join()) },
+  deleteData: async (entries) => { calls.push('delete ' + entries.length) },
+}
+`
+}
+
 /** The bytes `echoRouteModules` answers `x-binary: 1` with. */
 export const ECHO_BINARY_BODY = Buffer.from([0, 128, 255, 65])
 
