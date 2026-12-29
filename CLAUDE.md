@@ -12,9 +12,8 @@ are **TypeScript**. That split is the single most important thing to hold in min
 the expensive mistakes here come from one half of a rule being changed without the other:
 
 - `crates/` — the CLI (`ruvyxa_cli`), the bundler (`ruvyxa_bundler`: TypeScript/JSX compilation,
-  resolution, linking, minification, source maps, boundary checks), the dev/production server
-  (`ruvyxa_dev_server`), route discovery (`ruvyxa_graph`), middleware (`ruvyxa_middleware`),
-  diagnostics, and the terminal UI.
+  resolution, linking, minification, source maps, boundary checks), the development server
+  (`ruvyxa_dev_server`), route discovery (`ruvyxa_graph`), diagnostics, and the terminal UI.
 - `packages/` — `ruvyxa` (the framework package, including the `runtime/*.mjs` modules the Rust CLI
   spawns or imports by path), `create-ruvyxa`, `@ruvyxa/core`, `@ruvyxa/react`, four optional
   integrations, eleven deploy adapters, and five prebuilt CLI binaries.
@@ -71,13 +70,13 @@ cargo run -p ruvyxa_cli -- test:parity --root examples/demo
 Each is explained in `AGENTS.md`; this is the index, so a session recognises the shape before
 spending an hour on it.
 
-| Shape                               | Why it bites                                                                                                                                                             |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Two module graphs**               | The Rust resolver and `runtime/compiler.mjs` both resolve imports. Teaching one a new specifier and not the other breaks SSG silently.                                   |
-| **Two request hosts**               | Axum serves `dev`; `createHandler` serves `start` and every deployed build. A feature added to one only works where it was added.                                        |
-| **One source scanner per language** | `ruvyxa_bundler::ast` in Rust, `runtime/scanner.mjs` in JavaScript. A hand-rolled second scanner has caused the same class of silent bug five times.                     |
-| **Cache identity is derived**       | No hand-maintained `CACHE_VERSION`/`-v2` stamp decides reuse. A stamp is only correct while somebody remembers it, and forgetting is silent.                             |
-| **Ordering is a contract**          | Sort order decides cache keys, fingerprints, and emitted bytes, so `localeCompare` is banned outright — it answers by the host's ICU locale.                             |
-| **Windows paths**                   | `canonicalize` returns the `\\?\` prefix; anything used as a key goes through `normalized_canonical_path`.                                                               |
-| **The linker is line-based**        | Both linkers rewrite ESM one line at a time; a multi-line export construct has broken it twice.                                                                          |
-| **Registration lists**              | A new `runtime/*.mjs` must be added to `package.json` `files`, to `WORKER_RUNTIME_FILES`, and to the standalone-copy tests, or it is missing exactly where nobody looks. |
+| Shape                               | Why it bites                                                                                                                                                                                |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Two module graphs**               | The Rust resolver and `runtime/compiler.mjs` both resolve imports. Teaching one a new specifier and not the other breaks SSG silently.                                                      |
+| **One server program**              | `dev`, `start`, and self-hosted deployments run the program `standaloneServerSource()` writes. Pages, headers, and rules belong there; Rust only compiles, watches, and passes requests on. |
+| **One source scanner per language** | `ruvyxa_bundler::ast` in Rust, `runtime/scanner.mjs` in JavaScript. A hand-rolled second scanner has caused the same class of silent bug five times.                                        |
+| **Cache identity is derived**       | No hand-maintained `CACHE_VERSION`/`-v2` stamp decides reuse. A stamp is only correct while somebody remembers it, and forgetting is silent.                                                |
+| **Ordering is a contract**          | Sort order decides cache keys, fingerprints, and emitted bytes, so `localeCompare` is banned outright — it answers by the host's ICU locale.                                                |
+| **Windows paths**                   | `canonicalize` returns the `\\?\` prefix; anything used as a key goes through `normalized_canonical_path`.                                                                                  |
+| **The linker is line-based**        | Both linkers rewrite ESM one line at a time; a multi-line export construct has broken it twice.                                                                                             |
+| **Registration lists**              | A new `runtime/*.mjs` must be added to `package.json` `files`, to `WORKER_RUNTIME_FILES`, and to the standalone-copy tests, or it is missing exactly where nobody looks.                    |

@@ -8,8 +8,8 @@
 Ruvyxa has no plugin system. Everything that used to be a plugin is one of three things: a key on
 the config object (`headers()`, `redirects()`, `rewrites()`, `proxy`, `content`), a file convention
 (`instrumentation.ts`), or a route handler under `app/` (`route.ts`). Each is declared once and
-evaluated by both request hosts — the Axum server behind `dev`, and the handler every adapter
-deploys — from one shared table, so a rule cannot apply on one host and not the other.
+evaluated by one server program, the same one behind `ruvyxa dev`, `ruvyxa start`, and every
+deployed build, so a rule cannot apply in one and not in another.
 
 ## Order of evaluation
 
@@ -24,8 +24,8 @@ For every request, in this order:
 7. Dynamic routes.
 8. `rewrites().fallback` — after everything, just before the 404.
 
-Framework endpoints under `/__ruvyxa/` are decided ahead of all of it on both hosts; no rule can
-redirect `/__ruvyxa/action`, and `proxy.handler` never sees it.
+Framework endpoints under `/__ruvyxa/` are decided ahead of all of it; no rule can redirect
+`/__ruvyxa/action`, and `proxy.handler` never sees it.
 
 ## Source patterns
 
@@ -108,9 +108,8 @@ export default config({
 ```
 
 A bare list is `afterFiles`. Parameters the destination does not use are appended to its query,
-unless the destination uses any parameter at all; the request's own query is merged. A deployed
-build fetches an `https://` destination; the native host serves internal destinations only and
-answers `502` for an external one.
+unless the destination uses any parameter at all; the request's own query is merged. An `https://`
+destination is fetched, under `ruvyxa dev` too.
 
 ## `proxy`
 
@@ -143,21 +142,18 @@ export default config({
 `handler` receives the standard `Request` and may return a `Response` to answer it, a `Request` to
 continue with — a different path is a rewrite, different headers are forwarded — or nothing to
 continue unchanged. `matcher` is a string, an array of strings, or entries with `source`, `has`, and
-`missing`; without one the handler runs on every request. The matcher is evaluated natively on both
-hosts, so on the Axum host a request the matcher does not name never crosses to the JavaScript
-process that holds the handler.
+`missing`; without one the handler runs on every request.
 
-`handler` is a function, so it is the one part of the config that stays code: the native host runs
-it in a persistent project worker (`middleware.workers` processes, `middleware.timeoutMs` per call),
-and every deployed build compiles it into the function bundle and runs it in-process. It runs as
+`handler` is a function, so it is the one part of the config that stays code. It is compiled with
+the application and runs in the server process, within the same deadline as a render. It runs as
 trusted application code with the process's full access; treat what it imports as part of the
 application. A static adapter cannot run it and refuses the build with `RUV2204`.
 
 ## Guarding route handlers
 
-Server actions reject cross-site requests on both hosts. A handler under `app/api/` does not by
-itself: it is reachable from any origin, and a `SameSite=Lax` session cookie still travels with a
-cross-site form `POST`. Close that in `proxy.handler` for the routes that mutate state:
+Server actions reject cross-site requests. A handler under `app/api/` does not by itself: it is
+reachable from any origin, and a `SameSite=Lax` session cookie still travels with a cross-site form
+`POST`. Close that in `proxy.handler` for the routes that mutate state:
 
 ```ts
 export default config({
@@ -184,14 +180,14 @@ legitimate design; that case is governed by `middleware.builtin.cors` instead.
 Anything that used to generate a file at build time is a route handler that answers the same path,
 or a config key the build already understands:
 
-| Need                                           | Where it lives now                                                                    |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `sitemap.xml`, `robots.txt`                    | `site.sitemap` and `site.robots` in the config; written by `ruvyxa build`             |
-| `/content.json`, search index, RSS, `llms.txt` | `content: true` — see [Configuration](07-configuration.md#content-artifacts)          |
-| `security.txt`, a feed, a manifest, OpenAPI    | `app/.well-known/security.txt/route.ts`, `app/feed.xml/route.ts`, and so on           |
-| A health endpoint                              | `/__ruvyxa/health` on the Axum host and the standalone server, or your own `route.ts` |
-| Required environment at startup                | `register()` in `instrumentation.ts`                                                  |
-| Import aliases                                 | `paths` in `tsconfig.json`, honoured by both compilers                                |
+| Need                                           | Where it lives now                                                           |
+| ---------------------------------------------- | ---------------------------------------------------------------------------- |
+| `sitemap.xml`, `robots.txt`                    | `site.sitemap` and `site.robots` in the config; written by `ruvyxa build`    |
+| `/content.json`, search index, RSS, `llms.txt` | `content: true` — see [Configuration](07-configuration.md#content-artifacts) |
+| `security.txt`, a feed, a manifest, OpenAPI    | `app/.well-known/security.txt/route.ts`, `app/feed.xml/route.ts`, and so on  |
+| A health endpoint                              | `/__ruvyxa/health` on every self-hosted server, or your own `route.ts`       |
+| Required environment at startup                | `register()` in `instrumentation.ts`                                         |
+| Import aliases                                 | `paths` in `tsconfig.json`, honoured by both compilers                       |
 
 ```ts
 // app/.well-known/security.txt/route.ts

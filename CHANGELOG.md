@@ -21,6 +21,11 @@
   stay.
 - **`@ruvyxa/database`:** call your ORM or driver from a server module. `requireDatabaseEnv()`
   becomes a check in `register()`. Importing the 1.x package from client code is still refused.
+- **`middleware.workers` and `middleware.timeoutMs`:** `proxy.handler` runs inside the server now,
+  so there is no separate process to size. The render deadline (`RUVYXA_RENDER_TIMEOUT`) covers it.
+  Delete both from `ruvyxa.config.ts`; the build refuses them.
+- **`RUVYXA_RENDER_CACHE_SIZE` and `RUVYXA_STREAM_ASSET_THRESHOLD_BYTES`:** the server that read
+  them is gone. Setting them does nothing.
 - **`@ruvyxa/testing`:** an action or a loader is a function a unit test calls directly, passing the
   parts of its context it cares about. The 1.x package stays on npm and does not support 2.0.
 
@@ -38,6 +43,16 @@
     instead of being read from the build.
   - `/__ruvyxa/metrics` answers under `ruvyxa start` too, and its log lines use the deployed format.
   - A build takes longer by the time it takes to compile the server, a few seconds in our examples.
+- **`ruvyxa dev` answers like production:** pages, API routes, actions, middleware, and rules are
+  answered by the same server program a deployment runs, on the runtime you chose. Rust still
+  watches, compiles, and hot-reloads. What differs:
+  - An external `https://` rewrite is fetched; it used to answer `502` in development.
+  - `instrumentation.ts` runs once, in that one process, and again after you edit it.
+  - Up to four worker processes compile browser modules instead of up to eight, which saves about
+    200 MB on an eight-core machine. `RUVYXA_WORKER_POOL_SIZE` still accepts 2 to 8.
+  - Editing `ruvyxa.config.ts` prints a line that says to restart. It never took effect without one.
+- **Invalid middleware settings fail the build:** a rate limit of zero, a malformed header name, or
+  CORS credentials with `*` used to stop only the server. `ruvyxa build` now refuses them too.
 - **`.env` on self-hosted servers:** the Node, Bun, and Deno servers read `.env.local` and `.env`
   from the directory they are started in. A variable already in the environment now wins over both
   files in every command; `ruvyxa dev` and `ruvyxa build` used to let the file win.

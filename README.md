@@ -95,12 +95,8 @@ project is in your world at all. The rest of this section is the feature catalog
   Oxc-backed minification, and source map generation in one self-contained binary.
 - **Radix-trie routing** — O(path-depth) route resolution regardless of the number of registered
   routes. Duplicate and ambiguous routes are rejected at graph validation time.
-- **Persistent JavaScript worker pool** — eliminates 100–500 ms per-request subprocess overhead for
-  SSR. Shared across requests with layout nesting and route-level hydration bundles.
-- **LRU render cache** — SSR pages and client bundles cached in-memory (capacity 1024 dev / 512
-  prod, TTL 5 min dev / 30 min prod), invalidated automatically on file change. Configurable via
-  `RUVYXA_RENDER_CACHE_SIZE` (`0` disables it; environment values are capped at 16,384). Backed by
-  `RwLock` for concurrent readers.
+- **Persistent JavaScript worker pool** — prerenders pages and compiles browser bundles without
+  starting a process for each one.
 - **Parallel production bundling** — route graphs are prepared once with bounded concurrency, then
   emitted once with shared-route modules in deterministic route order. Lightweight route plans and
   final/shared artifacts are content-validated, with each shared dependency fingerprinted once per
@@ -123,7 +119,7 @@ project is in your world at all. The rest of this section is the feature catalog
   apply the same policy under `RUVYXA_MEMORY_LIMIT_MB` (512 MiB default), skip pinned build keys,
   stop speculative warmups at the hard limit, and expose pressure/eviction counters.
 - **Config-declared request pipeline** — `headers()`, `redirects()`, `rewrites()`, and `proxy` on
-  one config object, evaluated by the native host and every deployed build from one shared table.
+  one config object, evaluated by the same server program in development and in every deployment.
   AST-based import/export extraction and CommonJS detection for npm dependencies.
 - **Gzip + Brotli compression** — all responses compressed automatically via tower-http middleware.
 - **ETag / 304 support** — static assets include BLAKE3-256-based ETags for efficient browser
@@ -257,7 +253,7 @@ project is in your world at all. The rest of this section is the feature catalog
 - **Tower-based middleware** — composable CORS, timing, logging, rate limiting, and custom headers
   via `ruvyxa.config.ts`. Route-scoped middleware targets specific path patterns.
 - **Route rules** — `headers()`, `redirects()`, and `rewrites()` with path-to-regexp sources and
-  `has`/`missing` conditions, applied in a fixed order ahead of routing on both hosts.
+  `has`/`missing` conditions, applied in a fixed order ahead of routing.
 - **`proxy`** — one handler for the paths `proxy.matcher` names: answer with a `Response`, or
   continue with a rewritten `Request`. Runs in the project worker under `ruvyxa dev`/`start` and
   in-process in every deployed build.
@@ -510,7 +506,6 @@ ruvyxa/
 │   ├── ruvyxa_image/      # image decode, resize, WebP encode
 │   ├── ruvyxa_image_wasm/ # the same codec for the deployed server
 │   ├── ruvyxa_graph/      # route discovery, validation, render strategies
-│   ├── ruvyxa_middleware/ # Tower layers, route rules, worker host
 │   ├── ruvyxa_diagnostics/# RUV#### structured errors
 │   ├── ruvyxa_tui/        # terminal layout, progress, mascot, and theme primitives
 │   └── ruvyxa_axum/       # `ruvyxa-axum` on crates.io: serve the static build from axum
@@ -613,9 +608,8 @@ export default config({
 })
 ```
 
-Built-in middleware stays native Tower code. `proxy.matcher` is compiled natively on both hosts;
-`proxy.handler` runs in the persistent project worker under `ruvyxa dev`/`start`, bounded by
-`middleware.timeoutMs`, and in-process in every deployed build.
+Built-in middleware, `proxy.matcher`, and `proxy.handler` all run in the server process, the same
+way under `ruvyxa dev`, `ruvyxa start`, and every deployed build.
 
 ---
 
@@ -792,11 +786,10 @@ clean. Timings are one machine's, not a specification; re-run them rather than q
 │                     │ source maps, boundary checks            │
 │ ruvyxa_cli          │ CLI commands, config loading, build     │
 │                     │ orchestration, production output        │
-│ ruvyxa_dev_server   │ axum server, websocket HMR, worker      │
-│                     │ pool, radix router, render cache        │
+│ ruvyxa_dev_server   │ `ruvyxa dev`: file watching, hot        │
+│                     │ reload, devtools, browser modules       │
 │ ruvyxa_image        │ image decode, resize, WebP encode; also │
 │                     │ compiled to WebAssembly for deployments │
-│ ruvyxa_middleware   │ Tower layers, route rules, worker host  │
 │ ruvyxa_graph        │ route discovery, import graph, render   │
 │                     │ strategy detection, validation          │
 │ ruvyxa_diagnostics  │ structured errors with RUV#### codes    │

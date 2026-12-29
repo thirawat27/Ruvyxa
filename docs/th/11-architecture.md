@@ -11,7 +11,6 @@ flowchart TB
   CLI[ruvyxa_cli] --> GRAPH[ruvyxa_graph]
   CLI --> BUNDLER[ruvyxa_bundler]
   CLI --> SERVER[ruvyxa_dev_server]
-  SERVER --> MW[ruvyxa_middleware]
   CLI --> DIAG[ruvyxa_diagnostics]
   CLI --> TUI[ruvyxa_tui]
   SERVER --> TUI
@@ -26,37 +25,33 @@ adapter selection และ execution ฝั่ง package `ruvyxa_graph` ค้
 rendering intent `ruvyxa_bundler` compile TypeScript/JSX, resolve/link module, split chunk, minify,
 เขียน source map, จัดการ style, cache แบบ incremental และตรวจ server/client boundary `ruvyxa_image`
 ถอดรหัส ย่อ และเข้ารหัสรูปให้ build, dev server และเซิร์ฟเวอร์ที่ deploy (ในรูป WebAssembly) `ruvyxa_dev_server`
-เป็นเซิร์ฟเวอร์ของ `ruvyxa dev` ให้ Axum serving, routing, HMR, worker pool, render cache/pipeline,
-static asset, i18n, image handling และ bridge ไปยัง project worker
+อยู่เบื้องหลัง `ruvyxa dev` ทำหน้าที่เฝ้าไฟล์ เสิร์ฟ hot reload, devtools และ browser module แล้วส่ง request
+ที่เหลือทั้งหมดไปยังโปรเซส JavaScript ที่รันโปรแกรมเซิร์ฟเวอร์ตัวเดียวกับที่ deploy จริง
 
-`ruvyxa_middleware` เป็นเจ้าของ built-in middleware configuration/stack, route-rule evaluator ที่ใช้ร่วมกัน
-และ project worker host `ruvyxa_diagnostics` เก็บ diagnostic reporting ที่ใช้ร่วมกัน ส่วน `ruvyxa_tui`
-เป็นเจ้าของ primitive สำหรับ terminal layout, progress, mascot และ theme ที่ CLI กับ command output ฝั่ง
-server ใช้ร่วมกัน JavaScript runtime ใน `packages/ruvyxa/runtime/` ทำ rendering/compiler/worker/adapter
-ณ boundary ที่ Rust เรียก TypeScript/React
+`ruvyxa_diagnostics` เก็บ diagnostic reporting ที่ใช้ร่วมกัน ส่วน `ruvyxa_tui` เป็นเจ้าของ primitive สำหรับ
+terminal layout, progress, mascot และ theme ที่ CLI กับ command output ฝั่ง server ใช้ร่วมกัน JavaScript
+runtime ใน `packages/ruvyxa/runtime/` ทำ rendering/compiler/worker/adapter ณ boundary ที่ Rust เรียก
+TypeScript/React
 
 ## Request lifecycle
 
 ```mermaid
 sequenceDiagram
   participant C as Client
-  participant S as Dev/prod server
-  participant M as Middleware/route rules
-  participant R as Router/render pipeline
-  participant W as Worker pool
-  C->>S: Request
-  S->>M: request hooks / built-ins
-  M->>R: route or Response
-  R->>W: API or React render work
-  W-->>R: Response/HTML
-  R->>M: response hooks
-  M-->>C: Response
+  participant D as ruvyxa dev (Rust)
+  participant S as Server program
+  C->>D: Request
+  Note over D: browser modules, HMR, and devtools<br/>are answered here
+  D->>S: everything else
+  Note over S: rules, middleware, routing, rendering
+  S-->>D: Response
+  D-->>C: Response, unchanged
 ```
 
-`headers()`, `redirects()`, `rewrites()` และ `proxy.handler` จาก config รันตามลำดับคงที่ก่อน routing;
-คำตอบหรือการส่งต่อของ `proxy.handler` ข้าม process boundary หนึ่งครั้งบน native host และไม่ข้ามเลยใน deployed
-build worker setting เป็น process control ไม่ใช่ dependency-injection container; ไม่พบหลักฐานของ public
-DI API ทั่วไป, queue system, scheduler หรือ framework-managed event bus
+ใน `ruvyxa start` และเมื่อ deploy ผู้ใช้คุยกับโปรแกรมเซิร์ฟเวอร์โดยตรง `headers()`, `redirects()`,
+`rewrites()` และ `proxy.handler` จาก config รันตามลำดับคงที่ก่อน routing worker setting เป็น process
+control ไม่ใช่ dependency-injection container; ไม่พบหลักฐานของ public DI API ทั่วไป, queue system,
+scheduler หรือ framework-managed event bus
 
 ## ขอบเขตของ worker pool
 

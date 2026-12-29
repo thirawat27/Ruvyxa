@@ -11,14 +11,15 @@ work in the repository.
   enum in `crates/ruvyxa_cli/src/main.rs` is the list; nothing else enumerates them.
 - `crates/ruvyxa_bundler` owns TypeScript/JSX compilation, module resolution, linking, minification,
   source maps, and server/client boundary checks.
-- `crates/ruvyxa_dev_server` owns Axum serving, HMR, render cache, router, worker pool, style
-  collection, and action/API/client endpoints. Its `lib.rs` is the crate root — configuration,
-  `serve`, the router table, and the request path for project pages and API routes. Handlers for the
-  reserved `/__ruvyxa/*` paths live in `framework_endpoints.rs`, the HMR WebSocket in
-  `hmr_endpoint.rs`, and the development file watcher in `watcher.rs`. Add a new framework endpoint
-  to `framework_endpoints.rs` and its route to the table in `lib.rs`, not to `lib.rs` alone; the
+- `crates/ruvyxa_dev_server` owns `ruvyxa dev`: the public port, the file watcher, HMR, the
+  devtools, browser modules, styles, and the worker pool. It answers no page, API route, or action.
+  `proxy.rs` passes those to a JavaScript process (`dev_host.rs` starts it, `runtime/dev-server.mjs`
+  is what it runs), and that process is the same `standaloneServerSource()` program a deployment
+  runs. Handlers for the reserved `/__ruvyxa/*` paths this process answers live in
+  `framework_endpoints.rs`, the HMR WebSocket in `hmr_endpoint.rs`, and the watcher in `watcher.rs`.
+  Add such an endpoint to `framework_endpoints.rs` and its route to the table in `lib.rs`; the
   conformance test there checks the two agree.
-- `ruvyxa start` and `ruvyxa preview` do not use that server. `adapter-runner.mjs` writes the
+- `ruvyxa start` and `ruvyxa preview` do not use that crate. `adapter-runner.mjs` writes the
   standalone server from `packages/@ruvyxa/core/src/standalone-server.ts` in every build, and
   `crates/ruvyxa_cli/src/start.rs` runs it. `smoke-runtime-adapter.mjs start` asks it the questions
   the `node` lane asks a deployment.
@@ -29,11 +30,9 @@ work in the repository.
 - `crates/ruvyxa_graph` owns file-system route discovery, validation, rendering strategy detection,
   and route manifests. It depends on `ruvyxa_bundler` for one reason: route validation reuses the
   bundler's source scanner rather than running a second text scan that could disagree.
-- `crates/ruvyxa_middleware` owns the Tower layer stack — CORS, rate limiting, request logging,
-  response timing, custom headers, client-IP resolution — the route-rule evaluator behind
-  `headers()`/`redirects()`/`rewrites()`/`proxy.matcher`, and the project worker host. Its crate
-  docs carry the contract shared by every rate limiter in the workspace; read it before adding a
-  fifth.
+- Middleware, route rules, limits, and strategies have one implementation:
+  `packages/ruvyxa/runtime/serverless-handler.mjs` and `packages/@ruvyxa/core/src/standalone-*.ts`.
+  `crates/ruvyxa_cli/src/request_config.rs` only validates what a project configured.
 - `crates/ruvyxa_diagnostics` owns error codes, `Result`, and the path helpers every other crate
   agrees on (`normalized_canonical_path` in particular — see the Windows note under Change
   Guidance). `crates/ruvyxa_tui` owns terminal layout, spinners, progress, the mascot, the command
@@ -115,13 +114,13 @@ work in the repository.
 
 ### The child-process stdio protocol
 
-Six `runtime/*.mjs` files answer a Rust caller over stdout: `adapter-runner`, `api-renderer`,
-`config-renderer`, `css-runner`, `project-worker`, and `ssr-renderer`, plus `worker-pool` for the
-persistent worker. Each carries its own small writer rather than importing a shared one, because
-`api-renderer.mjs` and `css-runner.mjs` deliberately import no sibling module and a shared file
-would have to be registered in `package.json` `files`, in `WORKER_RUNTIME_FILES`, and in the
-standalone-copy tests to buy four lines. Local copies are fine; **diverging semantics are not**, and
-they did diverge — three awaited the flush and three did not. Two rules hold them level:
+Four `runtime/*.mjs` files answer a Rust caller over stdout: `adapter-runner`, `config-renderer`,
+`css-runner`, and `project-worker`, plus `worker-pool` for the persistent worker. Each carries its
+own small writer rather than importing a shared one, because `css-runner.mjs` deliberately imports
+no sibling module and a shared file would have to be registered in `package.json` `files`, in
+`WORKER_RUNTIME_FILES`, and in the standalone-copy tests to buy four lines. Local copies are fine;
+**diverging semantics are not**, and they did diverge — some awaited the flush and some did not. Two
+rules hold them level:
 
 - **Never `process.exit()` after an unflushed `process.stdout.write()`.** Exit does not drain a
   pending asynchronous write, and stdout is a pipe. Either `await` the write, or write the final
@@ -264,6 +263,8 @@ The rest of the scripts, and when each is worth running:
 | `pnpm verify:reproducible`                                        | after a change to emitted bytes, ordering, or hashing — two builds of one input must agree                                                           |
 | `pnpm test:full-flow`                                             | before a release; scaffolds, builds, and runs a project end to end (PowerShell)                                                                      |
 | `node scripts/smoke-browser.mjs <dev\|node> examples/demo <port>` | after changing the router, a generated entry, or hydration — the only lane that runs browser code in a browser                                       |
+| `node scripts/smoke-host-parity.mjs examples/demo <port>`         | after changing the dev server or the shared one; compares `ruvyxa dev` with a build made by `--adapter node`                                         |
+| `node scripts/smoke-dev-server.mjs examples/deploy-smoke <port>`  | after changing the dev server; set `RUVYXA_RUNTIME` to `bun` or `deno` to run it there                                                               |
 | `pnpm publish:dry-run`                                            | before a release, to see what would actually be published                                                                                            |
 
 `pnpm release:bump` writes every manifest with `JSON.stringify`, which Prettier disagrees with — run
@@ -328,20 +329,17 @@ before believing it.
   serverless handler never had, so a project that configured only `origins` answered a cross-origin
   `PUT` under `ruvyxa dev` and had the browser block it in production.
   `tests/fixtures/cors-conformance.json` holds both hosts now.
-- A `cache.handler` `read()` answer is interpreted in three places — `handleDocumentRead` in
-  `packages/ruvyxa/runtime/worker-pool.mjs`, `normalizeCacheEntry` in
-  `packages/ruvyxa/runtime/serverless-handler.mjs`, and `stored_document_from_response` plus
-  `serve_stored_document` in `crates/ruvyxa_dev_server/src/render_pipeline.rs` — and they drifted
-  twice: the worker called a bare string fresh while the deployed handler called it stale, and the
-  Axum host treated a stale document as a miss (falling through to the build's older copy, with no
-  refresh) while the deployed host served it and refreshed behind the response. The same file
-  exposed a third: the deployed host rendered a PPR page in full on every request while still
-  writing the forced render to the store — a shell it never read back — so a deployment paying for a
-  shared store got per-request renders, and the Axum host, which serves the stored shell, gave a
-  different answer for the same URL. PPR is a stored shell like SSG and CSR on every host now,
-  served with its `no-store` row and no validator. `tests/fixtures/stored-document-conformance.json`
-  holds all three implementations; add a case there before changing what an answer means or what a
-  strategy does with it.
+- A `cache.handler` `read()` answer is interpreted in one place, `normalizeCacheEntry` in
+  `packages/ruvyxa/runtime/serverless-handler.mjs`. It used to be three, one of them in Rust, and
+  they drifted twice: the worker called a bare string fresh while the deployed handler called it
+  stale, and the Axum host treated a stale document as a miss (falling through to the build's older
+  copy, with no refresh) while the deployed host served it and refreshed behind the response. The
+  same file exposed a third: the deployed host rendered a PPR page in full on every request while
+  still writing the forced render to the store — a shell it never read back — so a deployment paying
+  for a shared store got per-request renders, and the Axum host, which serves the stored shell, gave
+  a different answer for the same URL. PPR is a stored shell like SSG and CSR now, served with its
+  `no-store` row and no validator. `tests/fixtures/stored-document-conformance.json` holds it; add a
+  case there before changing what an answer means or what a strategy does with it.
 - A rule the two module graphs both enforce needs one table, not two implementations that happen to
   agree today. The client/server module lane is the newest example: `references.rs` read a module's
   leading directive and then its file stem, while `compiler.mjs` matched the single literal filename
@@ -438,9 +436,8 @@ before believing it.
   over one module — first-party, and a pure function of that module's `(code, id)`.
   `content.compile` and `content.write` run the project's own remark and rehype plugins, whose
   module-level state is per process, so a plugin that collects across files would see a different
-  subset on each worker and emit a different build. That is the same reason `middleware.workers`
-  defaults to one on the native host, and why the pool stays at a single process when the React
-  compiler is off — nothing else can use a second one.
+  subset on each worker and emit a different build. That is also why the pool stays at a single
+  process when the React compiler is off — nothing else can use a second one.
 - A value shared between request stages belongs to the request, not beside it. `headers()` and
   `redirects()`, the `proxy.matcher`, and the `beforeFiles` rewrite all read the same
   `Vec<(String, String)>` built over every header, and each stage built its own. Sharing one is safe

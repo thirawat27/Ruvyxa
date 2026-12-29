@@ -84,7 +84,6 @@ ruvyxa/
 │   ├── ruvyxa_image/          # Image decode, resize, WebP encode
 │   ├── ruvyxa_image_wasm/     # The same codec for the deployed server
 │   ├── ruvyxa_graph/          # Route discovery, validation, rendering strategy detection
-│   ├── ruvyxa_middleware/     # Tower middleware, route rules, and the project worker host
 │   ├── ruvyxa_diagnostics/    # Structured error types (RUV#### codes)
 │   ├── ruvyxa_tui/            # Terminal layout, progress, mascot, and theme primitives
 │   └── ruvyxa_axum/           # `ruvyxa-axum` on crates.io: serve a static build from axum

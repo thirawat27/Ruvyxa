@@ -11,7 +11,6 @@ flowchart TB
   CLI[ruvyxa_cli] --> GRAPH[ruvyxa_graph]
   CLI --> BUNDLER[ruvyxa_bundler]
   CLI --> SERVER[ruvyxa_dev_server]
-  SERVER --> MW[ruvyxa_middleware]
   CLI --> DIAG[ruvyxa_diagnostics]
   CLI --> TUI[ruvyxa_tui]
   SERVER --> TUI
@@ -26,39 +25,35 @@ selection, and package-facing execution. `ruvyxa_graph` discovers and validates 
 and rendering intent. `ruvyxa_bundler` compiles TypeScript/JSX, resolves/links modules, splits
 chunks, minifies, writes source maps, handles styles, caches incrementally, and checks server/client
 boundaries. `ruvyxa_image` decodes, resizes, and encodes images for the build, the dev server, and,
-as WebAssembly, the deployed one. `ruvyxa_dev_server` serves `ruvyxa dev`: it supplies Axum serving,
-routing, HMR, worker pools, render cache/pipeline, static assets, i18n, image handling, and the
-bridge to the project worker.
+as WebAssembly, the deployed one. `ruvyxa_dev_server` runs `ruvyxa dev`: it watches files, serves
+hot reload, the devtools, and browser modules, and passes every other request to a JavaScript
+process that runs the same server program a deployment runs.
 
-`ruvyxa_middleware` owns built-in middleware configuration/stack, the shared route-rule evaluator,
-and the project worker host. `ruvyxa_diagnostics` holds shared diagnostic reporting. `ruvyxa_tui`
-owns shared terminal layout, progress, mascot, and theme primitives used by both the CLI and
-server-facing command output. JavaScript runtime files in `packages/ruvyxa/runtime/` execute
-rendering/compiler/worker/adapters at the boundary where Rust invokes TypeScript/React work.
+`ruvyxa_diagnostics` holds shared diagnostic reporting. `ruvyxa_tui` owns shared terminal layout,
+progress, mascot, and theme primitives used by both the CLI and server-facing command output.
+JavaScript runtime files in `packages/ruvyxa/runtime/` execute rendering/compiler/worker/adapters at
+the boundary where Rust invokes TypeScript/React work.
 
 ## Request lifecycle
 
 ```mermaid
 sequenceDiagram
   participant C as Client
-  participant S as Dev/prod server
-  participant M as Middleware/route rules
-  participant R as Router/render pipeline
-  participant W as Worker pool
-  C->>S: Request
-  S->>M: request hooks / built-ins
-  M->>R: route or Response
-  R->>W: API or React render work
-  W-->>R: Response/HTML
-  R->>M: response hooks
-  M-->>C: Response
+  participant D as ruvyxa dev (Rust)
+  participant S as Server program
+  C->>D: Request
+  Note over D: browser modules, HMR, and devtools<br/>are answered here
+  D->>S: everything else
+  Note over S: rules, middleware, routing, rendering
+  S-->>D: Response
+  D-->>C: Response, unchanged
 ```
 
+Under `ruvyxa start` and in a deployment the visitor talks to the server program directly.
 `headers()`, `redirects()`, `rewrites()`, and `proxy.handler` from the config run in a fixed order
-ahead of routing; a `proxy.handler` answer or forward crosses one process boundary on the native
-host and none in a deployed build. Worker settings are process controls, not a dependency-injection
-container; no codebase evidence exposes a general public DI API, queue system, scheduler, or
-framework-managed event bus.
+ahead of routing. Worker settings are process controls, not a dependency-injection container; no
+codebase evidence exposes a general public DI API, queue system, scheduler, or framework-managed
+event bus.
 
 ## Worker-pool boundary
 

@@ -37,21 +37,21 @@ the JavaScript ecosystem at the application boundary.
 ┌──────────────────────────────────────────────────────────────────┐
 │                        ruvyxa_cli                               │
 │   (clap CLI dispatch · config loading · build orchestration)     │
-├──────────┬───────────┬──────────────┬──────────┬────────────────┤
-│ruvyxa_   │ruvyxa_    │ruvyxa_dev_   │ruvyxa_   │ruvyxa_         │
-│graph     │bundler    │server        │middleware│diagnostics      │
-│(route    │(TS/JSX    │(Axum + HMR + │(Tower    │(RUV#### codes)  │
-│disc+val) │comp+link) │router+cache) │+host)    │                 │
-└────┬─────┴─────┬─────┴──────┬───────┴────┬─────┴────────┬───────┘
-     │           │            │            │              │
-     └───────────┴────────────┴────────────┴──────────────┘
-                               │
-                    ┌──────────▼──────────┐
-                    │ Node / Bun / Deno     │
-                    │ workers               │
-                    │  (SSR, SSG, API,     │
-                    │   Action, Config)    │
-                    └─────────────────────┘
+├──────────────┬───────────────┬──────────────────┬────────────────┤
+│ruvyxa_graph  │ruvyxa_bundler │ruvyxa_dev_server │ruvyxa_         │
+│(route        │(TS/JSX        │(file watching,   │diagnostics     │
+│ discovery +  │ compile +     │ HMR, devtools,   │(RUV#### codes) │
+│ validation)  │ link)         │ browser modules) │                │
+└──────┬───────┴───────┬───────┴────────┬─────────┴───────┬────────┘
+       └───────────────┴────────┬───────┴─────────────────┘
+                                │
+                 ┌──────────────▼──────────────┐
+                 │ Node / Bun / Deno           │
+                 │  server: every page, API    │
+                 │   route, action, and rule   │
+                 │  workers: prerendering and  │
+                 │   browser modules, config   │
+                 └─────────────────────────────┘
 ```
 
 ---
@@ -61,15 +61,14 @@ the JavaScript ecosystem at the application boundary.
 Read each row as "depends on everything above it". Two crates sit at the bottom because they depend
 on no other workspace crate.
 
-| Crate                | Workspace dependencies                                 | Owns                                                     |
-| -------------------- | ------------------------------------------------------ | -------------------------------------------------------- |
-| `ruvyxa_diagnostics` | none                                                   | diagnostic types, `RUV####` codes, SARIF                 |
-| `ruvyxa_tui`         | none                                                   | terminal layout, progress, mascot, theme                 |
-| `ruvyxa_bundler`     | `diagnostics`                                          | Oxc compiler, resolver, linker, minifier, CSS modules    |
-| `ruvyxa_middleware`  | `diagnostics`                                          | Tower middleware, route rules, worker host               |
-| `ruvyxa_graph`       | `bundler`, `diagnostics`                               | route discovery, validation, manifest                    |
-| `ruvyxa_dev_server`  | `bundler`, `graph`, `middleware`, `tui`, `diagnostics` | Axum serving, HMR, cache, worker pool, router            |
-| `ruvyxa_cli`         | every crate above                                      | command orchestration, build pipeline, clap binary entry |
+| Crate                | Workspace dependencies                   | Owns                                                                |
+| -------------------- | ---------------------------------------- | ------------------------------------------------------------------- |
+| `ruvyxa_diagnostics` | none                                     | diagnostic types, `RUV####` codes, SARIF                            |
+| `ruvyxa_tui`         | none                                     | terminal layout, progress, mascot, theme                            |
+| `ruvyxa_bundler`     | `diagnostics`                            | Oxc compiler, resolver, linker, minifier, CSS modules               |
+| `ruvyxa_graph`       | `bundler`, `diagnostics`                 | route discovery, validation, manifest                               |
+| `ruvyxa_dev_server`  | `bundler`, `graph`, `tui`, `diagnostics` | `ruvyxa dev`: watching, HMR, devtools, browser modules, worker pool |
+| `ruvyxa_cli`         | every crate above                        | command orchestration, build pipeline, clap binary entry            |
 
 `ruvyxa_graph` depending on `ruvyxa_bundler` is the edge worth remembering: discovery calls the
 bundler's own `ast::parse_module`, `ast::masked_code`, `boundary::env_read_is_private`, and
@@ -233,35 +232,29 @@ where state may live, how information crosses processes, and which code needs to
 
 ```text
 browser request
-  -> Axum router and middleware
-  -> route manifest + RadixRouter match
-  -> render cache / strategy decision
-  -> least-loaded JavaScript worker
-  -> NDJSON response (or streamed API frames)
-  -> cached/compressed HTTP response
+  -> `ruvyxa dev` (Rust, the public port)
+       browser modules, HMR, devtools: answered here
+       everything else: passed to the server process
+  -> server process (`runtime/dev-server.mjs`)
+       the program a deployment runs, with routes compiled on first use
+  -> streamed back unchanged; an error becomes the overlay
 
 file change
   -> notify watcher
   -> manifest/HMR dependency update + cache invalidation
-  -> invalidate every worker's process-local bundle cache
+  -> the workers and the server process forget what the file reached
+     (instrumentation or the proxy changed: the server process is replaced)
   -> HMR message or browser full reload
 
 client disconnect
-  -> Axum notices the response future was dropped
-  -> `cancel` frame for that request id, over the same NDJSON pipe
-  -> worker aborts the request's `AbortController`
-  -> route handler sees `request.signal` abort; stream reader is cancelled
-  -> terminal `api-error`/`RUV1704` frame releases the host's pending entry
+  -> the connection to the server process is dropped
+  -> the request's `signal` aborts, and the response stream is cancelled
 ```
 
-The third flow is the one that is easy to leave out. A worker serves requests over a pipe, so
-nothing about a dropped HTTP connection reaches it on its own: without an explicit frame, a handler
-that streams — a long poll, a server-sent-event route, anything producing until told to stop — keeps
-producing for a client that has gone, and the host keeps counting the request as in flight. The
-`cancel` frame is what carries the disconnect across the process boundary, `request.signal` is where
-a route handler observes it, and the terminal error frame is what lets the host stop holding the
-slot. A cancelled stream ends with an error frame rather than a normal end deliberately: it stopped
-because nobody was reading it, not because the route finished.
+The third flow is the one that is easy to leave out. A handler that streams, or waits on something
+slow, keeps working for a client that has gone unless it is told. `request.signal` is where a route
+handler observes it, and it aborts when the render deadline passes as well. `ruvyxa start` and every
+self-hosted deployment do the same, because they run the same server.
 
 #### Production build lifecycle
 
@@ -287,18 +280,18 @@ The workspace has a deliberate split between internal Rust implementation, publi
 contracts, distribution glue, and fixtures. A change that crosses one of these boundaries should be
 reviewed as a contract change rather than a local refactor.
 
-| Area                              | Primary paths                                            | Owns                                                                                           | Change obligations                                                                                                      |
-| --------------------------------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| Native CLI                        | `crates/ruvyxa_cli`                                      | Clap surface, config translation, build orchestration, staging commit, diagnostics commands    | Keep argument/config/runtime precedence stable; add Rust tests for observable behavior.                                 |
-| Runtime server                    | `crates/ruvyxa_dev_server`                               | Axum routes, HMR, router, caching, worker lifecycle, actions, static assets, style collection  | Preserve HTTP and worker protocol behavior; keep production and development paths aligned.                              |
-| Source understanding              | `crates/ruvyxa_graph`                                    | Route discovery, conventions, render-strategy inference, manifest validation                   | Add fixtures/tests before changing route semantics; no server should invent a second discovery rule.                    |
-| Compilation                       | `crates/ruvyxa_bundler`                                  | Oxc parsing/transforms, resolution, linking, minification, source maps, boundary checks        | Maintain client/server safety checks and the Oxc Rust/JS lockstep.                                                      |
-| HTTP extension layer              | `crates/ruvyxa_middleware`                               | Tower composition, built-in middleware config, route rules, project worker host                | Keep worker calls bounded and failure-isolated; do not let `proxy.handler` bypass core security policy.                 |
-| Diagnostics and terminal UI       | `crates/ruvyxa_diagnostics`, `crates/ruvyxa_tui`         | RUV#### diagnostic records/SARIF and terminal presentation primitives                          | Treat diagnostic codes and machine-readable fields as compatibility surface.                                            |
-| Public application API            | `packages/@ruvyxa/core`, `@ruvyxa/react`                 | Typed config, server helpers, adapters, route rules, route helpers, React integration          | Export only deliberate stable contracts; preserve types and runtime behavior together.                                  |
-| Distribution runtime              | `packages/ruvyxa`                                        | npm CLI launcher, bundled runtime scripts, default adapter packages, platform binary selection | Any shared route-matching behavior must be synced to the committed runtime copy; package contents are release-critical. |
-| Scaffolding and fixtures          | `packages/create-ruvyxa`, `templates/*`, `examples/demo` | New-project output and broad integration coverage                                              | Template and demo mirrors must remain byte-identical where the repository declares them as mirrors.                     |
-| Documentation and release records | `docs/`, `README.md`, `CHANGELOG.md`, this file          | Supported user behavior and architectural truth                                                | Describe current, verified behavior; release notes summarize commits rather than inventing future capability.           |
+| Area                              | Primary paths                                                                                 | Owns                                                                                                      | Change obligations                                                                                                      |
+| --------------------------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Native CLI                        | `crates/ruvyxa_cli`                                                                           | Clap surface, config translation, build orchestration, staging commit, diagnostics commands               | Keep argument/config/runtime precedence stable; add Rust tests for observable behavior.                                 |
+| Development server                | `crates/ruvyxa_dev_server`                                                                    | File watching, HMR, devtools, browser modules, styles, worker lifecycle, the server process               | Never answer a page or an API route here; that belongs to the shared server.                                            |
+| Request handling                  | `packages/@ruvyxa/core/src/standalone-*.ts`, `packages/ruvyxa/runtime/serverless-handler.mjs` | Routing, strategies, actions, middleware, rules, limits, images, for `dev`, `start`, and every deployment | One implementation; `smoke-host-parity.mjs` compares `dev` with `start`.                                                |
+| Source understanding              | `crates/ruvyxa_graph`                                                                         | Route discovery, conventions, render-strategy inference, manifest validation                              | Add fixtures/tests before changing route semantics; no server should invent a second discovery rule.                    |
+| Compilation                       | `crates/ruvyxa_bundler`                                                                       | Oxc parsing/transforms, resolution, linking, minification, source maps, boundary checks                   | Maintain client/server safety checks and the Oxc Rust/JS lockstep.                                                      |
+| Diagnostics and terminal UI       | `crates/ruvyxa_diagnostics`, `crates/ruvyxa_tui`                                              | RUV#### diagnostic records/SARIF and terminal presentation primitives                                     | Treat diagnostic codes and machine-readable fields as compatibility surface.                                            |
+| Public application API            | `packages/@ruvyxa/core`, `@ruvyxa/react`                                                      | Typed config, server helpers, adapters, route rules, route helpers, React integration                     | Export only deliberate stable contracts; preserve types and runtime behavior together.                                  |
+| Distribution runtime              | `packages/ruvyxa`                                                                             | npm CLI launcher, bundled runtime scripts, default adapter packages, platform binary selection            | Any shared route-matching behavior must be synced to the committed runtime copy; package contents are release-critical. |
+| Scaffolding and fixtures          | `packages/create-ruvyxa`, `templates/*`, `examples/demo`                                      | New-project output and broad integration coverage                                                         | Template and demo mirrors must remain byte-identical where the repository declares them as mirrors.                     |
+| Documentation and release records | `docs/`, `README.md`, `CHANGELOG.md`, this file                                               | Supported user behavior and architectural truth                                                           | Describe current, verified behavior; release notes summarize commits rather than inventing future capability.           |
 
 #### Published TypeScript package boundaries
 
@@ -413,15 +406,15 @@ source of truth in another language, runtime, or shipped package.
 This documentation is easiest to verify by following the runtime path rather than reading crates
 alphabetically. The table below maps each user-visible concern to its primary source boundary.
 
-| Concern                           | Primary implementation                                                           | What it owns                                                           | Read next                                           |
-| --------------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------- |
-| Command parsing and orchestration | `crates/ruvyxa_cli/src/main.rs`                                                  | CLI surface, argument precedence, dispatch                             | [CLI & Build Pipeline](#cli-architecture)           |
-| Configuration translation         | `crates/ruvyxa_cli/src/config.rs`, `packages/ruvyxa/runtime/config-renderer.mjs` | Config files, validation, runtime config hand-off                      | [CLI & Build Pipeline](#cli-architecture)           |
-| Route discovery and validation    | `crates/ruvyxa_graph/src/`                                                       | File conventions, manifests, rendering detection, boundary diagnostics | [Route Discovery](#route-discovery-and-validation)  |
-| Client compilation and linking    | `crates/ruvyxa_bundler/src`                                                      | AST scanning, resolution, boundary checks, output                      | [Bundler](#bundler)                                 |
-| HTTP serving and rendering        | `crates/ruvyxa_dev_server/src`                                                   | Axum routes, request dispatch, HMR, render cache, security application | [Dev Server](#dev-server)                           |
-| Middleware and project worker     | `crates/ruvyxa_middleware/src` and `packages/ruvyxa/runtime/project-worker.mjs`  | Middleware stacking, route rules, and worker communication             | [Middleware](#middleware)                           |
-| Public TypeScript contract        | `packages/@ruvyxa/core/src`, `packages/@ruvyxa/react/src`                        | Config, server helpers, React components/hooks                         | [API Reference](docs/en/17-public-api-reference.md) |
+| Concern                           | Primary implementation                                                                        | What it owns                                                           | Read next                                           |
+| --------------------------------- | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------- |
+| Command parsing and orchestration | `crates/ruvyxa_cli/src/main.rs`                                                               | CLI surface, argument precedence, dispatch                             | [CLI & Build Pipeline](#cli-architecture)           |
+| Configuration translation         | `crates/ruvyxa_cli/src/config.rs`, `packages/ruvyxa/runtime/config-renderer.mjs`              | Config files, validation, runtime config hand-off                      | [CLI & Build Pipeline](#cli-architecture)           |
+| Route discovery and validation    | `crates/ruvyxa_graph/src/`                                                                    | File conventions, manifests, rendering detection, boundary diagnostics | [Route Discovery](#route-discovery-and-validation)  |
+| Client compilation and linking    | `crates/ruvyxa_bundler/src`                                                                   | AST scanning, resolution, boundary checks, output                      | [Bundler](#bundler)                                 |
+| Development server                | `crates/ruvyxa_dev_server/src`, `packages/ruvyxa/runtime/dev-server.mjs`                      | Watching, HMR, browser modules, and the server process                 | [Dev Server](#dev-server)                           |
+| Requests and middleware           | `packages/ruvyxa/runtime/serverless-handler.mjs`, `packages/@ruvyxa/core/src/standalone-*.ts` | Rules, middleware, strategies, limits                                  | [Middleware](#middleware)                           |
+| Public TypeScript contract        | `packages/@ruvyxa/core/src`, `packages/@ruvyxa/react/src`                                     | Config, server helpers, React components/hooks                         | [API Reference](docs/en/17-public-api-reference.md) |
 
 #### Boundary Walkthrough: One Request
 
@@ -443,9 +436,9 @@ never discovered, or changing a page when the failure is a module boundary viola
 - [Route Discovery and Validation](#route-discovery-and-validation) — how `app/` becomes a route
   manifest
 - [Compilation Pipeline](#bundler) — resolver → compiler → linker → minifier
-- [Dev Server](#dev-server) — Axum serving, HMR protocol, render cache
+- [Dev Server](#dev-server) — watching, HMR, and the server process behind `ruvyxa dev`
 - [CLI & Build Pipeline](#cli-architecture) — command structure, config loading, staging
-- [Middleware](#middleware) — Tower stack, route rules, worker host
+- [Middleware](#middleware) — built-in middleware and route rules
 - [Worker Pool](#worker-pool) — Node/Bun/Deno workers, protocol, recovery
 - [Diagnostics](#diagnostics) — RUV#### error catalog
 - [Protocols](#protocols) — NDJSON, WebSocket HMR, Fetch
@@ -499,10 +492,10 @@ styled ANSI output.
 
 | Variant      | Args Struct   | Purpose                                                                                                |
 | ------------ | ------------- | ------------------------------------------------------------------------------------------------------ |
-| `Dev`        | `ServerArgs`  | Axum dev server with HMR, file watching, live reload                                                   |
+| `Dev`        | `ServerArgs`  | Dev server with HMR and file watching                                                                  |
 | `Build`      | `BuildArgs`   | Production build: route discovery, validation, client bundling, SSG/ISR/PPR prerender, adapter, commit |
 | `Check`      | `ProjectArgs` | `tsc --noEmit` + parity test; production readiness gate                                                |
-| `Start`      | `ServerArgs`  | Axum production server from `.ruvyxa/` output                                                          |
+| `Start`      | `ServerArgs`  | Runs the server a build wrote to `.ruvyxa/`                                                            |
 | `Preview`    | `ServerArgs`  | Same as `Start` — alias for local preview of production build                                          |
 | `Routes`     | `RoutesArgs`  | Discover and print route table (kind, path, file, strategy; `--json` emits the manifest)               |
 | `Analyze`    | `AnalyzeArgs` | Validate routes, imports, server/client boundary; output as Human, JSON, SARIF, or interactive HTML    |
@@ -631,8 +624,7 @@ are separate products that set separate variables.
 
 ### Project Worker
 
-`BuildWorkerSession` manages a persistent selected-runtime process running `project-worker.mjs`, the
-same script the dev server's `WorkerHost` spawns:
+`BuildWorkerSession` manages a persistent selected-runtime process running `project-worker.mjs`:
 
 - Started only when the config needs it: `markdown` (MDX through unified), `reactCompiler`, or
   `content` (the content engine)
@@ -1614,63 +1606,35 @@ The bundler returns a `BundleOutput`; writing it is the CLI's job (`client_bundl
 
 ## Dev Server
 
-**Crate**: `ruvyxa_dev_server` —
-`crates/ruvyxa_dev_server/src/{lib,router,render_cache,response,hmr_tracker,worker_pool,style,action_security,port_binding,render_pipeline,worker_bridge,html_document,env_file,static_assets,cli_output,watcher,framework_endpoints,hmr_endpoint}.rs`
+**Crate**: `ruvyxa_dev_server` · **Runtime**: `packages/ruvyxa/runtime/dev-server.mjs`
 
-`lib.rs` is the crate root: configuration, `serve`, the router table, and the request path for
-project pages and API routes. The three newest modules were carved out of it — `watcher.rs` (the
-development file watcher and the HMR updates it produces), `framework_endpoints.rs` (the handlers
-behind the reserved `/__ruvyxa/*` paths, the same surface
-`tests/fixtures/framework-endpoint-conformance.json` lists), and `hmr_endpoint.rs` (the HMR
-WebSocket).
+`ruvyxa dev` is two processes, and the line between them is what makes development answer the way
+production does.
 
-Axum HTTP server with HMR (WebSocket), radix-trie route matching, LRU render cache with lazily-built
-compressed copies, persistent Node/Bun/Deno worker pool, style collection pipeline, action security
-middleware, and project worker host.
+- **The Rust process** owns the public port. It watches files, serves browser modules, hot reload,
+  and the devtools, and passes every other request on.
+- **The server process** runs `standaloneServerSource()`, the program a self-hosted build runs. The
+  only difference is where routes come from: a build compiles them all beforehand, and
+  `dev-server.mjs` compiles one when a request first needs it.
 
----
+So a status, a header, or a page is decided in one place. `scripts/smoke-host-parity.mjs` asks both
+hosts the same questions and compares the answers.
 
-### ServerConfig
+| Module                   | Owns                                                                      |
+| ------------------------ | ------------------------------------------------------------------------- |
+| `lib.rs`                 | Configuration, `serve`, the router table                                  |
+| `dev_host.rs`            | The server process: starting it, telling it about edits, replacing it     |
+| `proxy.rs`               | Passing a request on, and turning an error into the overlay               |
+| `watcher.rs`             | The file watcher, and what an edit makes stale                            |
+| `hmr_tracker.rs`         | Which routes a file reaches                                               |
+| `hmr_endpoint.rs`        | The HMR WebSocket                                                         |
+| `framework_endpoints.rs` | The handlers behind the reserved `/__ruvyxa/*` paths this process answers |
+| `client_bundles.rs`      | Browser bundles, compiled when a page asks for one                        |
+| `worker_pool.rs`         | The workers that compile them, and the ones a build prerenders with       |
+| `style.rs`, `postcss.rs` | Collecting and compiling stylesheets                                      |
 
-30 fields. Constructed via `ServerConfig::dev(root, host, port)` or
-`ServerConfig::production(root, host, port)`.
-
-| Field                      | Type                     | Dev default                      | Production default                |
-| -------------------------- | ------------------------ | -------------------------------- | --------------------------------- |
-| `root`                     | `PathBuf`                | `root`                           | `root`                            |
-| `app_dir`                  | `PathBuf`                | `root.join("app")`               | `root.join(".ruvyxa/server/app")` |
-| `public_dir`               | `PathBuf`                | `root.join("public")`            | `root.join(".ruvyxa/assets")`     |
-| `client_dir`               | `PathBuf`                | `root.join(".ruvyxa/client")`    | `root.join(".ruvyxa/client")`     |
-| `prerender_dir`            | `PathBuf`                | `root.join(".ruvyxa/prerender")` | `root.join(".ruvyxa/prerender")`  |
-| `host`                     | `String`                 | `host`                           | `host`                            |
-| `port`                     | `u16`                    | `port`                           | `port`                            |
-| `watch`                    | `bool`                   | `true`                           | `false`                           |
-| `cache_route_manifest`     | `bool`                   | `true`                           | `true`                            |
-| `cache_css`                | `bool`                   | `true`                           | `true`                            |
-| `style_entries`            | `Vec<PathBuf>`           | `Vec::new()`                     | `Vec::new()`                      |
-| `prebundle_dependencies`   | `bool`                   | `true`                           | `false`                           |
-| `runtime`                  | `JavaScriptRuntime`      | `JavaScriptRuntime::detect()`    | `JavaScriptRuntime::detect()`     |
-| `jsx_runtime`              | `JsxRuntime`             | `Automatic`                      | `Automatic`                       |
-| `error_overlay`            | `bool`                   | `true`                           | `false`                           |
-| `debug_traces`             | `bool`                   | `false`                          | `false`                           |
-| `action_body_limit_bytes`  | `usize`                  | `1MB`                            | `1MB`                             |
-| `api_body_limit_bytes`     | `usize`                  | `10MB`                           | `10MB`                            |
-| `action_rate_limit_max`    | `usize`                  | `600`                            | `600`                             |
-| `action_rate_limit_window` | `Duration`               | `60s`                            | `60s`                             |
-| `same_origin_actions`      | `bool`                   | `true`                           | `true`                            |
-| `fetch_metadata_actions`   | `bool`                   | `true`                           | `true`                            |
-| `trusted_proxies`          | `TrustedProxies`         | `TrustedProxies::default()`      | `TrustedProxies::default()`       |
-| `security_headers`         | `bool`                   | `true`                           | `true`                            |
-| `middleware`               | `MiddlewareConfig`       | `default()`                      | `default()`                       |
-| `route_rules`              | `CompiledRouteRules`     | `default()`                      | `default()`                       |
-| `proxy`                    | `Option<CompiledProxy>`  | `None`                           | `None`                            |
-| `content_engine`           | `bool`                   | `false`                          | `false`                           |
-| `default_render_strategy`  | `Option<RenderStrategy>` | `None`                           | `None`                            |
-| `default_revalidate`       | `Option<u64>`            | `None`                           | `None`                            |
-
-Validation rejects zero/over-limit values (absolute bounds: `MAX_ACTION_BODY_LIMIT_BYTES=16MB`,
-`MAX_API_BODY_LIMIT_BYTES=256MB`, `MAX_ACTION_RATE_LIMIT_REQUESTS=10000`,
-`MAX_ACTION_RATE_LIMIT_WINDOW_SECS=86400`).
+`ServerConfig` in `lib.rs` is what the CLI hands over. Its `policy` is the same document a build
+writes into `build.json`, so limits, middleware, and rules reach both hosts from one place.
 
 ---
 
@@ -1698,20 +1662,19 @@ unreviewed project configuration with the Deno runtime.
 
 ### Framework Endpoints
 
-| Route                                  | Method | Handler                  | Purpose                                                          |
-| -------------------------------------- | ------ | ------------------------ | ---------------------------------------------------------------- |
-| `/__ruvyxa/hmr`                        | GET    | `hmr_ws`                 | HMR WebSocket — broadcasts file-change JSON to browsers          |
-| `/__ruvyxa/client`                     | GET    | `client_bundle`          | On-demand compiled client JS bundles per route                   |
-| `/__ruvyxa/hydration-loader.js`        | GET    | `hydration_loader`       | Client hydration loader script                                   |
-| `/__ruvyxa/client/route-manifest.json` | GET    | `client_manifest`        | Live route table for browser router                              |
-| `/__ruvyxa/image`                      | GET    | `dynamic_image_endpoint` | Bounded same-origin WebP resize when `image.onDemand` is enabled |
-| `/__ruvyxa/action`                     | POST   | `action_endpoint`        | Server action dispatch                                           |
-| `/__ruvyxa/trace`                      | GET    | `trace_endpoint`         | Runtime route trace (debug only)                                 |
-| `/__ruvyxa/devtools`                   | GET    | `devtools_dashboard`     | Development dashboard (only while watching)                      |
-| `/__ruvyxa/devtools/data`              | GET    | `devtools_data`          | Development dashboard data (only while watching)                 |
+| Route                                  | Method | Handler              | Purpose                                                 |
+| -------------------------------------- | ------ | -------------------- | ------------------------------------------------------- |
+| `/__ruvyxa/hmr`                        | GET    | `hmr_ws`             | HMR WebSocket — broadcasts file-change JSON to browsers |
+| `/__ruvyxa/client`                     | GET    | `client_bundle`      | On-demand compiled client JS bundles per route          |
+| `/__ruvyxa/hydration-loader.js`        | GET    | `hydration_loader`   | Client hydration loader script                          |
+| `/__ruvyxa/client/route-manifest.json` | GET    | `client_manifest`    | Live route table for browser router                     |
+| `/__ruvyxa/trace`                      | GET    | `trace_endpoint`     | Runtime route trace (debug only)                        |
+| `/__ruvyxa/devtools`                   | GET    | `devtools_dashboard` | Development dashboard (only while watching)             |
+| `/__ruvyxa/devtools/data`              | GET    | `devtools_data`      | Development dashboard data (only while watching)        |
 
-Reserved paths (collision rejection): `/__ruvyxa/hmr`, `/__ruvyxa/client`, `/__ruvyxa/action`,
-`/__ruvyxa/trace`, `/__ruvyxa/devtools`, `/__ruvyxa/devtools/data`, and `/__ruvyxa/image`.
+Every other `/__ruvyxa/*` path — `action`, `rsc`, `flight`, `image`, `health` — is answered by the
+server process, as it is in a deployment. `tests/fixtures/framework-endpoint-conformance.json` lists
+all of them.
 
 ---
 
@@ -1731,66 +1694,6 @@ impl RadixRouter {
 children first, then `[param]`, then `[...rest]`/`[[...rest]]`. Returns matched `RouteEntry` with
 extracted `RouteParams`. Parameter names come from the matched route's pattern, not the trie node
 (sibling routes with different param names share one node).
-
-#### RenderCache (`render_cache.rs`)
-
-```rust
-pub struct RenderCache { entries, order, capacity, ttl, hits, misses }
-impl RenderCache {
-    pub fn new(capacity: usize, ttl_secs: u64) -> Self;
-    pub fn default_dev() -> Self;        // 1024 entries, 300s TTL
-    pub fn default_production() -> Self; // 512 entries, 1800s TTL
-    pub async fn get_document(&self, key: &str) -> Option<CachedDocument>;
-    pub async fn get_stale_with_age(&self, key: &str) -> Option<(CachedDocument, Duration)>;
-    pub async fn put(&self, key: String, value: String) -> CachedDocument;
-    pub async fn invalidate_all(&self) -> usize;
-    pub async fn invalidate_prefix(&self, prefix: &str) -> usize;
-    pub async fn invalidate_route(&self, route_path: &str) -> usize;
-    pub fn invalidate_all_blocking(&self) -> usize;
-    pub fn invalidate_prefix_blocking(&self, prefix: &str) -> usize;
-    pub fn invalidate_route_blocking(&self, route_path: &str) -> usize;
-}
-
-pub fn page_cache_key(namespace: &str, request_path: &str, params: &RouteParams) -> String;
-pub const RENDER_NAMESPACES: [&str; 4] = ["ssg:", "isr:", "ppr:", "csr:"];
-```
-
-Thread-safe LRU with O(1) get/put/eviction via hash-indexed doubly-linked recency list. Entries
-TTL-expired on read. ISR uses `get_stale_with_age` to serve stale while revalidating. `blocking_*`
-methods for file-watcher sync context.
-
-`page_cache_key` is the single place a page's cache key is built, and `RENDER_NAMESPACES` is the
-same list `invalidate_route`'s prefix-stripping reads. They used to be a `format!("csr:{…}")` at
-each call site matched against a hand-copied list that was missing `csr:` — a CSR page's cache entry
-could never be found by route invalidation, so editing a CSR page's source left its previous render
-served from cache until the entry's TTL expired.
-
-#### CachedDocument and compressed responses (`render_cache.rs`, `response.rs`)
-
-```rust
-pub struct CachedDocument { pub html: Arc<str>, /* private compressed slot */ }
-impl CachedDocument {
-    pub fn uncached(html: Arc<str>) -> Self;
-    pub fn compressed(&self, accepts: impl Fn(&str) -> bool, encode: impl FnOnce(&str) -> Option<CompressedDocument>) -> Option<&CompressedDocument>;
-}
-pub struct CompressedDocument { pub encoding: &'static str, pub bytes: Arc<[u8]> }
-
-// response.rs
-pub(crate) fn cached_html_response(status: StatusCode, document: &CachedDocument, request_headers: Option<&HeaderMap>) -> Response;
-```
-
-Every cache entry carries a `OnceLock` slot for a compressed copy alongside its HTML, shared by
-every clone of that `CachedDocument`. `get_document`/`get_stale_with_age`/`put` all return one, and
-`cached_html_response` is the one place that reads it: on the first request that can use an
-encoding, it brotli- or gzip-encodes the document and stores the result; every later hit — from any
-concurrent request — reuses that stored `Arc<[u8]>` rather than compressing the identical bytes
-again. Before this, the outermost `CompressionLayer` (see Middleware) re-compressed a cache hit's
-HTML on every single request, which meant a fully-cached SSG page still paid a full compression pass
-per request. Documents under 256 bytes skip compression (the header overhead usually outweighs any
-savings), and every response — compressed or not — carries `Vary: Accept-Encoding`, since which body
-a client received depended on that header either way. A document with nowhere to keep a compressed
-copy (`CachedDocument::uncached`, used for error pages and other not-cache-backed responses) is
-compressed by the outer layer exactly as before.
 
 #### HmrTracker (`hmr_tracker.rs`)
 
@@ -1823,20 +1726,18 @@ impl NodeWorkerPool {
     pub async fn start(root, env) -> Result<Self>;
     pub async fn start_with_runtime(root, env, runtime) -> Result<Self>;
     pub async fn shutdown(&self);
-    pub async fn warmup(&self, project_root, routes) -> usize;
     pub async fn invalidate(&self, paths: Vec<String>);
     pub fn invalidate_from_watcher(&self, paths) -> Result<usize, String>;
-    pub async fn render_ssr(&self, ...) -> Result<WorkerResponse>;
     pub async fn render_client(&self, ...) -> Result<WorkerResponse>;
     pub async fn render_ssg(&self, ...) -> Result<WorkerResponse>;
     pub async fn resolve_static_params(&self, ...) -> Result<WorkerResponse>;
 }
 ```
 
-Persistent Node/Bun/Deno processes communicate via NDJSON over stdin/stdout. Pool size is 2–8
-(available parallelism clamped) for dev/prod and 1–8 for an explicitly sized build pool. Workers are
-selected by least in-flight work with a rotating tie-break offset. Failed workers are replaced
-automatically; only idempotent requests are retried once.
+Persistent Node/Bun/Deno processes communicate via NDJSON over stdin/stdout. `ruvyxa dev` starts up
+to four, which only compile browser modules; a build sizes its pool from its work, up to eight.
+Workers are selected by least in-flight work with a rotating tie-break offset. Failed workers are
+replaced automatically; only idempotent requests are retried once.
 
 **Worker recycling.** Production prerendering asks for an isolated module import per path
 (`render_ssg_isolated`) so page-module state cannot leak between paths. That isolation works by
@@ -1847,10 +1748,9 @@ worker can reclaim it. Replacing the process is the only operation that frees th
 Every completed worker import path reports the process's actual `retainedModuleUrls` count. The
 build pool retires a worker at `RUVYXA_PRERENDER_RECYCLE_AFTER` retained URLs (default 32; `0`
 disables recycling); the isolated-render counter remains a compatibility fallback for older worker
-scripts. Normal dev/HMR imports also mint a new content-addressed URL whenever emitted code changes,
-so the long-lived dev pool retires workers at 64 retained URLs. Retirement swaps the saturated
-worker out of selection immediately, then lets its already-admitted renders and API streams drain
-before the old process is shut down.
+scripts. The long-lived dev pool retires a worker at 64 retained URLs. Retirement swaps the
+saturated worker out of selection immediately, then lets its already-admitted renders drain before
+the old process is shut down.
 
 **Per-worker admission.** Inside each worker, `worker-pool.mjs` admits at most
 `RUVYXA_WORKER_MAX_CONCURRENCY` requests at a time (default: core count clamped to 2–8). The
@@ -1865,7 +1765,7 @@ queued request counts.
 
 | Variable                         | Default              | Effect                                                                |
 | -------------------------------- | -------------------- | --------------------------------------------------------------------- |
-| `RUVYXA_WORKER_POOL_SIZE`        | CPU count (2–8)      | Worker processes in the dev/prod pool                                 |
+| `RUVYXA_WORKER_POOL_SIZE`        | CPU count, at most 4 | Worker processes behind `ruvyxa dev` (2–8)                            |
 | `RUVYXA_WORKER_MAX_CONCURRENCY`  | CPU count (2–8)      | Requests one worker executes at once                                  |
 | `RUVYXA_WORKER_MAX_QUEUE`        | concurrency × 4      | FIFO requests waiting for a worker slot; full queue returns `RUV1705` |
 | `RUVYXA_WORKER_TIMEOUT_MS`       | 30000 / 300000 build | Per-request deadline, shared by Rust and the Node watchdog            |
@@ -1873,7 +1773,6 @@ queued request counts.
 | `RUVYXA_PRERENDER_RECYCLE_AFTER` | 32 (`0` disables)    | Isolated prerenders before a build worker is retired                  |
 | `RUVYXA_CACHE_MAX_ENTRIES`       | 256                  | Bundle and module cache entries per worker                            |
 | `RUVYXA_MEMORY_LIMIT_MB`         | 512                  | Heap threshold that triggers in-worker cache eviction                 |
-| `RUVYXA_RENDER_CACHE_SIZE`       | 1024 dev / 512 prod  | Render cache entries (capped at 16384)                                |
 
 #### StyleCollection (`style.rs`)
 
@@ -1885,31 +1784,6 @@ pub fn minify_css(css: &str) -> String;
 
 Walks `app/` script imports, resolves CSS/SCSS/Sass dependencies, compiles Sass, scopes CSS Modules,
 compiles Tailwind via `@tailwindcss/cli`. Minifies in production mode. Escapes `</style` in output.
-
-#### ActionSecurity (`action_security.rs`)
-
-```rust
-pub(crate) fn validate_action_request(headers, body_len, config, peer) -> Option<Response>;
-pub(crate) fn validate_action_payload(headers, body) -> Result<(&str, String), Box<Response>>;
-pub(crate) struct ActionRateLimiter { /* fixed slot array of sliding-window counters */ }
-pub struct IpPrefix { /* network address + prefix length */ }
-pub struct TrustedProxies { /* matchable prefixes from security.trustedProxyIps */ }
-```
-
-Validates: body size ≤ configured limit, Content-Type (JSON or form), same-origin (Origin == Host),
-Fetch Metadata, rate limit. Rate-limit key includes client IP (forwarded from trusted proxies),
-action path, and action name.
-
-The limiter hashes each key into one of `ACTION_RATE_LIMIT_SLOTS` (8192) counter slots, so its
-memory is fixed and admission is never refused for lack of room. A slot holds the current and
-previous window counts; the previous count is weighted by the fraction of it still inside the
-trailing window. A slot collision shares one budget between two keys, which can only limit a client
-early — never grant it extra. The hasher is seeded per process, so keys cannot be crafted to collide
-with a chosen victim.
-
-`TrustedProxies` matches a peer against exact addresses and CIDR ranges, unmapping IPv4-mapped IPv6
-peers first so an IPv4 range matches a dual-stack listener's `::ffff:a.b.c.d` form. Loopback is
-trusted independently of the configured list.
 
 #### PortBinding (`port_binding.rs`)
 
@@ -1926,19 +1800,13 @@ and binds first available.
 
 `serve(config: ServerConfig) -> Result<()>`:
 
-1. `validate_limits()` — reject over-limit body/rate config
-2. Discover routes, compile `RadixRouter`
-3. Start `NodeWorkerPool` via `start_with_runtime`
-4. Warmup: spawn background pre-bundling of page dependencies (when `watch` &&
-   `prebundle_dependencies`)
-5. Create `RenderCache` (dev or production), `HmrTracker`, `MiddlewareStack`
-6. Start the project worker (`WorkerHost`) when `proxy` is set, or in dev when `content_engine` is
-7. Build `AppState` with all components
-8. Start file watcher (if `watch`): uses `notify` crate, ignores
+1. Discover routes and compile the `RadixRouter`
+2. Prepare `DevHost`, and start the `NodeWorkerPool`
+3. Start the file watcher, ignoring
    `.git`/`.ruvyxa`/`target`/`dist`/`.npm-pack`/`.npm-smoke`/`node_modules`
-9. Register Axum routes, apply middleware stack, security headers middleware
-10. Bind listener with port fallback
-11. Serve with graceful shutdown (Ctrl-C / SIGTERM, 5s timeout)
+4. Start the server process in the background; a request that comes first waits for it
+5. Bind a listener, falling back to the next free port, and serve
+6. On Ctrl-C or SIGTERM, stop the server process and the workers
 
 ---
 
@@ -1950,11 +1818,16 @@ file event:
 1. Filter ignored paths
 2. `hmr_tracker.compute_update(paths)` → affected routes and event type, computed per lane (see
    below)
-3. If `full_reload` or no affected routes: full invalidation (manifest + render cache)
-4. Else: selective invalidation (styles only if CSS dep changed, render cache per route)
-5. `worker_pool.invalidate_from_watcher(paths)` — queued via `try_send` (non-blocking, sync-safe)
+3. Drop the routes, styles, and browser bundles the edit reaches — all of them for a new, removed,
+   or untracked file
+4. `worker_pool.invalidate_from_watcher(paths)` — queued via `try_send` (non-blocking, sync-safe)
+5. `DevHost::update()` tells the server process and waits for its answer. Editing
+   `instrumentation.ts`, or a file `proxy.handler` imports, replaces the process
 6. `hmr_payload()` builds the versioned wire message and broadcasts it via `reload_tx` to every
    connected HMR WebSocket client
+
+The rest of `ruvyxa.config.ts` is read once, when the command starts. Editing it prints a line that
+says to restart.
 
 HMR WebSocket handler validates Origin (cross-site connection blocked), then streams broadcast
 messages. See [HMR WebSocket Protocol](#1-hmr-websocket-protocol) for the current wire shape.
@@ -1973,20 +1846,13 @@ other's.
 - **Router**: Radix trie, O(path depth) lookup. Static segments prioritized over params, params over
   catch-alls. No regex.
 - **Worker pool**: Persistent Node/Bun/Deno processes. Each communicates via NDJSON over
-  stdin/stdout. Pool size clamped 2-8. Least-loaded selection, auto-replacement on failure.
-- **Render cache**: LRU with hash-indexed doubly-linked list. Keys prefixed by render type (`ssr:`,
-  `client:`) and optionally strategy namespace (`ssg:`, `isr:`, `ppr:`). TTL-based expiry.
+  stdin/stdout. Least-loaded selection, auto-replacement on failure.
 - **HMR**: Reverse dependency map from `HmrTracker`. Only evicts affected routes. CSS-only edits
   never invalidate JS bundles. Layout changes trigger full reload.
 - **Style pipeline**: Import-graph walk from `app/` scripts, resolves TS path aliases, compiles
   Sass, scopes CSS Modules, compiles Tailwind. Minified in production.
-- **Action security**: Multi-layer: body limit, content-type check, same-origin (Origin vs Host),
-  Fetch Metadata, per-key sliding-window rate limiter with forwarded-proxy support.
 - **Port binding**: Sequential fallback +100 ports. Detects and prints the owning process via
   `netstat`/`lsof`.
-- **Project worker**: `proxy.handler` and dev content artifacts via the `WorkerHost` pool, the
-  round-trip serialized over stdio. `proxy.matcher` is compiled natively, so a request it does not
-  name never crosses the process boundary.
 - **Security headers**: Applied to all responses unless `security_headers: false`. Defaults (7, each
   set only if the application has not already set it): `X-Content-Type-Options: nosniff`,
   `Referrer-Policy: strict-origin-when-cross-origin`,
@@ -1999,217 +1865,65 @@ other's.
 
 ## Middleware
 
-**Crate**: `ruvyxa_middleware` **Sources**:
-`crates/ruvyxa_middleware/src/{config,stack,builtin,client_ip,route_rules,worker_host}.rs`
+**Sources**: `packages/ruvyxa/runtime/serverless-handler.mjs`,
+`packages/@ruvyxa/core/src/route-rules.ts`, `crates/ruvyxa_cli/src/request_config.rs`
 
-### Purpose
+The same code answers `ruvyxa dev`, `ruvyxa start`, and every deployment, inside the server process.
+The CLI validates the configuration once, when it loads it, so a mistake is reported by
+`ruvyxa build` rather than by the first request.
 
-Ruvyxa middleware has three layers: a compact set of built-in Tower layers toggled from
-`ruvyxa.config.ts`; the route-rule evaluator (`route_rules.rs`) that compiles `headers()`,
-`redirects()`, `rewrites()`, and `proxy.matcher` to regexes and answers them natively; and the
-worker host (`worker_host.rs`) that runs `proxy.handler` in child processes over JSON-lines
-stdin/stdout. There is no ordering DSL, no abstract compression algorithm enum, no `RateLimitStore`
-trait — the built-in set is intentionally minimal.
-
-### Configuration (`config.rs`)
-
-#### `MiddlewareConfig`
-
-```rust
-pub struct MiddlewareConfig {
-    pub builtin: BuiltinMiddlewareConfig,
-    pub workers: Option<usize>,      // project worker pool size, validated 1..=8
-    pub timeout_ms: Option<u64>,     // project worker call timeout, 1..=300_000ms
-}
-```
-
-`workers` and `timeout_ms` control the project worker host only. Built-in middleware is always
-in-process and unconstrained.
-
-Serde: `rename_all = "camelCase"`, `deny_unknown_fields`.
-
-#### `BuiltinMiddlewareConfig`
-
-```rust
-pub struct BuiltinMiddlewareConfig {
-    pub cors: Option<CorsConfig>,                   // optional CORS
-    pub timing: bool,                               // X-Response-Time header, default true
-    pub logging: bool,                              // request logging, default true (serde: "log")
-    pub rate_limit: Option<RateLimitConfig>,         // optional rate limiting (serde: "rate")
-    pub headers: BTreeMap<String, String>,           // custom response headers
-}
-```
-
-All fields optional via `serde(default)`. `timing` and `logging` default to `true` in Rust and
-`false` if omitted in JSON — the serde default functions (`default_true`) match the Rust `Default`
-impl.
-
-#### `CorsConfig`
-
-```rust
-pub struct CorsConfig {
-    pub origins: Vec<String>,     // allowed origins, ["*"] for permissive
-    pub methods: Vec<String>,     // default: GET, POST, PUT, DELETE, OPTIONS
-    pub headers: Vec<String>,     // allowed request headers
-    pub credentials: bool,        // allow credentials
-    pub max_age: u64,             // preflight cache seconds, default 86400
-}
-```
-
-No separate `expose_headers` field — the real CORS layer is a hand-written Tower service that sets
-`Access-Control-Allow-Origin`, `Allow-Methods`, `Allow-Headers`, `Allow-Credentials`, and `Max-Age`
-on matching origins. Preflight `OPTIONS` requests are caught and returned `204 No Content`.
-Non-matching origins get `Vary: Origin` appended to prevent cache poisoning but no CORS headers.
-
-#### `RateLimitConfig`
-
-```rust
-pub struct RateLimitConfig {
-    pub max_requests: usize,    // max requests per window (serde: "max")
-    pub window_secs: u64,       // window duration in seconds (serde: "window")
-    pub key_by: String,         // "ip" (default) or "header:<name>"
-}
-```
-
-The rate limiter is a per-process in-memory token bucket (`BTreeMap<String, RateBucket>`). Buckets
-refill when the window elapses. A hard cap of 10,000 tracked keys triggers lazy GC. Key extraction
-defaults to `req.extensions().get::<SocketAddr>` (the transport peer); forwarding client identity
-requires an explicit `key: "header:x-forwarded-for"`.
-
-### Validation Rules
-
-`MiddlewareStack::validate()` rejects invalid configurations before any layer is installed:
-
-| Rule                                           | Error                                             |
-| ---------------------------------------------- | ------------------------------------------------- |
-| `workers` outside `1..=8`                      | `RUV1602 config field 'middleware.workers' ...`   |
-| `timeoutMs` outside `1..=300_000`              | `RUV1602 config field 'middleware.timeoutMs' ...` |
-| Custom header name/value unparseable           | `Invalid custom response header '{name}'`         |
-| CORS `credentials: true` with `origins: ["*"]` | Must use explicit origin allowlist                |
-| CORS method unparseable                        | `Invalid CORS method '{method}'`                  |
-| CORS header unparseable                        | `Invalid CORS header '{header}'`                  |
-| Rate limit `max` is `0`                        | `Rate limit 'max' must be greater than 0`         |
-| Rate limit `window` is `0`                     | `Rate limit 'window' must be greater than 0`      |
-| Rate limit `key` not `ip` or `header:<name>`   | Must be `ip` or `header:<valid-header-name>`      |
-
-### MiddlewareStack (`stack.rs`)
-
-Layers are applied bottom-to-top on the Axum `Router`. The outermost layer runs first:
+### Order
 
 ```
 Request
-  ↓
-  CompressionLayer (always on — gzip + brotli, sized bodies only)
-  ↓
-  CorsLayer          (if configured)
-  ↓
-  RateLimitLayer     (if configured)
-  ↓
-  TimingLayer        (if enabled)
-  ↓
-  RequestLoggingLayer (if enabled)
-  ↓
-  CustomHeadersLayer  (if non-empty)
-  ↓
-  Route handler
-  ↓
-Response
+  ↓ request log and X-Response-Time   (on unless turned off)
+  ↓ rate limit                        (if configured)
+  ↓ CORS                              (if configured; answers a preflight)
+  ↓ headers() and redirects()
+  ↓ proxy.handler                     (when proxy.matcher names the path)
+  ↓ rewrites() · beforeFiles
+  ↓ framework endpoint, published file, or route
+Response + custom headers and security defaults
 ```
 
-**Compression** uses a custom `CompleteBodyCompressionPredicate` that only compresses responses
-whose body has an exact size hint. Streaming/unknown-size bodies bypass compression to avoid
-incomplete chunked encoding.
+### Built-in middleware
 
-**CORS** is a hand-written service, not `tower_http::cors::CorsLayer`. It inspects the `Origin`
-header, matches against the allowlist, and short-circuits preflight `OPTIONS` requests to `204`.
-Rejected origins get `Vary: Origin` but no CORS headers.
+| Field     | Options                                                  | Default                                      |
+| --------- | -------------------------------------------------------- | -------------------------------------------- |
+| `cors`    | `origins`, `methods`, `headers`, `credentials`, `maxAge` | off; methods GET, POST, PUT, DELETE, OPTIONS |
+| `timing`  | boolean                                                  | on                                           |
+| `log`     | boolean                                                  | on                                           |
+| `rate`    | `max`, `window` (seconds), `key`                         | off; key `ip`                                |
+| `headers` | response header names and values                         | none                                         |
 
-**Rate limiting** uses `RateLimitLayerWithKey` which decorates `RateLimitLayer` with a key
-extraction strategy. The bucket is shared across clones via `Arc<Mutex<BTreeMap>>`.
+Rate limiting is per process and in memory, with at most 10,000 tracked keys. At capacity the least
+recently started bucket makes room. There is no shared store; put a limiter in front of several
+instances when they must share one.
 
-**Timing** emits `X-Response-Time` in milliseconds.
+### Validation
 
-**Logging** assigns a `x-request-id` (from incoming header or auto-generated `ruvyxa-{hex}`) and
-logs method, path, status, and duration at `info` level.
+| Rule                                           | Code      |
+| ---------------------------------------------- | --------- |
+| CORS `credentials: true` with `origins: ["*"]` | `RUV1602` |
+| CORS method or header that is not a valid name | `RUV1602` |
+| Rate limit `max` or `window` of `0`            | `RUV1602` |
+| Rate limit `key` not `ip` or `header:<name>`   | `RUV1602` |
+| Custom header with an invalid name or value    | `RUV1602` |
 
-### Route rules (`route_rules.rs`)
+### Route rules
 
-`compile_route_rules` turns the rendered `headers`, `redirects`, and `rewrites` lists into
-`CompiledRouteRules`, and `compile_proxy` turns `proxy.matcher` into `CompiledProxy`. Every source
-is a path-to-regexp pattern compiled with `fancy-regex` (the `/((?!api|static).*)` idiom is a
-negative lookahead) and matched against the canonical request path, whole and case-insensitively.
-`has`/`missing` conditions read headers, cookies, query, and host; named captures become parameters,
-which substitute into destinations and header values. The grammar and semantics are held to
-`tests/fixtures/route-rules-conformance.json`, replayed by this module and by
-`packages/@ruvyxa/core/src/route-rules.ts` for every deployed build.
+Every `headers`, `redirects`, `rewrites`, and `proxy.matcher` source is a path-to-regexp pattern,
+matched against the canonical request path, whole and case-insensitively. `has`/`missing` conditions
+read headers, cookies, query, and host; named captures become parameters, which substitute into
+destinations and header values. `config-renderer.mjs` compiles every rule while the configuration
+loads, so a bad pattern is a `RUV1602` before the server starts. The grammar and semantics are held
+by `tests/fixtures/route-rules-conformance.json`.
 
-### WorkerHost (`worker_host.rs`)
+### `proxy.handler`
 
-`proxy.handler` runs in one or more persistent child processes of the selected runtime. The runtime
-script (`project-worker.mjs`) loads the compiled config and communicates over newline-delimited JSON
-on stdin/stdout.
-
-#### Lifecycle
-
-1. `WorkerHost::start_pool(root, script, executable, executable_args, pool_size, timeout)` spawns
-   workers
-2. Worker startup sends `{"hook":"describe"}` — the worker responds with `WorkerDescriptor`
-3. Workers beyond the first are only spawned if the descriptor declares a `proxy`
-
-#### Descriptor
-
-```rust
-pub struct WorkerDescriptor {
-    pub proxy: bool,
-    pub react_compiler: bool,
-    pub content: Vec<String>, // artifact paths the content engine serves in dev
-}
-```
-
-The matcher is not in the descriptor: `proxy.matcher` is compiled natively from the rendered config,
-so the host decides which requests cross to the worker without asking it.
-
-#### Call Protocol
-
-Calls are dispatched to workers round-robin. If the selected worker is busy, the pool scans for an
-idle worker before queueing (avoids head-of-line blocking on long handlers).
-
-- `execute_proxy(&WireRequest) -> WireRequestResult` — the handler either answers with a
-  `WireResponse`, continues with a rewritten `WireRequest`, or continues unchanged
-- `content_artifact(path) -> Option<ContentArtifact>` — a dev-only content-engine artifact derived
-  from the current content tree
-
-#### Failure Recovery
-
-| Scenario                         | Behavior                                                |
-| -------------------------------- | ------------------------------------------------------- |
-| Call returns error               | Error propagated to caller; worker left alive           |
-| Request never reached the worker | Worker restarted once; call retried                     |
-| Worker exits after the request   | Worker restarted; call retried only if it is idempotent |
-| JSON protocol corrupted          | Worker declared poisoned; replaced without retry        |
-| Call times out (> `timeout_ms`)  | Worker poisoned; replaced without retry                 |
-
-A retry is safe only when the worker cannot have acted on the first attempt. Write and flush
-failures are reported as _not delivered_ and are always retried. A failure while reading the
-response means the request did reach the worker, so it is retried only for calls with no observable
-effect — `describe` and `content.artifact`. Retrying a delivered `proxy` call would run its side
-effects twice.
-
-### Under the Hood
-
-- The built-in CORS layer is **not** `tower_http::cors::CorsLayer` — it is a hand-written service to
-  keep dependencies minimal and give precise control over preflight handling and the `Vary` header.
-- The rate limiter is **in-process only**. There is no Redis backend, no `RateLimitStore` trait.
-  High-cardinality token buckets (10k+) trigger a full sweep of expired entries.
-- Compression is applied **to all routes unconditionally** but only activates on responses with a
-  known content-length. Streaming and chunked responses are not run through the async compression
-  adapter. The current server source does not provide an SSE endpoint; do not infer SSE support from
-  this compression rule.
-- Project workers are **not restarted automatically** after a failed call unless the process itself
-  died or the protocol stream was poisoned. Application-level errors are returned to the caller
-  without process replacement.
-- The pool size fan-out to >1 workers only happens when the descriptor declares a `proxy`. A
-  content-only worker sees a single process regardless of the configured pool size.
+The handler is compiled with the application and runs inside the server process, on every host. It
+may answer the request, continue with a rewritten one, or continue unchanged. The render deadline
+covers it.
 
 ---
 
@@ -2221,9 +1935,9 @@ effects twice.
 ### Summary
 
 The worker pool consists of long-lived Node, Bun, or Deno processes that execute application
-JavaScript: SSR, SSG, API routes, server actions, client bundles, and static-parameter work. Rust
-selects workers and manages their lifecycle over NDJSON on stdin/stdout; each worker independently
-enforces bounded request admission.
+JavaScript for the CLI: prerendering, static parameters, and browser bundles. Rust selects workers
+and manages their lifecycle over NDJSON on stdin/stdout; each worker independently enforces bounded
+request admission.
 
 ---
 
@@ -2254,24 +1968,14 @@ Request types (`WorkerRequest`, serialized with `#[serde(tag = "type")]`):
 
 | Type           | Purpose                                    | Idempotent |
 | -------------- | ------------------------------------------ | ---------- |
-| `ssr`          | Render a page for a request path           | ✅         |
 | `ssg`          | Render a page for prerendering             | ✅         |
 | `staticParams` | Resolve `generateStaticParams` for a route | ✅         |
 | `client`       | Build the browser bundle for a route       | ✅         |
-| `api`          | Execute an API route handler               | ❌         |
-| `action`       | Execute a server action                    | ❌         |
-| `warmup`       | Pre-populate the bundle cache              | ✅         |
+| `clientVendor` | Build the shared development dependencies  | ✅         |
 | `invalidate`   | Drop cache entries for changed files       | ✅         |
 | `ping`         | Health check and worker statistics         | ✅         |
 
-`is_idempotent()` is the single source of truth for what may be retried. `api` and `action` are
-excluded because re-running them would duplicate side effects.
-
-An `api` response is **framed** rather than a single message: `api-start`, then any number of
-`api-chunk` frames (body bytes base64-encoded, 64 KiB each), then a terminal frame. This is what
-makes streaming responses possible across the boundary. `WorkerResponse::is_terminal()` decides when
-a response is complete, and `header_pairs` is preferred over the legacy `headers` map so repeated
-`Set-Cookie` values survive.
+A page, an API route, or an action never crosses this pipe: those run in the server process.
 
 Lines are read with a bounded reader rather than `AsyncBufReadExt::lines()`, capped at 64 MiB by
 default (`RUVYXA_WORKER_MAX_LINE_BYTES`). `lines()` grows without limit until it finds a newline, so
@@ -2291,9 +1995,10 @@ const MIN_POOL_SIZE: usize = 2;
 const MAX_POOL_SIZE: usize = 8;
 ```
 
-The dev and production servers use `available_parallelism()` clamped to 2–8, overridable with
-`RUVYXA_WORKER_POOL_SIZE`. A build passes an explicit count instead, clamped to 1–8: a build with
-one prerender job should not start an idle second process just because a long-lived server wants a
+`ruvyxa dev` uses `available_parallelism()`, at most `DEFAULT_POOL_SIZE`: its workers only compile
+browser modules, and more than four made startup no faster in our tests. `RUVYXA_WORKER_POOL_SIZE`
+sets 2–8 instead. A build passes an explicit count instead, clamped to 1–8: a build with one
+prerender job should not start an idle second process just because a long-lived server wants a
 higher minimum.
 
 Workers are spawned concurrently — each spawn does blocking process setup — and the pool pings
@@ -2350,12 +2055,8 @@ hangs. `invalidate` and `ping` bypass the queue — delaying a cache invalidatio
 worker serving stale bundles exactly when it is busiest, and a health check that queues behind
 renders cannot report on them.
 
-Concurrent renders are also **coalesced** when their complete observable input is identical. SSR
-identity includes project/app/page files, route pattern, concrete path and query target, params,
-method, and the ordered request header pairs (with case-normalized names and duplicate values
-preserved). `requestPath` remains the canonical routing/render path while the additive
-`requestTarget` carries path plus query into `RequestContext.url`. SSG uses its page/path/params,
-render mode, and isolation flag (`renderCoalesceMap`).
+Concurrent renders are also **coalesced** when their complete observable input is identical: page,
+path, params, render mode, and isolation flag (`renderCoalesceMap`).
 
 ---
 
@@ -2366,18 +2067,15 @@ pub async fn send(&self, request: WorkerRequest) -> Result<WorkerResponse>
 async fn replace_failed_worker(&self, index: usize, failed: &Arc<Worker>) -> Option<Arc<Worker>>
 ```
 
-| Scenario                                   | Behavior                                                 |
-| ------------------------------------------ | -------------------------------------------------------- |
-| Worker returns an error response           | Propagated to the caller; worker left alive              |
-| Send/receive fails, request idempotent     | Worker replaced, request retried once on the replacement |
-| Send/receive fails, request not idempotent | Worker replaced, error returned                          |
-| Response times out                         | Error returned; the Node watchdog fails the request too  |
-| Replacement cannot spawn                   | Logged; the pool continues at reduced capacity           |
+| Scenario                         | Behavior                                                 |
+| -------------------------------- | -------------------------------------------------------- |
+| Worker returns an error response | Propagated to the caller; worker left alive              |
+| Send/receive fails               | Worker replaced, request retried once on the replacement |
+| Response times out               | Error returned; the Node watchdog fails the request too  |
+| Replacement cannot spawn         | Logged; the pool continues at reduced capacity           |
 
-The worker slot is replaced before the retry decision, so the failed worker cannot be selected again
-by a concurrent request. A streaming API response that was already in flight when its worker exited
-is delivered a body error (`RUV1704`) rather than a clean EOF, so a truncated response is never
-mistaken for a complete one.
+The worker slot is replaced before the retry, so the failed worker cannot be selected again by a
+concurrent request. Everything a worker does can be repeated safely.
 
 ---
 
@@ -2406,14 +2104,11 @@ async fn retire_worker_if_saturated(
 
 A worker is retired once it reaches its retained-module budget:
 
-- **Current workers report the actual count.** SSR, API, action, client, warmup, and SSG imports all
-  contribute when they mint a distinct URL. Framed API responses report the count at `api-start`,
-  after the route import is complete, and again on the terminal frame.
-- **Older workers remain build-compatible.** If telemetry is absent, only an isolated prerender
-  advances the compatibility counter because that request is known to mint a fresh URL.
+- **The count is the worker's own.** Client and SSG imports contribute when they mint a distinct
+  URL, and every terminal response reports the total.
 - **Busy workers drain safely.** The pool installs a replacement before accepting more work in that
-  slot. The saturated process remains alive until its pending map is empty, so sibling renders and
-  API body streams are not truncated.
+  slot. The saturated process remains alive until its pending map is empty, so sibling renders are
+  not cut off.
 
 If the replacement cannot spawn, the saturated worker is kept and its counter reset: losing pool
 capacity mid-build is strictly worse than carrying the retained graphs.
@@ -2435,10 +2130,7 @@ The dev server uses a fixed 64-URL bound. Build pools use the configured isolate
 A 30-second interval checks `heapUsed` against `RUVYXA_MEMORY_LIMIT_MB` (512) through the same
 `CachePressureController` (`runtime/cache-budget.mjs`) hysteresis policy the native build cache
 implements — soft pressure evicts half of `bundleCache` and clears `moduleCache`; hard pressure also
-clears the compiler cache and sets `stopSpeculation`, which gates the `warmup` worker action: a
-warmup request received while the worker is under hard pressure returns
-`{ ok: true, warmed: 0, skipped: 'memory-pressure' }` instead of doing more speculative work while
-already short on memory. The timer is `unref`'d so it never keeps the process alive.
+clears the compiler cache. The timer is `unref`'d so it never keeps the process alive.
 
 ---
 
@@ -2456,7 +2148,7 @@ wedged worker cannot hold up server shutdown.
 
 | Variable                         | Default              | Effect                                                        |
 | -------------------------------- | -------------------- | ------------------------------------------------------------- |
-| `RUVYXA_WORKER_POOL_SIZE`        | CPU count (2–8)      | Worker processes in the dev/prod pool                         |
+| `RUVYXA_WORKER_POOL_SIZE`        | CPU count, at most 4 | Worker processes behind `ruvyxa dev` (2–8)                    |
 | `RUVYXA_WORKER_MAX_CONCURRENCY`  | CPU count (2–8)      | Requests one worker executes at once                          |
 | `RUVYXA_WORKER_MAX_QUEUE`        | concurrency × 4      | Maximum FIFO waiters; excess work fails with `RUV1705`        |
 | `RUVYXA_WORKER_TIMEOUT_MS`       | 30000 / 300000 build | Per-request deadline, shared by Rust and the Node watchdog    |
@@ -2493,7 +2185,7 @@ wedged worker cannot hold up server shutdown.
 3. **Request IDs, not request/response lockstep** — Several requests occupy one worker concurrently,
    which is what makes a data-fetching render's I/O wait useful instead of idle.
 4. **Least-loaded selection** — A single slow render cannot serialize unrelated requests behind it.
-5. **Retry gated on idempotency** — Recovery never turns one action into two.
+5. **One retry on a new process** — Work here has no side effects, so a crash costs time, not data.
 6. **Recycling gated on isolation and idleness** — The only unbounded resource is bounded, without
    dropping work in progress or charging the dev server for a cost it does not incur.
 7. **Bounded FIFO admission** — Short bursts are absorbed predictably; sustained overload fails
@@ -2508,8 +2200,8 @@ wedged worker cannot hold up server shutdown.
 ### Summary
 
 Ruvyxa uses three distinct concurrency domains: (1) async Tokio for HTTP and process I/O, (2) a pool
-of long-lived JavaScript worker **processes** for rendering and runtime work, and (3) rayon for
-parallel compilation. Each domain is designed for its workload—there is no one-size-fits-all
+of long-lived JavaScript worker **processes** for prerendering and browser bundles, and (3) rayon
+for parallel compilation. Each domain is designed for its workload—there is no one-size-fits-all
 runtime.
 
 ---
@@ -2520,8 +2212,7 @@ runtime.
 
 - Dev server HTTP accept loop
 - HMR WebSocket connections
-- Static file serving
-- Server action handlers
+- Passing requests to the server process, and streaming its answers back
 
 #### Mechanism
 
@@ -2543,11 +2234,11 @@ async fn main() {
 
 Multiple Tokio runtimes exist:
 
-| Runtime                   | Scope                           | Concurrency responsibility                                                                                   |
-| ------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Host Tokio runtime        | Dev server and CLI async paths  | Axum I/O, watcher handoff, worker stdio, timers, graceful shutdown, and asynchronous coordination            |
-| JavaScript worker process | SSR/SSG/API/action/client work  | Its runtime event loop plus bounded request admission; the Rust host does not execute React rendering itself |
-| Rayon pool                | Compiler and image optimization | CPU-parallel source transforms and image variants, bounded by the relevant build configuration               |
+| Runtime                   | Scope                            | Concurrency responsibility                                                                                   |
+| ------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Host Tokio runtime        | Dev server and CLI async paths   | HTTP, watcher handoff, worker stdio, timers, graceful shutdown, and asynchronous coordination                |
+| JavaScript worker process | Prerendering and browser bundles | Its runtime event loop plus bounded request admission; the Rust host does not execute React rendering itself |
+| Rayon pool                | Compiler and image optimization  | CPU-parallel source transforms and image variants, bounded by the relevant build configuration               |
 
 #### Why Tokio (not smol, monoio)
 
@@ -2559,12 +2250,10 @@ Multiple Tokio runtimes exist:
 
 ---
 
-### Domain 2: JavaScript Worker-Process Pool (Rendering and Runtime Work)
+### Domain 2: JavaScript Worker-Process Pool
 
 #### Where
 
-- React rendering and streaming
-- API routes and server actions
 - Client bundle compilation and static parameter resolution
 - Build-time static page generation (`ruvyxa build` for SSG routes)
 
@@ -2655,27 +2344,6 @@ into an arbitrary winner: the whole batch completes, then the first error is ret
 
 Every lock below is a `tokio::sync` lock held across `.await` points, not a `std::sync` one.
 
-#### Render cache
-
-```rust
-pub struct RenderCache {
-    entries: RwLock<HashMap<Arc<str>, CacheEntry>>,
-    order: RwLock<RecencyList>,
-    capacity: usize,
-    ttl: Duration,
-    hits: AtomicU64,
-    misses: AtomicU64,
-}
-```
-
-- Two locks, not one: a cache hit takes `entries` for reading and `order` for writing (to promote
-  the key). A single lock would serialize concurrent hits on different keys.
-- `hits`/`misses` are `AtomicU64` with `Relaxed` ordering — they are reported, never branched on.
-- The two maps must agree on which keys exist. Any operation that removes a key holds **both** locks
-  for the whole removal. Releasing `entries` first leaves a window where a concurrent `put` of the
-  same key re-inserts it and pushes it onto `order`, after which the removal drops it from `order`
-  alone — an entry eviction can never reach again.
-
 #### HMR dependency tracker
 
 ```rust
@@ -2700,17 +2368,7 @@ child:   Mutex<Option<Child>>,
   `Mutex`, not `RwLock`: every access mutates.
 - `child` is the subprocess handle, held so a restart cannot race two live workers.
 
-#### Lock ordering
-
-```
-Acquire order (never the reverse):
-  1. RenderCache::entries
-  2. RenderCache::order
-```
-
-That is the only place in the dev server where two locks are held at once, so it is the only
-ordering that has to be maintained. Every other lock above is a leaf: it is taken, used, and
-released without acquiring another.
+No code in the dev server holds two of these locks at once.
 
 ---
 
@@ -2721,7 +2379,6 @@ released without acquiring another.
 | `ruvyxa_graph`       | None (single-threaded, `&mut` caches)       | Sequential                        |
 | `ruvyxa_bundler`     | `rayon`                                     | Parallel (file-level)             |
 | `ruvyxa_dev_server`  | `tokio` `RwLock`/`Mutex`, atomics, channels | Mixed (async I/O + worker pool)   |
-| `ruvyxa_middleware`  | `Arc<WorkerHost>`                           | Async (Tokio tower layers)        |
 | `ruvyxa_diagnostics` | None (owned values)                         | Sequential                        |
 | `ruvyxa_cli`         | Tokio runtime                               | Async (main) + sequential (build) |
 
@@ -2738,21 +2395,17 @@ released without acquiring another.
 3. **`rayon` over async compilation** — Compilation is pure CPU work with no I/O waiting. `rayon` is
    more efficient than `tokio::task::spawn_blocking` for CPU parallelism because it uses
    work-stealing and avoids Tokio's task scheduling overhead.
-4. **`RwLock` where reads dominate** — HMR dependency lookups and render-cache hits are read-mostly
-   and concurrent. A `Mutex` would serialize them; `RwLock` lets them proceed together and reserves
-   exclusion for the rare write.
+4. **`RwLock` where reads dominate** — HMR dependency lookups are read-mostly and concurrent. A
+   `Mutex` would serialize them; `RwLock` lets them proceed together and reserves exclusion for the
+   rare write.
 
 ---
 
 ## Protocols
 
-**Scope**: Cross-crate (dev server HMR, server actions, client module protocol) **Source**:
-`crates/ruvyxa_dev_server/src/{lib,framework_endpoints,hmr_endpoint}.rs`
-
-> Every endpoint below is verified against `lib.rs`'s route table and the handler bodies in
-> `framework_endpoints.rs` and `hmr_endpoint.rs`. All framework endpoints live under `/__ruvyxa/`
-> (double underscore) — see the Framework Endpoints table in the Dev Server section, which this
-> section cross-checks against rather than restates.
+**Sources**: `crates/ruvyxa_dev_server/src/{framework_endpoints,hmr_endpoint}.rs` for HMR and
+development bundles, `packages/ruvyxa/runtime/serverless-handler.mjs` for actions. All of them live
+under `/__ruvyxa/`.
 
 ### Summary
 
@@ -2838,18 +2491,13 @@ next to that page (`RUV1501` if missing).
 
 #### Response
 
-The status, headers, and body are whatever `render_action` returns from the worker — there is no
-fixed `{ data }` / `{ error, message, code }` envelope. A worker-reported failure is converted to a
-diagnostic (`action_error_code`, default `RUV1500`) and surfaced as a `500` with the framework's
-public-error formatting, not a structured JSON error object.
+The action's result, or its error, under the status the action chose. `serverless-handler.mjs`
+answers it on every host.
 
 #### Security
 
-Enforced by `validate_action_request` / `validate_action_payload` (Action Security in the Dev Server
-section) before the handler runs: body size ceiling, allowed `Content-Type`, same-origin check,
-Fetch Metadata headers, and a per-key sliding-window rate limit. There is no separate CSRF header —
-no `Ruvyxa-Action` header exists in the source — so same-origin plus Fetch Metadata is the CSRF
-defense.
+Checked before the handler runs: body size, `Content-Type`, same origin, Fetch Metadata, and a rate
+limit. There is no separate CSRF header, so same-origin plus Fetch Metadata is the CSRF defense.
 
 ---
 
@@ -2869,26 +2517,15 @@ re-evaluated against current source.
 
 #### Production: static content-addressed bundle
 
-Production build output serves precompiled bundles from `.ruvyxa/client/<blake3-hash>.js` as static
-files (`static_assets.rs`), with `Cache-Control: public, max-age=31536000, immutable` — safe only
-because the filename changes when the content does. This is the file the route manifest
-(`/__ruvyxa/client/route-manifest.json`) points browsers at. A revalidation of a bundle answers from
-the same in-memory ETag fingerprint index `public/` files use (below), instead of re-reading and
-re-hashing the file to produce a `304` with an empty body.
+A build writes each bundle to `client/` under a name that holds its content hash, served with
+`Cache-Control: public, max-age=31536000, immutable`. The route manifest
+(`/__ruvyxa/client/route-manifest.json`) points browsers at them.
 
-#### `public/` files (`serve_public_file`, `static_assets.rs`)
+#### `public/` files (`standalone-files.ts`)
 
-Served with `Cache-Control: public, max-age=3600, must-revalidate` and an ETag. A bounded
-insertion-ordered `(path → (len, mtime) → etag)` index answers a matching `If-None-Match` without
-touching the file, so the steady state — a browser re-asking for a file it already has, which
-`must-revalidate` guarantees happens on every navigation — costs a map lookup rather than a read and
-a blake3 hash.
-
-A file above a threshold (8 MiB default, `RUVYXA_STREAM_ASSET_THRESHOLD_BYTES`) is streamed to the
-response instead of read into memory first; peak memory otherwise scales with the number of large
-files being served concurrently. A streamed file's ETag is weak (`W/"<len>-<mtime>"`) rather than a
-content hash, since no hash can be computed without holding the whole file at once — HTTP defines
-weak validators for exactly this case.
+Streamed from disk with `Cache-Control: public, max-age=3600, must-revalidate`, an ETag, and support
+for ranges. They come after `redirects()`, `proxy.handler`, and `beforeFiles`, so a rule that guards
+a path guards the files under it.
 
 #### Wire format (both modes)
 
@@ -2908,8 +2545,7 @@ apart.
 | Client Module   | HTTP GET  | JavaScript (IIFE)       | Server → Client            | Dev: none · Prod: immutable (1y) |
 | Worker (NDJSON) | stdio     | NDJSON                  | Bidirectional (internal)   | N/A                              |
 
-There is no `/render` proxy endpoint — the dev server dispatches to the worker pool in-process, not
-over an internal HTTP hop.
+`ruvyxa dev` reaches the server process over HTTP on the loopback interface.
 
 ---
 
@@ -2922,7 +2558,7 @@ over an internal HTTP hop.
    are content-hashed, so `immutable` cannot serve a stale file. The dev endpoint compiles on demand
    from mutable source, so it deliberately carries no such header.
 3. **Action as POST-only** — server actions mutate state. HTTP POST is the correct semantics, and
-   `validate_action_request` rejects non-POST before any handler runs.
+   anything else is refused before a handler runs.
 4. **Module registry over ESM** — ES modules (`<script type="module">`) have cross-origin and CORS
    complications with HMR. A synchronous `__ruvyxa` registry is simpler and works with the IIFE
    output format.
@@ -3540,7 +3176,7 @@ conventional strings.
 
 ## Security
 
-**Scope**: Cross-crate (middleware, CLI, dev server, graph validation)
+**Scope**: Server (requests), CLI and bundler (builds), graph (validation)
 
 ### Summary
 
@@ -3553,27 +3189,15 @@ server/client boundary enforcement, private env var isolation, and origin valida
 
 #### Configuration
 
-The real struct — see [`BuiltinMiddlewareConfig`](#configuration-configrs) in the Middleware
-section, which this restates rather than duplicates with different field names:
-
-```rust
-pub struct CorsConfig {
-    pub origins: Vec<String>,     // allowed origins; ["*"] for permissive
-    pub methods: Vec<String>,     // default: GET, POST, PUT, DELETE, OPTIONS
-    pub headers: Vec<String>,     // allowed request headers
-    pub credentials: bool,        // allow credentials, default false
-    pub max_age: u64,             // preflight cache seconds, default 86400
-}
-```
-
-There is no `expose_headers` field.
+`middleware.builtin.cors` takes `origins`, `methods`, `headers`, `credentials`, and `maxAge`; see
+[Middleware](#middleware) for the defaults.
 
 #### Runtime
 
-Not `tower_http::cors::CorsLayer` — a hand-written Tower service. It matches `Origin` against the
-allowlist and short-circuits preflight `OPTIONS` to `204 No Content`. Non-matching origins get
-`Vary: Origin` appended but no CORS headers; `MiddlewareStack::validate()` rejects
-`credentials: true` combined with `origins: ["*"]` before the layer is installed.
+`Origin` is matched against the allowlist, and a preflight `OPTIONS` is answered with
+`204 No Content`. Another origin gets `Vary: Origin` and no CORS headers. The CLI refuses
+`credentials: true` together with `origins: ["*"]`. `tests/fixtures/cors-conformance.json` holds the
+behavior.
 
 #### Default
 
@@ -3586,27 +3210,16 @@ production. There is no built-in dev-mode allowlist.
 
 #### Configuration
 
-The real struct — see [`RateLimitConfig`](#configuration-configrs) in the Middleware section:
+`middleware.builtin.rate` takes `max`, `window` in seconds, and `key`: `ip`, the transport peer, or
+`header:<name>`.
 
-```rust
-pub struct RateLimitConfig {
-    pub max_requests: usize,   // serialized as "max"
-    pub window_secs: u64,      // serialized as "window"
-    pub key_by: String,        // "ip" (default) or "header:<name>"
-}
-```
-
-`key_by` is a string, not an enum, because it crosses the TypeScript config boundary as one. Any
-value that is not `header:<name>` falls back to the transport peer address.
-
-That fallback is deliberate: forwarded headers are client-supplied. `X-Forwarded-For` is only
+The peer is the default because forwarded headers are client-supplied. `X-Forwarded-For` is only
 trusted when a deployment opts in explicitly with `key: "header:x-forwarded-for"`, behind a proxy
 that overwrites it.
 
 #### Default Store
 
-In-memory: `Arc<Mutex<BTreeMap<String, RateBucket>>>` holding a window start and counter per key. A
-hard cap of 10,000 tracked keys triggers lazy GC.
+In memory and per process, with at most 10,000 tracked keys.
 
 #### Response on Limit
 
@@ -3617,13 +3230,10 @@ retry-after: <seconds>
 Rate limit exceeded
 ```
 
-Plain text body (`builtin.rs:602-605`), not a JSON envelope. `retry-after` is lowercase per the HTTP
-convention Axum emits.
+The body is plain text, not a JSON envelope.
 
-Server actions have a **separate** rate limiter (`ActionRateLimiter` in
-[Action Security](#action-security-actionsecurityrs)) — a fixed 8192-slot sliding window, distinct
-from this Tower-layer limiter, and configured through `security.actionRateLimit` rather than
-`middleware.builtin.rate`.
+Server actions have a **separate** limiter, configured through `security.actionRateLimit` and keyed
+by client address, path, and action name.
 
 ---
 
@@ -3631,7 +3241,7 @@ from this Tower-layer limiter, and configured through `security.actionRateLimit`
 
 There is no CSRF header. Requests to `/__ruvyxa/action` (see
 [Server Action Protocol](#2-server-action-protocol) in the Protocols section for the exact
-query-parameter shape) are validated by `validate_action_request`:
+query-parameter shape) are checked by the shared server:
 
 1. **Method check** — only POST; anything else is rejected before the body is read.
 2. **Body size** — capped at `security.actionLimit` (default 1 MB, hard ceiling 16 MB).
@@ -3639,7 +3249,7 @@ query-parameter shape) are validated by `validate_action_request`:
 4. **Same-origin** — `Origin` must match `Host` when `security.sameOrigin` is enabled (default).
 5. **Fetch Metadata** — `Sec-Fetch-*` headers checked when `security.fetchMetadata` is enabled
    (default).
-6. **Rate limit** — the action-specific sliding-window limiter above.
+6. **Rate limit** — the action limiter above.
 
 ---
 
@@ -3712,23 +3322,15 @@ confusing runtime `undefined`, while a build error names the file and the variab
 
 ---
 
-### 6. Project Worker Security
+### 6. `proxy.handler`
 
-`proxy.handler` runs in a **separate Node/Bun/Deno subprocess** (see WorkerHost in the Middleware
-section) — not inside the server process. That subprocess is a normal JavaScript runtime with full
-`fs`/`process` access; there is no sandbox around application code, and this document makes no
-unverified sandboxing claim. A deployed build compiles the handler into the function bundle and runs
-it in-process, with the same access the rest of the application has.
+`proxy.handler` is first-party code from `ruvyxa.config.ts`. It is compiled with the application and
+runs in the server process on every host, with the access the rest of the application has. There is
+no sandbox around it. Two things are bounded:
 
-What is actually bounded:
-
-1. **Matcher first** — `proxy.matcher` is compiled natively, so a request the matcher does not name
-   never reaches the handler on either host.
-2. **Call timeout** — `middleware.timeoutMs` (1-300,000 ms) bounds how long a call may run before
-   the worker is declared poisoned and replaced (see Failure Recovery in the Middleware section).
-3. **Explicit trust boundary, not isolation** — the handler is first-party code the project author
-   writes in `ruvyxa.config.ts`; the framework's guarantee is that a stuck handler cannot wedge the
-   native server indefinitely, not that application code is contained from the host.
+1. **Matcher first** — a request `proxy.matcher` does not name never reaches the handler.
+2. **Render deadline** — `RUVYXA_RENDER_TIMEOUT` covers the handler too. When it passes, the visitor
+   gets a 503 and the request's `signal` aborts.
 
 ---
 
