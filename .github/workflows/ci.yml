@@ -197,6 +197,14 @@ jobs:
           cargo run -p ruvyxa_cli -- build --root examples/deploy-smoke --adapter node
           node scripts/smoke-runtime-adapter.mjs node examples/deploy-smoke/.ruvyxa/deploy/node 4390
           node scripts/smoke-runtime-adapter.mjs start examples/deploy-smoke 4406
+      - name: Compare the dev server with a deployed build
+        timeout-minutes: 15
+        shell: bash
+        env:
+          RUVYXA_CLI: ${{ github.workspace }}/target/debug/ruvyxa${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: |
+          cargo run -p ruvyxa_cli -- build --root examples/demo --adapter node
+          node scripts/smoke-host-parity.mjs examples/demo 4410
       - name: Set up Bun runtime parity
         if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -213,6 +221,13 @@ jobs:
         run: |
           cargo run -p ruvyxa_cli -- build --root examples/deploy-smoke --runtime bun --adapter bun
           node scripts/smoke-runtime-adapter.mjs bun examples/deploy-smoke/.ruvyxa/deploy/bun 4391
+      - name: Exercise the dev server on Bun
+        timeout-minutes: 15
+        if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'
+        env:
+          RUVYXA_RUNTIME: bun
+          RUVYXA_CLI: ${{ github.workspace }}/target/debug/ruvyxa${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: node scripts/smoke-dev-server.mjs examples/deploy-smoke 4412
       - name: Set up Deno runtime parity
         if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'
         uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
@@ -229,6 +244,13 @@ jobs:
         run: |
           cargo run -p ruvyxa_cli -- build --root examples/deploy-smoke --runtime deno --adapter deno
           node scripts/smoke-runtime-adapter.mjs deno examples/deploy-smoke/.ruvyxa/deploy/deno 4392
+      - name: Exercise the dev server on Deno
+        timeout-minutes: 15
+        if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'
+        env:
+          RUVYXA_RUNTIME: deno
+          RUVYXA_CLI: ${{ github.workspace }}/target/debug/ruvyxa${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: node scripts/smoke-dev-server.mjs examples/deploy-smoke 4414
       # The edge lane, which had no deployment coverage at all until it was the
       # only place a NODE_ENV left at "development" could survive: an edge
       # bundle has no `process`, so the literal compiled into it is the only

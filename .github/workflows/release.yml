@@ -175,6 +175,14 @@ jobs:
         env:
           RUVYXA_CLI: ${{ github.workspace }}/target/debug/ruvyxa${{ runner.os == 'Windows' && '.exe' || '' }}
         run: node scripts/smoke-dev-server.mjs examples/deploy-smoke 4402
+      - name: Compare the dev server with a deployed build
+        timeout-minutes: 15
+        shell: bash
+        env:
+          RUVYXA_CLI: ${{ github.workspace }}/target/debug/ruvyxa${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: |
+          cargo run -p ruvyxa_cli -- build --root examples/demo --adapter node
+          node scripts/smoke-host-parity.mjs examples/demo 4410
       - name: Build and launch Node deployment artifact
         timeout-minutes: 15
         run: |
