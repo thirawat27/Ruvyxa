@@ -659,7 +659,7 @@ function overloaded(reason) {
 ${renderSlotSource()}
 const RENDER_TIMED_OUT = Symbol('ruvyxa.renderTimedOut');
 
-async function handleWithTimeout(request, files) {
+async function handleWithTimeout(request, files, abandon) {
   if (RENDER_TIMEOUT_MS === 0) return handler(request, files);
 
   let expire;
@@ -678,6 +678,8 @@ async function handleWithTimeout(request, files) {
     const settled = await Promise.race([rendered, deadline]);
     if (settled === RENDER_TIMED_OUT) {
       renderTimeouts += 1;
+      // Its answer has nowhere to go, so the work behind it should stop too.
+      abandon.abort();
       return overloaded(
         \`render timed out after \${RENDER_TIMEOUT_MS}ms: \${new URL(request.url).pathname}\`,
       );
@@ -1044,12 +1046,18 @@ const server = createServer(async (req, res) => {
         bodyReads -= 1;
       }
     }
+    const abandon = new AbortController();
+    requestInit.signal = abandon.signal;
+    res.once('close', () => {
+      if (!res.writableFinished) abandon.abort();
+    });
     const files = publishedFiles();
     const response = await handleAdmitted(
       async () => new Request(url.toString(), requestInit),
       url.pathname,
       isRead,
       files,
+      abandon,
     );
     if (files.plan) {
       sendStatic(req, res, files.plan, response.headers);

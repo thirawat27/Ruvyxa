@@ -292,14 +292,15 @@ function withCompression(response, request) {
  *
  * Attributed to the peer it arrived from by \`attributeToPeer\`, which the Node
  * transport applies too. Rebuilt rather than mutated: a \`Request\` these
- * runtimes hand a fetch handler does not promise mutable headers, and only
- * \`init.headers\` is replaced, so the body is carried across untouched and
- * unread.
+ * runtimes hand a fetch handler does not promise mutable headers, and only the
+ * headers and the signal are replaced, so the body is carried across untouched
+ * and unread. The runtime aborts its own signal when the client leaves;
+ * \`signal\` adds the render deadline to that.
  */
-function admissibleRequest(request, peer) {
+function admissibleRequest(request, peer, signal) {
   const headers = new Headers(request.headers);
-  if (!attributeToPeer(headers, peer)) return request;
-  return new Request(request, { headers });
+  attributeToPeer(headers, peer);
+  return new Request(request, { headers, signal: AbortSignal.any([request.signal, signal]) });
 }
 
 async function handleRequest(request, connection) {
@@ -330,11 +331,13 @@ async function handleRequest(request, connection) {
   // so there is nothing for this transport to buffer or bound — the Node one
   // buffers only because \`node:http\` gave it a stream and not a \`Request\`.
   const files = publishedFiles();
+  const abandon = new AbortController();
   const response = await handleAdmitted(
-    () => admissibleRequest(request, peerAddress(request, connection)),
+    () => admissibleRequest(request, peerAddress(request, connection), abandon.signal),
     url.pathname,
     isRead,
     files,
+    abandon,
   );
   if (files.plan) {
     const headers = new Headers(response.headers);

@@ -1016,6 +1016,113 @@ describe('generated standalone server render deadline', () => {
   }
 })
 
+describe('generated standalone server request and response fidelity', () => {
+  for (const runtime of runtimes) {
+    const launcher = executables[runtime]
+    it(`carries binary bodies, repeated headers, and every cookie (${runtime})`, async (t) => {
+      if (!launcher) return t.skip(`${runtime} is not installed`)
+      const server = stageDeployment(runtime, true, {
+        proxySource: `export const projectProxy = {
+  handler: async (request) => {
+    const url = new URL(request.url)
+    return new Response(
+      JSON.stringify({
+        bytes: [...new Uint8Array(await request.arrayBuffer())],
+        repeated: request.headers.get('x-repeat'),
+        query: url.searchParams.get('source'),
+      }),
+      { headers: [['set-cookie', 'first=1; Path=/'], ['set-cookie', 'second=2; Path=/']] },
+    )
+  },
+}`,
+      })
+      const started = await startProcessServer(launcher.executable, launcher.args, server)
+      try {
+        const bytes = [0, 255, 128, 13, 10]
+        const headers = new Headers({ 'content-type': 'application/octet-stream' })
+        headers.append('x-repeat', 'first')
+        headers.append('x-repeat', 'second')
+        const response = await started.client('/echo?source=worker', {
+          method: 'POST',
+          headers,
+          body: new Uint8Array(bytes),
+        })
+        assert.deepEqual(await response.json(), {
+          bytes,
+          repeated: 'first, second',
+          query: 'worker',
+        })
+        assert.deepEqual(response.headers.getSetCookie(), ['first=1; Path=/', 'second=2; Path=/'])
+      } finally {
+        await started.stop()
+      }
+    })
+  }
+})
+
+/**
+ * `request.signal` is how a handler learns that nobody is waiting any more.
+ *
+ * A long poll or an outbound `fetch` stops on it. Without it, that work runs on
+ * for a visitor who has left, and holds its slot for as long as it likes.
+ */
+describe('generated standalone server request signal', () => {
+  for (const runtime of runtimes) {
+    const launcher = executables[runtime]
+    // The in-process stub hands over the very `Request` the test made, so only a
+    // real runtime says anything about a connection.
+    it(`aborts when the client leaves and when the deadline passes (${runtime})`, async (t) => {
+      if (!launcher) return t.skip(`${runtime} is not installed`)
+      const server = stageDeployment(runtime, true, {
+        proxySource: `const aborted = []
+export const projectProxy = {
+  handler: async (request) => {
+    const { pathname } = new URL(request.url)
+    if (pathname === '/seen') return Response.json(aborted)
+    if (pathname === '/done') {
+      request.signal.addEventListener('abort', () => aborted.push(pathname))
+      return new Response('done')
+    }
+    await new Promise((resolve) => request.signal.addEventListener('abort', resolve))
+    aborted.push(pathname)
+    return new Response('late')
+  },
+}`,
+      })
+      const started = await startProcessServer(launcher.executable, launcher.args, server, {
+        RUVYXA_RENDER_TIMEOUT: '1500',
+      })
+      try {
+        const seen = async (pathname: string) => {
+          for (let attempt = 0; attempt < 50; attempt += 1) {
+            const list = (await (await started.client('/seen')).json()) as string[]
+            if (list.includes(pathname)) return true
+            await new Promise((resolve) => setTimeout(resolve, 20))
+          }
+          return false
+        }
+        const leaving = AbortSignal.timeout(300)
+        await assert.rejects(started.client('/left', { signal: leaving }))
+        assert.equal(await seen('/left'), true, 'the client left and the handler was not told')
+
+        const late = await started.client('/slow')
+        assert.equal(late.status, 503)
+        assert.equal(await seen('/slow'), true, 'the deadline passed and the handler was not told')
+
+        const uploading = AbortSignal.timeout(300)
+        await assert.rejects(
+          started.client('/posted', { method: 'POST', body: 'x', signal: uploading }),
+        )
+        assert.equal(await seen('/posted'), true, 'a request with a body has a signal too')
+
+        assert.equal(await (await started.client('/done')).text(), 'done')
+      } finally {
+        await started.stop()
+      }
+    })
+  }
+})
+
 /**
  * The health probe an orchestrator points at this process.
  *

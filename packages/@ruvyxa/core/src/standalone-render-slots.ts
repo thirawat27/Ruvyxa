@@ -70,14 +70,17 @@ async function loadAdmittedModule(routeId, { background = false } = {}) {
  *
  * A request that is not a read always runs project code, so it takes its slot
  * first and is refused before anything is built for it.
+ *
+ * \`abandon\` is what the request's \`signal\` follows: the deadline aborts it, and
+ * so does a client that leaves.
  */
-async function handleAdmitted(buildRequest, pathname, isRead, files) {
-  if (!admission) return handleWithTimeout(await buildRequest(), files);
+async function handleAdmitted(buildRequest, pathname, isRead, files, abandon) {
+  if (!admission) return handleWithTimeout(await buildRequest(), files, abandon);
   const slot = new RenderSlot();
   try {
     if (!isRead) await slot.take();
     const request = await buildRequest();
-    const response = await renderSlots.run(slot, () => handleWithTimeout(request, files));
+    const response = await renderSlots.run(slot, () => handleWithTimeout(request, files, abandon));
     // Endpoints that answer their own render errors turned the refusal into one.
     if (!slot.refused) return response;
   } catch (error) {
