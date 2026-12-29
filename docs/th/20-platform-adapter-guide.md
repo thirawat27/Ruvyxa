@@ -49,10 +49,6 @@ CLI ตรวจ Vercel, Netlify, Cloudflare, Railway, Render และ AWS จ�
 
 <!-- adapter-matrix:end -->
 
-native realtime ต้องใช้ long-lived Node/Bun output มันใช้ได้กับ Node, Bun, Railway และ Render แต่ปฏิเสธ
-Deno, AWS, Cloudflare, Firebase, Netlify, static และ Vercel ดู
-[การเชื่อมต่อ](09-integrations-auth-data-and-realtime.md)
-
 ## Node, Bun, and Deno: copy a standalone app
 
 build ด้วย adapter แล้ว copy ทั้ง `deploy/node/`, `deploy/bun/` หรือ `deploy/deno/` ไป runtime image หรือ

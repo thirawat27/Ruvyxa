@@ -881,9 +881,8 @@ export function clientVendorEntrySource(specifier) {
  * The shared modules, keyed by the `name` their URL carries.
  *
  * A query parameter rather than a path segment, matching `/__ruvyxa/client`:
- * a parameterised route could not be named exactly in `RESERVED_FRAMEWORK_PATHS`,
- * which is what keeps a configured socket transport from taking a path the
- * framework already answers.
+ * a parameterised route could not be named exactly in the endpoint contract both
+ * hosts are held to.
  */
 const CLIENT_VENDOR_MODULES = Object.freeze({
   react: 'react',

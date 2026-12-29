@@ -26,4 +26,4 @@ firebase deploy --only hosting,functions
 
 The build creates `firebase.json` without overwriting an existing file. Firebase project selection
 and authentication remain Firebase CLI responsibilities. SSR, SSG, CSR, ISR, PPR, and API routes are
-supported; native WebSocket realtime requires a long-lived Node/Bun host instead.
+supported.

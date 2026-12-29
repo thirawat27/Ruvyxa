@@ -94,7 +94,6 @@ warmup เพิ่มด้วย key ที่มี active build lock จะ�
 
 core cache ป้องกัน growth ไม่จำกัดที่ 1024 entry และคืน stale value ได้ขณะที่มี background refresh หนึ่งงาน stale
 producer error จะเก็บ stale data เมื่อมี; cold failure ยัง throw project worker ไม่ share module state
-realtime reconnect เป็น client-side และ serverless adapter ไม่ host native WebSocket realtime
 ข้อจำกัดเหล่านี้สำคัญเมื่อ scale เกิน process เดียว
 
 **ก่อนหน้า:** [Security](13-security.md) · **ถัดไป:**

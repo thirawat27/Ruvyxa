@@ -47,7 +47,6 @@
 //! | --- | --- | --- | --- |
 //! | [`builtin::RateLimitLayer`] | every HTTP request | fixed window | `MAX_TRACKED_RATE_LIMIT_KEYS` hashed fixed-width keys; swept under pressure, then the least recently refilled bucket is evicted |
 //! | `ruvyxa_dev_server::action_security::ActionRateLimiter` | server actions | sliding-window counter (previous window weighted by overlap) | a fixed 8192-slot array; hash collisions merge two clients, which can only refuse more |
-//! | `ruvyxa_dev_server::collab::FrameRateLimiter` | collab cursor frames | fixed one-second window | one counter per connection |
 //! | `packages/ruvyxa/runtime/serverless-handler.mjs` | every request in a deployed build | fixed window, mirrors `RateLimitLayer` | same cap, same bound, same eviction |
 //!
 //!

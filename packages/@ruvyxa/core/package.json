@@ -76,10 +76,6 @@
     "./route-rules": {
       "types": "./dist/route-rules.d.ts",
       "default": "./dist/route-rules.js"
-    },
-    "./framework-paths": {
-      "types": "./dist/framework-paths.d.ts",
-      "default": "./dist/framework-paths.js"
     }
   },
   "scripts": {

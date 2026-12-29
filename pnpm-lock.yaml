@@ -480,22 +480,6 @@ importers:
         specifier: 21.0.4
         version: 21.0.4
 
-  packages/@ruvyxa/realtime:
-    dependencies:
-      '@ruvyxa/core':
-        specifier: workspace:^
-        version: link:../core
-      react:
-        specifier: 19.3.1
-        version: 19.3.1
-    devDependencies:
-      '@types/node':
-        specifier: 24.19.4
-        version: 24.19.4
-      '@types/react':
-        specifier: ^19.3.3
-        version: 19.3.3
-
   packages/create-ruvyxa:
     devDependencies:
       '@types/node':

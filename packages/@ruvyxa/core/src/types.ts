@@ -276,21 +276,6 @@ export interface RuvyxaConfig {
    * worker for matching paths only, and every deployed build runs it in-process.
    */
   proxy?: ProxyConfig
-  /**
-   * The native realtime socket: action events fan out to subscribed browsers
-   * over one WebSocket. `true` takes every default.
-   *
-   * Served by the Axum host — `ruvyxa dev`, `ruvyxa start`, `ruvyxa preview` —
-   * and by no build artifact: a serverless function cannot hold a connection,
-   * and the generated standalone server speaks plain HTTP. `ruvyxa build`
-   * reports `RUV2205` naming the path every adapter build will lack.
-   */
-  realtime?: RealtimeConfig | boolean
-  /**
-   * The native collaboration transport: presence and sequenced shared state
-   * per room, process-local and ephemeral. Same hosting rule as `realtime`.
-   */
-  collab?: CollabConfig | boolean
   adapter?: Adapter
   adapterOptions?: Record<string, unknown>
 }
@@ -300,24 +285,6 @@ export type RouteRuleList<TRule> =
   readonly TRule[] | (() => readonly TRule[] | Promise<readonly TRule[]>)
 
 /** What `proxy.handler` may return: an answer, a request to continue with, or nothing. */
-/** `config.realtime` as written; every field has a default. */
-export interface RealtimeConfig {
-  /** WebSocket endpoint. Must be an absolute application path. @default "/__ruvyxa/realtime" */
-  path?: string
-  /** WebSocket heartbeat interval in milliseconds, 5000–120000. @default 25000 */
-  heartbeatMs?: number
-  /** Per-process broadcast queue capacity, 16–4096. @default 256 */
-  capacity?: number
-}
-
-/** `config.collab` as written; every field has a default. */
-export interface CollabConfig {
-  /** WebSocket endpoint. Must be an absolute application path. @default "/__ruvyxa/collab" */
-  path?: string
-  /** WebSocket heartbeat interval in milliseconds, 5000–120000. @default 25000 */
-  heartbeatMs?: number
-}
-
 export type ProxyResult = Response | Request | undefined | null | void
 
 export interface ProxyConfig {

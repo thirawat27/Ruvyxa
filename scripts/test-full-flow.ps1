@@ -433,19 +433,11 @@ if ($SkipAdapters) {
     # `--adapter` picks the deploy shape without editing ruvyxa.config. Each
     # adapter declares the strategies it can deploy via `Adapter.supports`, and
     # RUV2202 names every route it cannot.
-    #
-    # The demo also enables native realtime, which only `ruvyxa start` serves:
-    # no build artifact holds a socket, so every adapter *reports* RUV2205 and
-    # none refuses the build for it. That report is what is asserted here,
-    # because a deployment that quietly ships a dead `/__ruvyxa/realtime` is the
-    # failure this fixture exists to catch. This matrix used to expect RUV3201
-    # from four of these six, and that code no longer exists anywhere in the
-    # workspace -- it was the refusal RUV2205 replaced.
     $adapterExpectations = @(
-        @{ Name = "node";    Supported = $true; Warns = "RUV2205" }
-        @{ Name = "bun";     Supported = $true; Warns = "RUV2205" }
-        @{ Name = "vercel";  Supported = $true; Warns = "RUV2205" }
-        @{ Name = "netlify"; Supported = $true; Warns = "RUV2205" }
+        @{ Name = "node";    Supported = $true }
+        @{ Name = "bun";     Supported = $true }
+        @{ Name = "vercel";  Supported = $true }
+        @{ Name = "netlify"; Supported = $true }
         @{
             Name        = "cloudflare"
             Supported   = $false
@@ -483,10 +475,8 @@ if ($SkipAdapters) {
         if ($expectation.Supported) {
             if ($exit -ne 0) {
                 Write-Fail "$label exit $exit`n$output"
-            } elseif ($flat -notmatch $expectation.Warns) {
-                Write-Fail "$label expected the $($expectation.Warns) realtime deployment report`n$output"
             } else {
-                Write-Ok "$label -> built and reported $($expectation.Warns)"
+                Write-Ok "$label -> built"
             }
         } elseif ($exit -eq 0) {
             Write-Fail "$label unexpectedly succeeded; RUV2202 should reject $($expectation.Unsupported -join ', ')"

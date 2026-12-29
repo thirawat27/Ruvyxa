@@ -18,7 +18,7 @@ const {
   rateLimitKey,
 } = await import(`file://${handlerModule.replaceAll('\\', '/')}`)
 const { cookies, revalidatePath } = await import(`file://${coreServerModule.replaceAll('\\', '/')}`)
-const { actionReferenceId, parseActionPayload, runAction } = await import(
+const { actionReferenceId, parseActionPayload } = await import(
   `file://${path.join(workspaceRoot, 'packages/ruvyxa/runtime/action-runtime.mjs').replaceAll('\\', '/')}`
 )
 const revalidationConformance = JSON.parse(
@@ -1480,27 +1480,16 @@ describe('server functions on a deployed server-components route', () => {
 })
 
 describe('internal framework headers stay inside the framework', () => {
-  // `x-ruvyxa-realtime-event` is a transport between `worker-pool.mjs` and the
-  // Rust host, which reads it off the worker's response and strips it before
-  // anything reaches the network. `runAction` used to attach it for both
-  // hosts, and this one has no reader downstream: a function's response is
-  // what the browser receives. So every action on a realtime-declaring route
-  // published its channel list, its name, and every key it passed to
-  // `invalidate()` -- application-chosen strings such as `user:42:cart` -- to
-  // whoever called it. Both native hosts stripped it and this one did not,
-  // which is the two-request-hosts shape `AGENTS.md` warns about.
-  const INTERNAL_RESPONSE_HEADERS = ['x-ruvyxa-realtime-event']
-
-  function realtimeAction() {
+  function invalidatingAction() {
     const submit = async (_input, { invalidate }) => {
       invalidate('user:42:cart')
       return { ok: true }
     }
-    submit.ruvyxa = { kind: 'action', realtime: { channels: ['orders'] } }
+    submit.ruvyxa = { kind: 'action' }
     return submit
   }
 
-  async function invokeRealtimeAction() {
+  async function invokeAction(submit = invalidatingAction()) {
     const fixture = JSON.parse(
       readFileSync(path.join(workspaceRoot, 'tests/fixtures/action-contract.json'), 'utf8'),
     )
@@ -1508,7 +1497,7 @@ describe('internal framework headers stay inside the framework', () => {
       routes: [{ ...pageRoute(fixture.routeId, '/target'), actionReferenceId: fixture.expected }],
       importPage: async () => ({}),
       importApi: async () => ({}),
-      importAction: async () => ({ submit: realtimeAction() }),
+      importAction: async () => ({ submit }),
     })
     return handler(
       new Request(
@@ -1528,19 +1517,10 @@ describe('internal framework headers stay inside the framework', () => {
     )
   }
 
-  it('answers a realtime-declaring action without leaking its event', async () => {
-    const response = await invokeRealtimeAction()
-    assert.equal(response.status, 200)
-    for (const name of INTERNAL_RESPONSE_HEADERS) {
-      assert.equal(response.headers.get(name), null, `${name} must not reach the client`)
-    }
-  })
-
   it('publishes no x-ruvyxa header a browser was not meant to read', async () => {
-    const response = await invokeRealtimeAction()
-    // Broader than the list above on purpose: the defect was a header nobody
-    // thought about on this host, so the assertion is over the whole namespace
-    // rather than over the one name that went wrong. `x-ruvyxa-isr` is the
+    const response = await invokeAction()
+    // A function's response is what the browser receives, so nothing downstream
+    // strips a header meant for the framework itself. `x-ruvyxa-isr` is the
     // single member a client is meant to see -- it reports cache status.
     const published = [...response.headers.keys()].filter(
       (name) => name.startsWith('x-ruvyxa-') && name !== 'x-ruvyxa-isr',
@@ -1548,24 +1528,13 @@ describe('internal framework headers stay inside the framework', () => {
     assert.deepEqual(published, [])
   })
 
-  it('still hands the event to a host that has somewhere to put it', async () => {
-    const { response, realtimeEvent } = await runAction({
-      module: { submit: realtimeAction() },
-      actionName: 'submit',
-      payload: '{}',
-      contentType: 'application/json',
-      requestPath: '/target',
-      headerPairs: [['host', 'localhost']],
-    })
-    assert.equal(response.headers.get('x-ruvyxa-realtime-event'), null)
-    assert.deepEqual(realtimeEvent, {
-      version: 1,
-      type: 'action',
-      channels: ['orders'],
-      action: 'submit',
-      path: '/target',
-      invalidated: ['user:42:cart'],
-    })
+  it('answers with the redirect an action returned', async () => {
+    // `Response.redirect()` has immutable headers, which this host adds to.
+    const submit = async () => Response.redirect('http://localhost/done', 303)
+    submit.ruvyxa = { kind: 'action' }
+    const response = await invokeAction(submit)
+    assert.equal(response.status, 303)
+    assert.equal(response.headers.get('location'), 'http://localhost/done')
   })
 })
 

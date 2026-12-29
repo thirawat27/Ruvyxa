@@ -914,16 +914,10 @@ pub(crate) fn capability_parity(config: &ProjectConfig, manifest: &RouteManifest
         used.push(("actions".to_string(), action_routes.join(", ")));
     }
 
-    // Config-declared: each is a key in `ruvyxa.config.ts`, and the endpoint
-    // it turns on exists only on the Axum host.
+    // Config-declared: a key in `ruvyxa.config.ts` whose endpoint exists only on
+    // the Axum host unless the adapter supplies an optimizer.
     if config.images.on_demand.enabled() {
         used.push(("images@1".to_string(), "/__ruvyxa/image".to_string()));
-    }
-    if let Some(realtime) = &config.realtime {
-        used.push(("realtime".to_string(), realtime.path.clone()));
-    }
-    if let Some(collab) = &config.collab {
-        used.push(("collab".to_string(), collab.path.clone()));
     }
 
     let mut failures = Vec::new();
@@ -992,9 +986,8 @@ pub(crate) fn capability_parity(config: &ProjectConfig, manifest: &RouteManifest
         );
         if !artifact {
             // Reported, not failed. A capability the contract already records
-            // as unavailable in a build artifact is a reviewed limitation —
-            // realtime needs a socket upgrade no build output can perform — and
-            // a project that uses it in development still deploys correctly
+            // as unavailable in a build artifact is a reviewed limitation, and a
+            // project that uses it in development still deploys correctly
             // without it.
             //
             // The columns above already say *which* host serves it, so this
@@ -1005,8 +998,7 @@ pub(crate) fn capability_parity(config: &ProjectConfig, manifest: &RouteManifest
                 label("note"),
             );
             if *id == "images@1" {
-                // Actionable, because unlike realtime this one is a choice: the
-                // capability follows the adapter, and the reader can change it.
+                // Actionable, because this one is a choice: the capability follows the adapter, and the reader can change it.
                 println!(
                     "    {} the vercel and cloudflare adapters forward this to their platform optimizer",
                     label("note"),

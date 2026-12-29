@@ -55,25 +55,7 @@ import {
   toImportPath,
 } from './compiler.mjs'
 import { cache as serverCache } from '@ruvyxa/core/server'
-// The realtime event an action publishes is validated in one place, not two.
-// This host and `serverless-handler.mjs` both build it, and both are JavaScript
-// in this package, so the rule that decides which channel names an action may
-// address — and how far its metadata is truncated — is shared rather than
-// mirrored. The copy that used to live here spelled the same limits a different
-// way (`{1,128}` for the length check, a literal `128` for the channel cap),
-// which is the state a rule is in just before it drifts.
-// `encodeRealtimeEvent` comes with it for the same reason. This host is the
-// only one that transports the event as `x-ruvyxa-realtime-event`, because the
-// only reader of that header is the Rust host on the other side of this
-// process boundary, which strips it before the response reaches the network. A
-// deployed build has no such reader, so `runAction` returns the event instead
-// of attaching it — see the note there.
-import {
-  actionRealtimeEvent,
-  encodeRealtimeEvent,
-  normalizeActionResult,
-  parseActionPayload,
-} from './action-runtime.mjs'
+import { normalizeActionResult, parseActionPayload } from './action-runtime.mjs'
 import { methodNotAllowed, normalizeResponse, selectRouteHandler } from './api-methods.mjs'
 import {
   clientEntrySource,
@@ -1880,21 +1862,7 @@ async function handleAction(request) {
       },
     }),
   )
-  let response = normalizeActionResult(result, invalidated)
-  const headersWithInternalEventRemoved = new Headers(response.headers)
-  headersWithInternalEventRemoved.delete('x-ruvyxa-realtime-event')
-  response = new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: headersWithInternalEventRemoved,
-  })
-  const realtimeEvent =
-    response.status >= 200 && response.status < 400
-      ? actionRealtimeEvent(action, actionName, requestPath, invalidated)
-      : null
-  if (realtimeEvent) {
-    response.headers.set('x-ruvyxa-realtime-event', encodeRealtimeEvent(realtimeEvent))
-  }
+  const response = normalizeActionResult(result, invalidated)
   const body = await response.text()
   const headerPairsResult = responseHeaderPairs(response)
   const headers = Object.fromEntries(headerPairsResult)

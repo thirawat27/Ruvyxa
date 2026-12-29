@@ -37,7 +37,6 @@
     "runtime/route-intercepts.mjs",
     "runtime/route-match.mjs",
     "runtime/route-rules.mjs",
-    "runtime/framework-paths.mjs",
     "runtime/rsc-client-install.mjs",
     "runtime/rsc-client-runtime.mjs",
     "runtime/scanner.mjs",

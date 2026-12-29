@@ -104,9 +104,8 @@ stops speculative warmups. Keys with active build locks are not eviction candida
 
 The core cache prevents unbounded growth at 1024 entries and can serve stale values while one
 background refresh runs. A stale producer error keeps stale data when present; a cold failure still
-throws. Project workers do not share module state. Realtime reconnect behavior is client-side and a
-serverless adapter cannot host native WebSocket realtime. These constraints matter when scaling past
-one process.
+throws. Project workers do not share module state. These constraints matter when scaling past one
+process.
 
 **Previous:** [Security](13-security.md) · **Next:**
 [Deploy, run, and operate in production](15-deploy-run-and-operate.md)

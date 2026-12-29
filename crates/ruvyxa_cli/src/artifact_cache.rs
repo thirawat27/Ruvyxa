@@ -35,9 +35,8 @@ const WORKER_RUNTIME_FILES: &[&str] = &[
     // what expansion emits and must invalidate prerendered output with it.
     "scanner.mjs",
     "request-context.mjs",
-    // The worker builds an action's realtime event from the same validated
-    // rule the deployed handler uses, so a change to those channel/size limits
-    // reaches worker output and must invalidate prerendered artifacts too.
+    // The worker parses an action's payload and shapes its result through the
+    // same rule the deployed handler uses.
     "action-runtime.mjs",
     // `action-runtime.mjs` delegates its cross-site checks here. Extracting
     // them out of a hashed file would otherwise have taken them out of cache

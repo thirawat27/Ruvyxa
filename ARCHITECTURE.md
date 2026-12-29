@@ -134,7 +134,6 @@ Your page is...
 ruvyxa (CLI + re-exports)
 ├── @ruvyxa/core          — config types, server APIs, adapter contracts
 ├── @ruvyxa/react         — Image, SEO, hydration, loaders, error boundary
-├── @ruvyxa/realtime      — WebSocket action transport
 ├── @ruvyxa/adapter-*     — 11 platform adapters
 ├── @ruvyxa/cli-*         — 5 platform binaries
 └── create-ruvyxa         — project scaffold
@@ -297,7 +296,6 @@ reviewed as a contract change rather than a local refactor.
 | HTTP extension layer              | `crates/ruvyxa_middleware`                               | Tower composition, built-in middleware config, route rules, project worker host                | Keep worker calls bounded and failure-isolated; do not let `proxy.handler` bypass core security policy.                 |
 | Diagnostics and terminal UI       | `crates/ruvyxa_diagnostics`, `crates/ruvyxa_tui`         | RUV#### diagnostic records/SARIF and terminal presentation primitives                          | Treat diagnostic codes and machine-readable fields as compatibility surface.                                            |
 | Public application API            | `packages/@ruvyxa/core`, `@ruvyxa/react`                 | Typed config, server helpers, adapters, route rules, route helpers, React integration          | Export only deliberate stable contracts; preserve types and runtime behavior together.                                  |
-| Optional product features         | `packages/@ruvyxa/{auth,database,realtime,testing}`      | Auth, data contracts, native realtime, test doubles                                            | Keep browser/server entry points explicit; enforce deployment capabilities at build time.                               |
 | Distribution runtime              | `packages/ruvyxa`                                        | npm CLI launcher, bundled runtime scripts, default adapter packages, platform binary selection | Any shared route-matching behavior must be synced to the committed runtime copy; package contents are release-critical. |
 | Scaffolding and fixtures          | `packages/create-ruvyxa`, `templates/*`, `examples/demo` | New-project output and broad integration coverage                                              | Template and demo mirrors must remain byte-identical where the repository declares them as mirrors.                     |
 | Documentation and release records | `docs/`, `README.md`, `CHANGELOG.md`, this file          | Supported user behavior and architectural truth                                                | Describe current, verified behavior; release notes summarize commits rather than inventing future capability.           |
@@ -306,7 +304,7 @@ reviewed as a contract change rather than a local refactor.
 
 `@ruvyxa/core` is the lowest public TypeScript layer. It owns config, server utilities, route rules,
 adapters, and route matching. `@ruvyxa/react` depends on it and supplies React-facing integration
-without becoming a second server runtime. `@ruvyxa/realtime` also builds on core.
+without becoming a second server runtime.
 
 The `ruvyxa` package is different: it is a distribution package, not the source of framework policy.
 It packages the launcher, native-binary selection, runtime scripts such as the compiler, worker
@@ -557,7 +555,7 @@ uses `CliRuntime` (Node | Bun | Deno) and maps to `JavaScriptRuntime` (from `ruv
 Config types (all `#[serde(deny_unknown_fields)]`):
 
 ```
-ProjectConfig        { app_dir, out_dir, runtime, rendering, server, css, build, debug, images, security, cache, site, content, middleware, headers, redirects, rewrites, proxy, realtime, collab, adapter, adapter_options }
+ProjectConfig        { app_dir, out_dir, runtime, rendering, server, css, build, debug, images, security, cache, site, content, middleware, headers, redirects, rewrites, proxy, adapter, adapter_options }
 ServerConfigOptions  { host, port }
 CssConfigOptions     { entries: Vec<String> }
 BuildConfigOptions   { minify, sourcemap, tree_shaking, split_strategy, parallelism, jsx_runtime, es_target, emit_chunk_manifest, prebundle_dependencies, prerender_cache }
@@ -1617,18 +1615,18 @@ The bundler returns a `BundleOutput`; writing it is the CLI's job (`client_bundl
 ## Dev Server
 
 **Crate**: `ruvyxa_dev_server` —
-`crates/ruvyxa_dev_server/src/{lib,router,render_cache,response,hmr_tracker,worker_pool,style,action_security,port_binding,render_pipeline,worker_bridge,html_document,env_file,static_assets,cli_output,watcher,framework_endpoints,realtime_endpoints}.rs`
+`crates/ruvyxa_dev_server/src/{lib,router,render_cache,response,hmr_tracker,worker_pool,style,action_security,port_binding,render_pipeline,worker_bridge,html_document,env_file,static_assets,cli_output,watcher,framework_endpoints,hmr_endpoint}.rs`
 
 `lib.rs` is the crate root: configuration, `serve`, the router table, and the request path for
 project pages and API routes. The three newest modules were carved out of it — `watcher.rs` (the
 development file watcher and the HMR updates it produces), `framework_endpoints.rs` (the handlers
 behind the reserved `/__ruvyxa/*` paths, the same surface
-`tests/fixtures/framework-endpoint-conformance.json` lists), and `realtime_endpoints.rs` (the HMR,
-realtime, and presence WebSockets with their frame rules).
+`tests/fixtures/framework-endpoint-conformance.json` lists), and `hmr_endpoint.rs` (the HMR
+WebSocket).
 
 Axum HTTP server with HMR (WebSocket), radix-trie route matching, LRU render cache with lazily-built
 compressed copies, persistent Node/Bun/Deno worker pool, style collection pipeline, action security
-middleware, project worker host, and realtime event broadcasting.
+middleware, and project worker host.
 
 ---
 
@@ -1666,8 +1664,6 @@ middleware, project worker host, and realtime event broadcasting.
 | `middleware`               | `MiddlewareConfig`       | `default()`                      | `default()`                       |
 | `route_rules`              | `CompiledRouteRules`     | `default()`                      | `default()`                       |
 | `proxy`                    | `Option<CompiledProxy>`  | `None`                           | `None`                            |
-| `realtime`                 | `Option<RealtimeConfig>` | `None`                           | `None`                            |
-| `collab`                   | `Option<CollabConfig>`   | `None`                           | `None`                            |
 | `content_engine`           | `bool`                   | `false`                          | `false`                           |
 | `default_render_strategy`  | `Option<RenderStrategy>` | `None`                           | `None`                            |
 | `default_revalidate`       | `Option<u64>`            | `None`                           | `None`                            |
@@ -1937,14 +1933,12 @@ and binds first available.
    `prebundle_dependencies`)
 5. Create `RenderCache` (dev or production), `HmrTracker`, `MiddlewareStack`
 6. Start the project worker (`WorkerHost`) when `proxy` is set, or in dev when `content_engine` is
-7. Validate `realtime`/`collab` from the rendered config (path starts with `/`, no `?`/`#`/`*`,
-   heartbeat 5-120s, capacity 16-4096, no collision with reserved framework routes)
-8. Build `AppState` with all components
-9. Start file watcher (if `watch`): uses `notify` crate, ignores
+7. Build `AppState` with all components
+8. Start file watcher (if `watch`): uses `notify` crate, ignores
    `.git`/`.ruvyxa`/`target`/`dist`/`.npm-pack`/`.npm-smoke`/`node_modules`
-10. Register Axum routes, apply middleware stack, security headers middleware
-11. Bind listener with port fallback
-12. Serve with graceful shutdown (Ctrl-C / SIGTERM, 5s timeout)
+9. Register Axum routes, apply middleware stack, security headers middleware
+10. Bind listener with port fallback
+11. Serve with graceful shutdown (Ctrl-C / SIGTERM, 5s timeout)
 
 ---
 
@@ -1971,27 +1965,6 @@ only through the server lane cannot invalidate client-only work for the same rou
 server action cannot suppress a client update the same edit also produced. Both bundles for one
 route can therefore be in flight and invalidated independently without one lane's rebuild racing the
 other's.
-
----
-
-### Realtime Runtime
-
-`RealtimeRuntime { path, heartbeat, tx }` — created from `ServerConfig.realtime`, which the CLI
-renders from `realtime` in `ruvyxa.config.ts`. Validates: path is absolute, no URL special chars,
-heartbeat 5-120s, capacity 16-4096, no collision with reserved framework routes.
-
-Realtime WebSocket handler:
-
-- Validates Origin (same as HMR)
-- Parses `?channels=comma,separated` query (1-16 channels, 128 bytes each, alphanumeric + `:. _/-`)
-- Filters broadcast events by channel subscription
-- Sends heartbeat pings at configured interval
-- Sends `{"version":1,"type":"resync","reason":"lagged"}` on channel lag
-
-`realtime: true` in the config turns the socket on and decides nothing about deployment. No build
-artifact serves the socket — not a serverless function, and not the standalone server the
-self-hosted adapters emit — so `adapter-runner.mjs` reports `RUV2205` for every adapter build, and a
-deployment that depends on native realtime runs `ruvyxa start` as its process.
 
 ---
 
@@ -2774,12 +2747,12 @@ released without acquiring another.
 ## Protocols
 
 **Scope**: Cross-crate (dev server HMR, server actions, client module protocol) **Source**:
-`crates/ruvyxa_dev_server/src/{lib,framework_endpoints,realtime_endpoints}.rs`
+`crates/ruvyxa_dev_server/src/{lib,framework_endpoints,hmr_endpoint}.rs`
 
 > Every endpoint below is verified against `lib.rs`'s route table and the handler bodies in
-> `framework_endpoints.rs` and `realtime_endpoints.rs`. All framework endpoints live under
-> `/__ruvyxa/` (double underscore) — see the Framework Endpoints table in the Dev Server section,
-> which this section cross-checks against rather than restates.
+> `framework_endpoints.rs` and `hmr_endpoint.rs`. All framework endpoints live under `/__ruvyxa/`
+> (double underscore) — see the Framework Endpoints table in the Dev Server section, which this
+> section cross-checks against rather than restates.
 
 ### Summary
 
@@ -2846,18 +2819,6 @@ The dev server does not read incoming WebSocket frames as protocol messages — 
 (`hmr_origin_is_cross_site`); a cross-site connection is rejected before the upgrade completes. The
 one client-initiated request is the out-of-band `POST /__ruvyxa/trace` acknowledgement above, not a
 WebSocket frame.
-
-#### Realtime channel (separate from HMR)
-
-The application-level realtime WebSocket (opt-in via `realtime` in the config, not HMR) sends its
-own server → client control frame on backpressure:
-
-```json
-{ "version": 1, "type": "resync", "reason": "lagged" }
-```
-
-See Realtime Runtime in the Dev Server section for its channel-subscription and heartbeat protocol —
-it is a distinct WebSocket endpoint from HMR, not a variant of it.
 
 ---
 
@@ -2940,13 +2901,12 @@ apart.
 
 ### Protocol Comparison
 
-| Protocol        | Transport | Encoding                | Direction                   | Caching                          |
-| --------------- | --------- | ----------------------- | --------------------------- | -------------------------------- |
-| HMR             | WebSocket | JSON                    | Server → Client (one-way)   | None                             |
-| Server Action   | HTTP POST | JSON or form-urlencoded | Client → Server (result ←)  | None                             |
-| Client Module   | HTTP GET  | JavaScript (IIFE)       | Server → Client             | Dev: none · Prod: immutable (1y) |
-| Realtime        | WebSocket | JSON                    | Bidirectional (app-defined) | None                             |
-| Worker (NDJSON) | stdio     | NDJSON                  | Bidirectional (internal)    | N/A                              |
+| Protocol        | Transport | Encoding                | Direction                  | Caching                          |
+| --------------- | --------- | ----------------------- | -------------------------- | -------------------------------- |
+| HMR             | WebSocket | JSON                    | Server → Client (one-way)  | None                             |
+| Server Action   | HTTP POST | JSON or form-urlencoded | Client → Server (result ←) | None                             |
+| Client Module   | HTTP GET  | JavaScript (IIFE)       | Server → Client            | Dev: none · Prod: immutable (1y) |
+| Worker (NDJSON) | stdio     | NDJSON                  | Bidirectional (internal)   | N/A                              |
 
 There is no `/render` proxy endpoint — the dev server dispatches to the worker pool in-process, not
 over an internal HTTP hop.
@@ -3509,7 +3469,7 @@ Key behavior:
 
 Representative sample, not exhaustive — the workspace defines roughly 70 distinct `RUV####` codes
 across route discovery (`RUV1000s`), rendering (`RUV1100s`–`RUV1500s`), config validation
-(`RUV1600s`), workers and bundling (`RUV1700s`–`RUV1800s`), realtime (`RUV2000s`), i18n
+(`RUV1600s`), workers and bundling (`RUV1700s`–`RUV1800s`), middleware (`RUV2000s`), i18n
 (`RUV2100s`), adapters (`RUV2200s`), and packages (`RUV3000s`). The CLI Architecture section above
 lists the config and worker ranges it emits directly; the full catalog with explanations lives in
 [Troubleshooting](docs/en/16-troubleshooting-upgrades.md), not here — this table exists to show the

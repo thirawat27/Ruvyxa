@@ -10,12 +10,12 @@ health-check, and rollback controls remain owned by your chosen host.
 
 ## 1. Choose one supported delivery model
 
-| Delivery model               | Build command                                                                           | Before you choose it                                                                                                                                                                                                  |
-| ---------------------------- | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Long-lived Node/Bun process  | `npm run build -- --adapter node` or `npm run build -- --adapter bun`                   | Use for SSR and native realtime. The process is started from the built application with `npm run start`.                                                                                                              |
-| Self-hosted Deno process     | `npm run build -- --adapter deno`                                                       | Supports SSR, SSG, CSR, ISR, PPR, and API routes. Copy `deploy/deno/` and start its standalone server; native realtime is unavailable.                                                                                |
-| Static host                  | `npm run build -- --target static`                                                      | Every route required at runtime must be prerenderable. Static output cannot satisfy arbitrary SSR requests.                                                                                                           |
-| First-party platform adapter | `npm run build -- --adapter vercel` (or netlify/cloudflare/railway/render/firebase/aws) | Inspect that adapter's output contract and configure the provider outside Ruvyxa. Native realtime is rejected for the serverless/static adapters listed in [Integrations](09-integrations-auth-data-and-realtime.md). |
+| Delivery model               | Build command                                                                           | Before you choose it                                                                                        |
+| ---------------------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Long-lived Node/Bun process  | `npm run build -- --adapter node` or `npm run build -- --adapter bun`                   | Use for SSR. The process is started from the built application with `npm run start`.                        |
+| Self-hosted Deno process     | `npm run build -- --adapter deno`                                                       | Supports SSR, SSG, CSR, ISR, PPR, and API routes. Copy `deploy/deno/` and start its standalone server.      |
+| Static host                  | `npm run build -- --target static`                                                      | Every route required at runtime must be prerenderable. Static output cannot satisfy arbitrary SSR requests. |
+| First-party platform adapter | `npm run build -- --adapter vercel` (or netlify/cloudflare/railway/render/firebase/aws) | Inspect that adapter's output contract and configure the provider outside Ruvyxa.                           |
 
 Do not select an adapter only because its name matches your account. Run
 `npm run doctor -- --adapter <name>` first; it is the application script intended to inspect adapter

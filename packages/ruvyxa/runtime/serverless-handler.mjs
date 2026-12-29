@@ -904,11 +904,6 @@ export function createHandler(options) {
    * request boundary has already decoded and normalized the path using the
    * same segment rules as the Rust development server.
    *
-   * A subset of `RESERVED_FRAMEWORK_PATHS` in `framework-paths.mjs`, which is
-   * the config-time half of the same rule: the paths there include the ones
-   * only the native host serves, and a configured transport may not take any
-   * of them.
-   *
    * @returns the response promise, or `null` when the path is not one of them.
    */
   function frameworkEndpoint(pathname, request, url, runtimeContext) {
@@ -1620,14 +1615,6 @@ export function createHandler(options) {
         return textResponse(404, 'Route action file was not found')
       }
 
-      // `realtimeEvent` is deliberately dropped. `realtime@1` is a native-host
-      // capability that no build artifact carries -- `ruvyxa build` warns
-      // RUV2205 about exactly that -- so this host has nowhere to publish the
-      // event to and no reader downstream to strip it. It used to arrive as an
-      // `x-ruvyxa-realtime-event` header on the response, and since the
-      // function's response is what the browser receives, every action on a
-      // realtime-declaring route published its channel list and every key it
-      // passed to `invalidate()` to the client.
       const { response, context } = await runAction({
         module,
         actionName,

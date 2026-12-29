@@ -35,7 +35,6 @@ import {
   clientRegistrySource,
   mergeServerReferences,
 } from './client-references.mjs'
-import { normalizeCollabConfig, normalizeRealtimeConfig } from './framework-paths.mjs'
 import { HANDLER_RUNTIME_FILES, prerenderRelativePath } from './serverless-handler.mjs'
 import { actionReferenceId } from './action-runtime.mjs'
 
@@ -323,7 +322,7 @@ async function assertCapabilitiesSupported(adapter, buildDir, config) {
 
   // Everything below answers "can this target run the code this project
   // actually wrote?", which nothing used to ask. A project could declare
-  // server actions, a proxy handler, or a realtime transport, build cleanly
+  // server actions or a proxy handler, build cleanly
   // against any adapter, and then answer 404 on every one of them in
   // production. Deciding it here turns a silent runtime hole into a build
   // failure that names the feature and the target.
@@ -346,30 +345,6 @@ async function assertCapabilitiesSupported(adapter, buildDir, config) {
       `RUV2204 adapter ${adapterName} publishes a static site and cannot serve server actions, ` +
         `but ${actionRoutes.map((route) => route.path).join(', ')} declare one. ` +
         'Remove the action file, or build with an adapter that runs a server.',
-    )
-  }
-
-  // A native transport is a persistent connection. `ruvyxa start` upgrades the
-  // socket itself; nothing a build emits can — not a serverless function, and
-  // not the generated standalone server, which serves plain HTTP with no
-  // upgrade path.
-  //
-  // Reported rather than thrown, unlike the cases above. Those describe an
-  // adapter that cannot serve the app at all; this one describes an endpoint
-  // that will be missing from an otherwise correct deployment, which is a
-  // legitimate thing to ship when realtime is only used in development. The
-  // client retries a missing endpoint indefinitely and says nothing, so the
-  // absence still has to be stated somewhere — here, at build time, once.
-  for (const [key, transport] of [
-    ['realtime', normalizeRealtimeConfig(config?.realtime)],
-    ['collab', normalizeCollabConfig(config?.collab)],
-  ]) {
-    if (!transport) continue
-    console.error(
-      `[ruvyxa] RUV2205 config.${key} needs a persistent connection at ${transport.path}. ` +
-        `Adapter ${adapterName} emits a build artifact, which cannot hold one, so ` +
-        `${transport.path} will not exist in this deployment. Serve the project with ` +
-        '`ruvyxa start` if clients depend on it.',
     )
   }
 

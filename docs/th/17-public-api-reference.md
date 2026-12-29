@@ -18,7 +18,7 @@ reference นี้แสดง stable exported surface ที่พบใน pa
 | ----------------------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `config`                                        | `ruvyxa/config` หรือ `ruvyxa` | `<T extends RuvyxaConfig>(config: T) => T`; typed config identity helper                                                                                                     |
 | `loader`                                        | ทั้งสอง                        | `(handler: LoaderHandler<T>) => Loader<T>`; handler รับ `params`, `request`, `cache`                                                                                          |
-| `action`                                        | ทั้งสอง                        | Builder: `.input(schema)`, `.realtime(channels?)`, `.handler(fn)`                                                                                                            |
+| `action`                                        | ทั้งสอง                        | Builder: `.input(schema)`, `.handler(fn)`                                                                                                                                    |
 | `cache`                                         | ทั้งสอง                        | `(key) => CacheBuilder`; `.ttl`, `.swr`, `.tags(...keys)`, `.scope(...)` และ `.get(...)`                                                                                     |
 | `invalidateCache`, `cacheStats`                 | ทั้งสอง                        | ลบ cache entry แบบ exact/prefix/all; รายงาน `{ size, maxEntries }`                                                                                                           |
 | `pruneCache`                                    | ทั้งสอง                        | `() => number`; ลบ entry ที่หมดอายุเต็มที่แล้วทั้งหมดและรายงานจำนวนที่ลบ เป็น sweep ที่โมดูลรันเองทุก 60 วินาที entry ที่พ้นช่วง stale แล้วเสิร์ฟให้ใครไม่ได้อีก การลบจึงคืนหน่วยความจำโดยไม่เปลี่ยนคำตอบใด      |
@@ -54,8 +54,8 @@ type มี `RuvyxaConfig`, `PageProps`, `GetStaticParams`, `RenderStrategy`, `A
 `SiteRobotsConfig` และ `SiteRobotsRule`, subtype ของ content คือ `ContentConfig` และ
 `ContentEngineConfig`, type ของ deploy manifest คือ `DeployManifest`, `DeployRoute` และ
 `DeployServeMode` และ type ของ route rule คือ `HeaderRule`, `RedirectRule`, `RewriteRule`,
-`RewritePhases`, `ProxyConfig`, `RealtimeConfig` และ `CollabConfig` ใช้ import จาก `ruvyxa` สำหรับ
-public primitive และ `ruvyxa/config` เพื่อสื่อ intent ชัดเจน
+`RewritePhases` และ `ProxyConfig` ใช้ import จาก `ruvyxa` สำหรับ public primitive และ `ruvyxa/config`
+เพื่อสื่อ intent ชัดเจน
 
 ## `@ruvyxa/react`
 
@@ -104,10 +104,9 @@ React tree เช่น custom server หรือ adapter
 
 ## Public package อื่น
 
-| Package             | Integration ที่ export                                                                                              |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `@ruvyxa/realtime`  | type `RealtimeConfig`/`CollabConfig`; `client` export `createRealtimeClient`, `collab` และ `react` คือ room client |
-| `@ruvyxa/adapter-*` | typed build adapter package                                                                                       |
+| Package             | Integration ที่ export        |
+| ------------------- | --------------------------- |
+| `@ruvyxa/adapter-*` | typed build adapter package |
 
 สำหรับ option/default detail ให้ดู [Configuration](07-configuration.md) และ exported TypeScript
 declaration ใน package ที่ติดตั้ง ชื่อ public API ที่แสดงถูกยืนยันจาก source; runtime name ที่ขึ้นต้น `RUVYXA_` และมี

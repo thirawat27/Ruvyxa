@@ -60,13 +60,10 @@ build artifact รัน request pipeline เดียวกับ `ruvyxa start
 | server action (`POST /__ruvyxa/action`)                             | ได้              | ได้                 |
 | `headers()`, `redirects()`, `rewrites()`, `proxy.handler`           | ได้              | ได้                 |
 | on-demand image (`/__ruvyxa/image`)                                 | ได้              | ขึ้นกับ adapter       |
-| native realtime และ presence                                        | ได้              | ไม่ได้               |
 | `security.apiLimit`, `security.headers`, `security.trustedProxyIps` | ได้              | ได้                 |
 
 server action และ `proxy.handler` ถูก compile เข้า function artifact จาก `ruvyxa.config`
-โปรเจกต์ที่ใช้ทั้งสองอย่างจึง deploy ได้โดยไม่ต้องตั้งค่าเพิ่ม ส่วน realtime และ presence ต้องการ socket upgrade ซึ่ง
-build artifact ทำไม่ได้; `ruvyxa build` จะพิมพ์ `RUV2205` พร้อมระบุ endpoint ที่จะหายไป และ `ruvyxa check`
-รายงานเรื่องเดียวกันในแถว capability parity ให้ serve โปรเจกต์เหล่านั้นด้วย `ruvyxa start`
+โปรเจกต์ที่ใช้ทั้งสองอย่างจึง deploy ได้โดยไม่ต้องตั้งค่าเพิ่ม
 
 การเลือก adapter ที่ให้บริการสิ่งที่โปรเจกต์ใช้ไม่ได้ จะทำให้ build ล้มเหลว แทนที่จะ deploy เว็บที่ตอบ 404: static
 adapter ที่มี server action หรือ `proxy.handler` จะรายงาน `RUV2204`
@@ -184,10 +181,9 @@ closed: คำขอที่ไม่มีทั้ง `Origin` และ `sec
 
 ## Platform limit
 
-native realtime ต้องเป็น long-lived Node/Bun build; Deno รองรับ server route ครบชุดแต่ host native
-realtime ไม่ได้ static adapter ต้องมี prerendered page และ render SSR โดยพลการตอน runtime ไม่ได้
-container, Kubernetes, load balancer, backup/recovery, high availability และ provider-specific
-configuration ไม่ได้กำหนดโดย repository นี้; เลือกและบันทึกไว้ใน deployment environment ของคุณ
+static adapter ต้องมี prerendered page และ render SSR โดยพลการตอน runtime ไม่ได้ container, Kubernetes,
+load balancer, backup/recovery, high availability และ provider-specific configuration ไม่ได้กำหนดโดย
+repository นี้; เลือกและบันทึกไว้ใน deployment environment ของคุณ
 
 สำหรับ artifact ที่แน่นอนและ handoff command ที่ยืนยันแล้วของ first-party adapter ทุกตัว ให้ไปต่อที่
 [คู่มือ platform adapter](20-platform-adapter-guide.md) หน้านี้แยก generated provider file ออกจาก

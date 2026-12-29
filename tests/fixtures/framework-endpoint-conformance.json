@@ -2,7 +2,6 @@
   "description": "Framework-owned endpoints and which Ruvyxa host must serve each one.",
   "why": "Ruvyxa has two request hosts: the Axum server behind `ruvyxa dev`/`start`, and `createHandler` in packages/ruvyxa/runtime/serverless-handler.mjs, which every adapter's function artifact and the generated standalone server run. Endpoints were added to the Axum router by hand and ported to the handler one at a time, with nothing checking that the two agreed. `/__ruvyxa/image` was ported; `/__ruvyxa/action` was not, so every server action -- the crud template's forms, examples/demo/app/todos, and the markup `ruvyxa add` generates -- returned 404 on every deployed build while working locally. This table is the agreement. Add the endpoint here first; both languages replay it.",
   "fields": {
-    "reserved": "Must appear in RESERVED_FRAMEWORK_ROUTES (crates/ruvyxa_dev_server/src/lib.rs) and RESERVED_FRAMEWORK_PATHS (packages/@ruvyxa/core/src/framework-paths.ts). A configured transport on one of these paths panics axum, so both lists have to name the same set.",
     "native": "Served by the Axum host. `always` in every mode, `dev` only when config.watch is set, `none` when that host deliberately does not serve the path at all. `every_contract_endpoint_is_registered_on_the_native_router` requires a route for every other value, including a misspelling of `none`, so the exemption cannot be taken by accident. `dev` is checked in the other direction too, by `no_dev_only_endpoint_is_served_in_production`: the route has to be registered inside `build_app_router`'s `if config.watch {` block, or handled by a function that reaches a `config.watch` guard. Nothing asserted that until 2026-08-29, so `dev` was honoured three different ways -- devtools at registration, `/__ruvyxa/trace` in the handler, and `/__ruvyxa/hmr` nowhere -- and a production `ruvyxa start` accepted unauthenticated WebSocket upgrades on a dev-only path while this table stayed green.",
     "serverless": "How createHandler answers. `dispatch` means the path is handled before route matching and must never fall through to the generic route-miss 404. `static` means the build emits the bytes and a CDN or publish directory answers, so a function never sees it. `none` means the endpoint does not exist outside the native host. `standalone` means the generated standalone server answers it and `createHandler` does not -- an endpoint that only makes sense to a long-running process, which the six self-hosted adapters emit and the four serverless ones do not.",
     "probe": "Request the Node conformance test sends when serverless is `dispatch`. Use `probes` instead when an endpoint answers more than one verb: a single probe checks one verb and says nothing about the others, which is how `POST /__ruvyxa/rsc` -- every server-function call on a deployed server-components page -- returned 405 with this table green.",
@@ -14,21 +13,18 @@
   "endpoints": [
     {
       "path": "/__ruvyxa/hmr",
-      "reserved": true,
       "native": "dev",
       "serverless": "none",
       "note": "Hot-module-replacement WebSocket. Requires a persistent connection and a watcher; neither exists in a build artifact."
     },
     {
       "path": "/__ruvyxa/client",
-      "reserved": true,
       "native": "always",
       "serverless": "static",
       "note": "Hydration bundles. The build writes content-hashed files under /__ruvyxa/client/, so the CDN or the standalone server's publish directory answers and the function is never invoked."
     },
     {
       "path": "/__ruvyxa/action",
-      "reserved": true,
       "native": "always",
       "serverless": "dispatch",
       "probe": {
@@ -40,7 +36,6 @@
     },
     {
       "path": "/__ruvyxa/flight",
-      "reserved": true,
       "native": "always",
       "serverless": "dispatch",
       "probe": {
@@ -53,7 +48,6 @@
     },
     {
       "path": "/__ruvyxa/rsc",
-      "reserved": true,
       "native": "always",
       "serverless": "dispatch",
       "probes": [
@@ -79,28 +73,24 @@
     },
     {
       "path": "/__ruvyxa/trace",
-      "reserved": true,
       "native": "dev",
       "serverless": "none",
       "note": "Runtime trace inspector, gated on config.debug_traces."
     },
     {
       "path": "/__ruvyxa/devtools",
-      "reserved": true,
       "native": "dev",
       "serverless": "none",
       "note": "Devtools dashboard."
     },
     {
       "path": "/__ruvyxa/devtools/data",
-      "reserved": true,
       "native": "dev",
       "serverless": "none",
       "note": "Devtools snapshot feed."
     },
     {
       "path": "/__ruvyxa/image",
-      "reserved": true,
       "native": "always",
       "serverless": "dispatch",
       "probe": {
@@ -113,204 +103,41 @@
     },
     {
       "path": "/__ruvyxa/hydration-loader.js",
-      "reserved": true,
       "native": "always",
       "serverless": "none",
       "note": "Deferred-hydration loader for `idle` and `visible` routes. `ruvyxa build` writes the same source to a content-hashed /__ruvyxa/client/hydration-<hash>.js instead, so a deployed build never asks for this path. The axum router registers it unconditionally, which is what makes it reserved: it was registered and not listed, so a configured transport could take it and panic the router at startup."
     },
     {
       "path": "/__ruvyxa/client/route-manifest.json",
-      "reserved": true,
       "native": "always",
       "serverless": "static",
       "note": "Client route table, fetched by @ruvyxa/react's router. A build publishes the file under /__ruvyxa/client/ and a CDN or publish directory answers; the dev server has no such file and synthesizes an equivalent from the live manifest. Registered unconditionally on the axum router, so it is reserved for the same reason as the loader above."
     },
     {
       "path": "/__ruvyxa/client/vendor",
-      "reserved": true,
       "native": "always",
       "serverless": "none",
       "note": "React and its family, compiled once and imported by URL from every bundle this host compiles on demand. A build gives those routes a shared chunk instead, so a deployed function never emits these URLs and never serves them."
     },
     {
       "path": "/__ruvyxa/health",
-      "reserved": true,
       "native": "always",
       "serverless": "standalone",
       "note": "Liveness and readiness for a long-running process. Answered by the Axum host and by the generated standalone server, and by nothing else: a serverless function's liveness belongs to the platform that invokes it, and a public path on those four deployments would buy nothing. 200 while serving and 503 while draining, so an orchestrator stops routing to a process that has begun shutting down rather than sending it work it is about to refuse. The body is deliberately incurious -- a status and the runtime name, no counters -- because this is a public path on a deployed server and queue depth is a load oracle."
     },
     {
       "path": "/__ruvyxa/metrics",
-      "reserved": false,
       "native": "none",
       "serverless": "standalone",
       "note": "Prometheus text exposition for a long-running process, served only by the generated standalone server and only when RUVYXA_METRICS_TOKEN is set -- without it the path answers 404 rather than advertising that it exists. The numbers are the ones /__ruvyxa/health deliberately withholds (render concurrency, queue depth, refusals), which is why they sit behind a bearer token compared in constant time instead of beside the public probe. Not reserved, and that is the one trade here: a project route at this path would be shadowed by the standalone server. The alternative was reserving it in both lists, which would oblige the Axum host to serve it too -- and that host has no admission controller of its own, so it would have had to invent a metric set to report. An operator who turns metrics on is the one who would notice."
     }
   ],
-  "$transportPathsComment": [
-    "Which paths `config.realtime` / `config.collab` may name for the socket",
-    "transports. Two hosts decide this and both have to give the same answer:",
-    "  - packages/@ruvyxa/core/src/framework-paths.ts  (normalizeRealtimeConfig / normalizeCollabConfig)",
-    "  - crates/ruvyxa_dev_server/src/lib.rs           (validate_socket_path)",
-    "The JavaScript half runs first, in the config renderer; the Axum half",
-    "re-checks the config it is handed, because a bad path there does not",
-    "produce a diagnostic -- it panics matchit inside `Router::route` and takes",
-    "the server down before anything can be reported.",
-    "",
-    "Both halves used to be a denylist of `?`, `#`, and `*`: the axum 0.7",
-    "wildcard alphabet. The workspace is on axum 0.8, where a capture is",
-    "`{name}` and a catch-all `{*rest}`, so `/{room}` passed both guards and",
-    "registered a single-segment capture that shadowed every one-segment",
-    "project page, and `/{` passed both and panicked the router. A denylist is",
-    "only correct while it tracks the router's syntax, and nothing makes it.",
-    "The rule is an allowlist now: one or more `/`-prefixed segments of RFC",
-    "3986 unreserved characters (A-Z a-z 0-9 - . _ ~), which is a literal path",
-    "in every router version and can never acquire a meaning.",
-    "",
-    "`valid: false` means the host must refuse the descriptor with a",
-    "diagnostic. A reserved framework path is refused too, by the separate",
-    "check above; one is listed here so neither host can lose it."
-  ],
-  "transportPaths": [
-    {
-      "path": "/__ruvyxa/realtime",
-      "valid": true,
-      "why": "The `realtime` default. Refusing it would refuse `realtime: true`."
-    },
-    {
-      "path": "/__ruvyxa/collab",
-      "valid": true,
-      "why": "The `collab` default."
-    },
-    {
-      "path": "/events",
-      "valid": true,
-      "why": "A single ordinary segment."
-    },
-    {
-      "path": "/api/socket",
-      "valid": true,
-      "why": "Several ordinary segments."
-    },
-    {
-      "path": "/live-2.0_beta~1",
-      "valid": true,
-      "why": "Every unreserved character the allowlist admits."
-    },
-    {
-      "path": "events",
-      "valid": false,
-      "why": "Not absolute. A relative path is not a route the router can register."
-    },
-    {
-      "path": "/events?room=1",
-      "valid": false,
-      "why": "A query string is not part of a path."
-    },
-    {
-      "path": "/events#room",
-      "valid": false,
-      "why": "A fragment never reaches the server."
-    },
-    {
-      "path": "/*rest",
-      "valid": false,
-      "why": "The axum 0.7 catch-all. Still refused, because a transport is one exact path."
-    },
-    {
-      "path": "/{room}",
-      "valid": false,
-      "why": "The axum 0.8 capture. Registers a single-segment wildcard that shadows every one-segment project page -- the whole reason this table exists."
-    },
-    {
-      "path": "/{*rest}",
-      "valid": false,
-      "why": "The axum 0.8 catch-all."
-    },
-    {
-      "path": "/{",
-      "valid": false,
-      "why": "Unbalanced brace. matchit panics on this inside Router::route, so it has to be refused before the route table is built."
-    },
-    {
-      "path": "/events/",
-      "valid": false,
-      "why": "Trailing slash. axum registers `/events/` and `/events` as different routes, so a client connecting to the path it read in the config would not reach the transport."
-    },
-    {
-      "path": "/api//socket",
-      "valid": false,
-      "why": "Empty segment."
-    },
-    {
-      "path": "/",
-      "valid": false,
-      "why": "The root. A transport that claims it shadows the project's index page."
-    },
-    {
-      "path": "/api/socket ",
-      "valid": false,
-      "why": "Trailing space. A path is compared byte-for-byte, and this is not the path anyone would type into a client."
-    },
-    {
-      "path": "/__ruvyxa/hmr",
-      "valid": false,
-      "why": "Reserved. Refused by the reserved-route check rather than the alphabet, and listed here so a host that lost one of the two checks still fails."
-    }
-  ],
-
-  "$transportBoundsComment": [
-    "The numeric half of the same rule `transportPaths` holds, and the half",
-    "that had nothing holding it.",
-    "",
-    "`config.realtime` and `config.collab` are validated twice: once at config",
-    "time by normalizeRealtimeConfig / normalizeCollabConfig in",
-    "packages/@ruvyxa/core/src/framework-paths.ts, and again by",
-    "realtime_runtime / presence_runtime in crates/ruvyxa_dev_server/src/lib.rs,",
-    "because that is the process a bad value would reach. The path rule earned",
-    "this fixture; the four numbers beside it did not. They were named",
-    "constants on the JavaScript side and bare literals written three times on",
-    "the Rust side -- `(5_000..=120_000)` twice and `(16..=4_096)` once -- which",
-    "is precisely what scripts/check-cross-language-constants.mjs cannot see,",
-    "since it can only compare a name declared in both languages.",
-    "",
-    "A split does not fail a build. It produces one of two contradictions: a",
-    "value the config renderer accepts and the server then refuses at startup",
-    "with RUV1602 naming a range the renderer just allowed, or a range the",
-    "server would accept that no project can ever reach because the renderer",
-    "refuses it first -- dead validation nobody can observe.",
-    "",
-    "`default` is the JavaScript side's alone and is recorded rather than",
-    "replayed there: the renderer applies defaults before the Rust host sees",
-    "the config, so the host has no absent value to fill.",
-    "",
-    "Both implementations replay this section:",
-    "  - crates/ruvyxa_dev_server/src/lib.rs",
-    "  - tests/packages/ruvyxa/framework-endpoints.test.mjs"
-  ],
-  "transportBounds": {
-    "heartbeatMs": { "min": 5000, "max": 120000, "default": 25000 },
-    "realtimeCapacity": { "min": 16, "max": 4096, "default": 256 }
-  },
-
   "capabilities": [
     {
       "id": "actions",
       "nativeHost": true,
       "buildArtifact": true,
       "note": "Discovered from action.ts beside a page route by action_file_for in Rust and actionFileFor in adapter-runner.mjs, which must agree on the .ts-before-.js order."
-    },
-    {
-      "id": "realtime",
-      "nativeHost": true,
-      "buildArtifact": false,
-      "note": "config.realtime. Needs a socket upgrade. `ruvyxa build` warns RUV2205 rather than failing, because a deployment without the realtime endpoint is still a valid deployment."
-    },
-    {
-      "id": "collab",
-      "nativeHost": true,
-      "buildArtifact": false,
-      "note": "config.collab. Same constraint as realtime."
     },
     {
       "id": "images@1",

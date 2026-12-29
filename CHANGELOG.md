@@ -4,6 +4,11 @@
 
 ### Removed
 
+- **`@ruvyxa/realtime`, `config.realtime`, `config.collab`, and `action.realtime()`:** no build
+  artifact could serve the sockets, so they worked under `ruvyxa start` and answered 404 everywhere
+  else. Use a WebSocket service and publish to it from the action. Either config key is refused with
+  `RUV1602` and says so; `RUV2205` is gone.
+- **`@ruvyxa/core/framework-paths`:** it validated the paths of those sockets.
 - **`@ruvyxa/auth`:** use an authentication library through a `route.ts`, `cookies()`, and
   `proxy.handler`. Importing the 1.x server entry from client code is still refused.
 - **`ruvyxa adds auth`:** the scaffold imported `@ruvyxa/auth`. `form`, `data-table`, and `axum`

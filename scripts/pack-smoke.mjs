@@ -156,24 +156,6 @@ async function main() {
     assert(!serialized.includes('workspace:'), `${file} contains workspace protocol`)
     assert(!listing.includes('.test.'), `${file} includes test files`)
 
-    if (packageJson.name === '@ruvyxa/realtime') {
-      assert(listing.includes('package/dist/index.js'), `${packageJson.name} missing dist/index.js`)
-      assert(
-        listing.includes('package/dist/index.d.ts'),
-        `${packageJson.name} missing declarations`,
-      )
-    }
-    if (packageJson.name === '@ruvyxa/realtime') {
-      assert(
-        listing.includes('package/dist/client.js'),
-        `${packageJson.name} missing client entrypoint`,
-      )
-      assert(
-        listing.includes('package/dist/client.d.ts'),
-        `${packageJson.name} missing client declarations`,
-      )
-    }
-
     if (packageJson.name === 'ruvyxa') {
       assert(
         /-rwxr-xr-x\s+.*package\/bin\/ruvyxa\.js/.test(verboseListing),
@@ -242,7 +224,6 @@ async function main() {
   const ruvyxaTgz = packedTarball('ruvyxa')
   const createRuvyxaTgz = packedTarball('create-ruvyxa')
   const reactTgz = packedTarball('@ruvyxa/react')
-  const realtimeTgz = packedTarball('@ruvyxa/realtime')
   const currentPlatformTgz = packedTarball(currentPlatformPackage)
 
   execFileSync('tar', ['-xzf', `${destination}/${ruvyxaTgz}`, '-C', extracted])
@@ -279,7 +260,6 @@ async function main() {
     const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8'))
     packageJson.dependencies.ruvyxa = scaffoldTarball(ruvyxaTgz)
     packageJson.dependencies['@ruvyxa/react'] = scaffoldTarball(reactTgz)
-    packageJson.dependencies['@ruvyxa/realtime'] = scaffoldTarball(realtimeTgz)
     writeFileSync(packageJsonPath, JSON.stringify(packageJson, null, 2) + '\n')
     writeFileSync(`${appDir}/app/type-check.module.scss`, '.typeCheck {}\n')
     writeFileSync(
@@ -288,18 +268,12 @@ async function main() {
         "import 'ruvyxa'",
         "import 'ruvyxa/config'",
         "import 'ruvyxa/server'",
-        "import type { RealtimeConfig } from '@ruvyxa/realtime'",
-        "import { createRealtimeClient } from '@ruvyxa/realtime/client'",
         "import type { AnswerProps, SeoProps } from '@ruvyxa/react'",
         "import styles from './type-check.module.scss'",
         'const moduleClass: string = styles.typeCheck',
-        "const realtimeConfig: RealtimeConfig = { path: '/__ruvyxa/realtime' }",
-        'const realtimeClient = createRealtimeClient()',
         "const answerProps: AnswerProps = { question: 'Is it typed?', answer: 'Yes.' }",
         "const seoProps: SeoProps = { title: 'Guide', article: { authors: [{ name: 'Ada' }] } }",
         'void moduleClass',
-        'void realtimeConfig',
-        'void realtimeClient',
         'void answerProps',
         'void seoProps',
         '',
@@ -327,7 +301,6 @@ async function main() {
           .replace(
             anchor,
             `${anchor}
-  realtime: true,
   content: { engine: { locale: 'en' } },`,
           )
           .replace(

@@ -33,8 +33,6 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tracing::{error, info, warn};
 
-mod collab;
-use collab::CollabRegistry;
 mod devtools;
 mod dynamic_image;
 mod env_file;
@@ -68,7 +66,7 @@ pub use dynamic_image::DynamicImageConfig;
 mod cli_output;
 use cli_output::{
     accent, dim, enabled_text, info, link, middleware_summary, note, number, ok, paint, path_text,
-    print_field, print_header, warn_text,
+    print_field, print_header,
 };
 
 mod port_binding;
@@ -137,8 +135,8 @@ pub use hmr_tracker::{HmrEventType, HmrTracker, HmrUpdate};
 mod watcher;
 use watcher::{WatcherRuntime, format_update_elapsed, start_watcher, watch_paths};
 
-mod realtime_endpoints;
-use realtime_endpoints::{hmr_ws, presence_ws, realtime_ws};
+mod hmr_endpoint;
+use hmr_endpoint::hmr_ws;
 
 mod framework_endpoints;
 // `ActionQuery` and the runtime-trace shapes are re-exported at the crate root
@@ -574,11 +572,6 @@ pub struct ServerConfig {
     /// JavaScript worker that holds `proxy.handler`. `None` when the config
     /// declares none.
     pub proxy: Option<ruvyxa_middleware::CompiledProxy>,
-    /// `config.realtime`, every field decided by the renderer. The socket is
-    /// registered on this host's router and served by no build artifact.
-    pub realtime: Option<RealtimeConfig>,
-    /// `config.collab`, likewise.
-    pub collab: Option<CollabConfig>,
     /// Notified whenever route discovery runs, so generated artifacts derived
     /// from the route set stay in step with it.
     pub route_manifest_observer: Option<RouteManifestObserver>,
@@ -661,8 +654,6 @@ impl ServerConfig {
             middleware: MiddlewareConfig::default(),
             route_rules: ruvyxa_middleware::RouteRules::default(),
             proxy: None,
-            realtime: None,
-            collab: None,
             route_manifest_observer: None,
             content_engine: false,
             default_render_strategy: None,
@@ -708,8 +699,6 @@ impl ServerConfig {
             middleware: MiddlewareConfig::default(),
             route_rules: ruvyxa_middleware::RouteRules::default(),
             proxy: None,
-            realtime: None,
-            collab: None,
             route_manifest_observer: None,
             content_engine: false,
             default_render_strategy: None,
@@ -734,8 +723,6 @@ pub(crate) struct AppState {
     single_flight: Arc<render_pipeline::RenderSingleFlight>,
     hmr_tracker: Arc<HmrTracker>,
     worker: Option<Arc<WorkerHost>>,
-    realtime: Option<RealtimeRuntime>,
-    presence: Option<PresenceRuntime>,
     devtools: Arc<DevToolsMetrics>,
     dynamic_image_cache: Arc<DynamicImageCache>,
     edit_traces: Arc<trace::TraceStore>,
@@ -747,70 +734,6 @@ pub(crate) struct AppState {
     /// does.
     draining: Arc<std::sync::atomic::AtomicBool>,
 }
-
-#[derive(Clone)]
-struct RealtimeRuntime {
-    path: String,
-    heartbeat: Duration,
-    tx: broadcast::Sender<Arc<realtime_endpoints::RealtimeEvent>>,
-}
-
-/// `config.realtime` as the renderer emits it: every field decided.
-///
-/// Deserialized by the CLI from the rendered config and re-checked here
-/// before the path reaches the router, because a bad path does not produce a
-/// diagnostic there — it panics matchit inside `Router::route`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RealtimeConfig {
-    pub path: String,
-    pub heartbeat_ms: u64,
-    pub capacity: usize,
-}
-
-/// `config.collab` as the renderer emits it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CollabConfig {
-    pub path: String,
-    pub heartbeat_ms: u64,
-}
-
-/// Collaboration rooms live for the process, not for one connection, so the
-/// registry is owned by the shared app state rather than the socket handler.
-#[derive(Clone)]
-struct PresenceRuntime {
-    path: String,
-    heartbeat: Duration,
-    registry: CollabRegistry,
-}
-
-/// Framework endpoints registered on the router before the configured realtime
-/// route. Registering a transport on one of these panics axum with
-/// `Overlapping method route`, before the server can report anything.
-///
-/// This has to name every path [`build_app_router`] registers, and for a long
-/// time it named eight of ten: `/__ruvyxa/hydration-loader.js` and
-/// `/__ruvyxa/client/route-manifest.json` were registered and not listed, so a
-/// config naming a transport there passed `validate_socket_path` and killed
-/// the server at startup instead of getting RUV1701. The comment claiming the
-/// two stayed in sync was the only thing holding them together;
-/// `every_registered_route_is_reserved` reads the route chain now.
-const RESERVED_FRAMEWORK_ROUTES: [&str; 13] = [
-    "/__ruvyxa/hmr",
-    "/__ruvyxa/client",
-    "/__ruvyxa/action",
-    "/__ruvyxa/flight",
-    "/__ruvyxa/rsc",
-    "/__ruvyxa/trace",
-    "/__ruvyxa/devtools",
-    "/__ruvyxa/devtools/data",
-    "/__ruvyxa/image",
-    "/__ruvyxa/hydration-loader.js",
-    "/__ruvyxa/client/route-manifest.json",
-    "/__ruvyxa/client/vendor",
-    "/__ruvyxa/health",
-];
 
 /// Process-wide startup hooks recognised by the JavaScript compiler/runtime.
 /// Kept under a cross-language conformance test because changing one host alone
@@ -1336,176 +1259,6 @@ async fn start_worker(config: &ServerConfig) -> Result<Option<Arc<WorkerHost>>> 
     Ok(Some(Arc::new(host)))
 }
 
-/// Reject a websocket path the router cannot serve.
-///
-/// Registering over a reserved framework route would panic inside axum's
-/// router, so a bad descriptor has to become a diagnostic before the route
-/// table is built.
-///
-/// The alphabet is an allowlist, not a denylist, because a denylist is only
-/// correct while it tracks the router's own syntax and nothing makes it. This
-/// rejected `?`, `#`, and `*` — the axum 0.7 wildcard set — long after the
-/// workspace moved to axum 0.8, where a capture is `{name}` and a catch-all
-/// `{*rest}`: `/{room}` passed and registered a single-segment wildcard that
-/// shadowed every one-segment project page, and `/{` passed and panicked
-/// `matchit` inside `Router::route`, which is precisely the outcome this
-/// function exists to prevent. One or more `/`-prefixed segments of RFC 3986
-/// unreserved characters is a literal path in every router version and can
-/// never acquire a meaning.
-///
-/// `packages/@ruvyxa/core/src/framework-paths.ts` decides the same question
-/// first, in the config renderer, and the two are held level by `transportPaths` in
-/// `tests/fixtures/framework-endpoint-conformance.json`.
-fn validate_socket_path(path: &str, kind: &str) -> Result<()> {
-    if !is_literal_transport_path(path) {
-        return Err(RuvyxaError::Message(format!(
-            "RUV1602 config.{kind}.path {path:?} must be one or more `/`-prefixed \
-             segments of letters, digits, `-`, `.`, `_`, or `~`"
-        )));
-    }
-    if RESERVED_FRAMEWORK_ROUTES.contains(&path) {
-        return Err(RuvyxaError::Message(format!(
-            "RUV1602 config.{kind}.path {path} collides with a reserved framework route"
-        )));
-    }
-    Ok(())
-}
-
-/// One or more `/`-prefixed segments of RFC 3986 unreserved characters.
-///
-/// The twin of `isLiteralTransportPath` in
-/// `packages/@ruvyxa/core/src/framework-paths.ts`.
-fn is_literal_transport_path(path: &str) -> bool {
-    let Some(rest) = path.strip_prefix('/') else {
-        return false;
-    };
-    rest.split('/').all(|segment| {
-        !segment.is_empty()
-            && segment.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
-            })
-    })
-}
-
-/// The heartbeat window both socket transports accept, in milliseconds.
-///
-/// Named rather than written inline three times, and named the same thing as
-/// `HEARTBEAT_MIN_MS`/`HEARTBEAT_MAX_MS` in
-/// `packages/@ruvyxa/core/src/framework-paths.ts`, which is the config-time
-/// half of the same rule. Two validators of one bound is the arrangement
-/// `validate_socket_path` already has for the *path*, and the path half earned
-/// a shared table while the numbers stayed bare literals here — invisible to
-/// `scripts/check-cross-language-constants.mjs`, which can only see a name
-/// declared in both languages. `transportBounds` in
-/// `tests/fixtures/framework-endpoint-conformance.json` holds them now.
-pub const HEARTBEAT_MIN_MS: u64 = 5_000;
-/// The upper end of [`HEARTBEAT_MIN_MS`]'s window.
-pub const HEARTBEAT_MAX_MS: u64 = 120_000;
-/// Buffered broadcast messages one realtime channel may hold.
-pub const REALTIME_CAPACITY_MIN: usize = 16;
-/// The upper end of [`REALTIME_CAPACITY_MIN`]'s range.
-pub const REALTIME_CAPACITY_MAX: usize = 4_096;
-
-/// Build the realtime transport `config.realtime` declares, if any.
-///
-/// The renderer has already applied the defaults and bounds; they are
-/// re-checked here because this is the process that would panic on them.
-fn realtime_runtime(config: Option<&RealtimeConfig>) -> Result<Option<RealtimeRuntime>> {
-    let Some(config) = config else {
-        return Ok(None);
-    };
-    if !(HEARTBEAT_MIN_MS..=HEARTBEAT_MAX_MS).contains(&config.heartbeat_ms)
-        || !(REALTIME_CAPACITY_MIN..=REALTIME_CAPACITY_MAX).contains(&config.capacity)
-    {
-        return Err(RuvyxaError::Message(format!(
-            "RUV1602 config.realtime: heartbeatMs must be {HEARTBEAT_MIN_MS}–{HEARTBEAT_MAX_MS} \
-             and capacity {REALTIME_CAPACITY_MIN}–{REALTIME_CAPACITY_MAX}"
-        )));
-    }
-    validate_socket_path(&config.path, "realtime")?;
-    let (tx, _) = broadcast::channel(config.capacity);
-    Ok(Some(RealtimeRuntime {
-        path: config.path.clone(),
-        heartbeat: Duration::from_millis(config.heartbeat_ms),
-        tx,
-    }))
-}
-
-/// Build the collaboration transport `config.collab` declares, if any.
-fn presence_runtime(config: Option<&CollabConfig>) -> Result<Option<PresenceRuntime>> {
-    let Some(config) = config else {
-        return Ok(None);
-    };
-    if !(HEARTBEAT_MIN_MS..=HEARTBEAT_MAX_MS).contains(&config.heartbeat_ms) {
-        return Err(RuvyxaError::Message(format!(
-            "RUV1602 config.collab: heartbeatMs must be {HEARTBEAT_MIN_MS}–{HEARTBEAT_MAX_MS}"
-        )));
-    }
-    validate_socket_path(&config.path, "collab")?;
-    Ok(Some(PresenceRuntime {
-        path: config.path.clone(),
-        heartbeat: Duration::from_millis(config.heartbeat_ms),
-        registry: CollabRegistry::new(),
-    }))
-}
-
-/// Capabilities this host serves that no deployed build can.
-///
-/// `ruvyxa build` reports them with `RUV2205` and `ruvyxa test:parity` reports
-/// them, but both arrive after the application has been written around the
-/// transport — and replacing a transport is not a small change. Only `dev`
-/// says it: `ruvyxa start` is the long-lived host that *does* serve these, so
-/// the same line there would be false.
-fn native_only_capability_notes(
-    config: &ServerConfig,
-    realtime: Option<&RealtimeRuntime>,
-    presence: Option<&PresenceRuntime>,
-) -> Vec<String> {
-    if !config.watch {
-        return Vec::new();
-    }
-    let mut notes = Vec::new();
-    if let Some(realtime) = realtime {
-        notes.push(format!("realtime {}", realtime.path));
-    }
-    if let Some(presence) = presence {
-        notes.push(format!("collab {}", presence.path));
-    }
-    notes
-}
-
-fn print_native_only_capabilities(notes: &[String]) {
-    if notes.is_empty() {
-        return;
-    }
-    for note in notes {
-        println!("{} {note} is served by this process only.", warn_text("!"));
-        println!(
-            "  no build artifact serves it; `ruvyxa build` reports RUV2205 and deployments need `ruvyxa start`"
-        );
-    }
-    println!();
-}
-
-/// Reject a project that points both websocket transports at one path.
-///
-/// Registering the same path twice panics inside axum's router, so this has to
-/// fail before the route table is built.
-fn assert_transport_paths_distinct(
-    realtime: Option<&RealtimeRuntime>,
-    presence: Option<&PresenceRuntime>,
-) -> Result<()> {
-    if let (Some(realtime), Some(presence)) = (realtime, presence)
-        && realtime.path == presence.path
-    {
-        return Err(RuvyxaError::Message(format!(
-            "RUV1602 config.collab.path {} collides with the realtime transport",
-            presence.path
-        )));
-    }
-    Ok(())
-}
-
 /// How many page requests may run at once, and how many may wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct AdmissionLimits {
@@ -1677,14 +1430,11 @@ fn admission_control(config: &ServerConfig) -> Option<AdmissionControl> {
     .map(AdmissionControl::new)
 }
 
-/// Assemble the route table: framework endpoints, the optional transports, then
-/// the page fallback.
+/// Assemble the route table: framework endpoints, then the page fallback.
 ///
 /// The fallback is registered last on purpose. Everything under `/__ruvyxa/` is
 /// framework surface, and a project route must never shadow it.
 fn build_app_router(config: &ServerConfig, state: Arc<AppState>) -> Router {
-    let realtime_path = state.realtime.as_ref().map(|runtime| runtime.path.clone());
-    let presence_path = state.presence.as_ref().map(|runtime| runtime.path.clone());
     // The framework endpoints that render a route. They run the same work a
     // page request does, so they wait in the same admission queue: outside it,
     // a flood of `/__ruvyxa/rsc` or `/__ruvyxa/flight` requests rendered
@@ -1730,19 +1480,11 @@ fn build_app_router(config: &ServerConfig, state: Arc<AppState>) -> Router {
         // registered here unconditionally while the endpoint contract recorded
         // it `"native": "dev"`, so a production `ruvyxa start` let any
         // unauthenticated client open unbounded WebSockets that carry nothing,
-        // are never heartbeated, and are never timed out. It stays in
-        // `RESERVED_FRAMEWORK_ROUTES`, so `validate_socket_path` keeps refusing
-        // a configured transport on the path in both modes.
+        // are never heartbeated, and are never timed out.
         app = app
             .route("/__ruvyxa/hmr", get(hmr_ws))
             .route("/__ruvyxa/devtools", get(devtools_dashboard))
             .route("/__ruvyxa/devtools/data", get(devtools_data));
-    }
-    if let Some(path) = realtime_path {
-        app = app.route(&path, get(realtime_ws));
-    }
-    if let Some(path) = presence_path {
-        app = app.route(&path, get(presence_ws));
     }
 
     let page = Router::new()
@@ -1849,10 +1591,6 @@ pub async fn serve(config: ServerConfig) -> Result<()> {
     let watcher_render_cache = render_cache.clone();
     let hmr_tracker = Arc::new(HmrTracker::new());
     hmr_tracker.populate_from_manifest(&manifest.routes);
-    let realtime = realtime_runtime(config.realtime.as_ref())?;
-    let presence = presence_runtime(config.collab.as_ref())?;
-    assert_transport_paths_distinct(realtime.as_ref(), presence.as_ref())?;
-    let native_only = native_only_capability_notes(&config, realtime.as_ref(), presence.as_ref());
     let draining = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let state = AppState {
         config: config.clone(),
@@ -1870,8 +1608,6 @@ pub async fn serve(config: ServerConfig) -> Result<()> {
         single_flight: Arc::default(),
         hmr_tracker,
         worker,
-        realtime,
-        presence,
         devtools: Arc::new(DevToolsMetrics::default()),
         dynamic_image_cache: Arc::new(DynamicImageCache::default()),
         edit_traces: Arc::new(trace::TraceStore::default()),
@@ -1917,7 +1653,6 @@ pub async fn serve(config: ServerConfig) -> Result<()> {
         }
     }
     print_server_ready(&config, &manifest, bound_address, startup_started.elapsed());
-    print_native_only_capabilities(&native_only);
     let server_result = serve_until_shutdown(
         listeners,
         app,
@@ -2448,43 +2183,6 @@ mod tests {
     use axum::http::HeaderName;
     use std::time::SystemTime;
 
-    /// Both hosts answer to the same table of framework endpoints.
-    ///
-    /// The two request hosts drifted silently once already: `/__ruvyxa/action`
-    /// lived in the axum router below and had no counterpart in
-    /// `serverless-handler.mjs`, so every deployed server action answered 404
-    /// while working under `ruvyxa dev`. Nothing compared the two lists.
-    /// `tests/fixtures/framework-endpoint-conformance.json` is now that
-    /// comparison, replayed here and by
-    /// `tests/packages/ruvyxa/framework-endpoints.test.mjs`.
-    #[test]
-    fn reserved_routes_match_the_shared_framework_endpoint_contract() {
-        let contract: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/framework-endpoint-conformance.json"
-        ))
-        .expect("the framework endpoint contract must be valid JSON");
-
-        let reserved = contract["endpoints"]
-            .as_array()
-            .expect("endpoints must be an array")
-            .iter()
-            .filter(|endpoint| endpoint["reserved"].as_bool() == Some(true))
-            .map(|endpoint| {
-                endpoint["path"]
-                    .as_str()
-                    .expect("every endpoint must have a path")
-                    .to_string()
-            })
-            .collect::<Vec<_>>();
-
-        assert_eq!(
-            RESERVED_FRAMEWORK_ROUTES.to_vec(),
-            reserved,
-            "RESERVED_FRAMEWORK_ROUTES and the endpoint contract disagree; \
-             update tests/fixtures/framework-endpoint-conformance.json first"
-        );
-    }
-
     /// Every endpoint the contract marks `native` is registered on the router.
     ///
     /// Read from the source of `serve` rather than by building a router: axum
@@ -2520,23 +2218,31 @@ mod tests {
         }
     }
 
-    /// Every path `build_app_router` registers is reserved.
+    /// Every path `build_app_router` registers is in the shared contract.
     ///
-    /// The two existing checks read the contract outwards: contract to
-    /// `RESERVED_FRAMEWORK_ROUTES`, and contract to the route chain. Neither
-    /// read the chain inwards, which is the direction `validate_socket_path`
-    /// depends on — a route registered and never listed is one a transport may
-    /// take, and axum's answer to that is `Overlapping method route`, a panic
-    /// during startup rather than the RUV1701 the guard exists to produce.
-    /// `/__ruvyxa/hydration-loader.js` and
-    /// `/__ruvyxa/client/route-manifest.json` were both in that state.
+    /// The two request hosts drifted silently once already: `/__ruvyxa/action`
+    /// was registered here and had no counterpart in `serverless-handler.mjs`,
+    /// so every deployed server action answered 404 while working under
+    /// `ruvyxa dev`. The check above reads the contract outwards; this reads
+    /// the route chain inwards, so an endpoint added here has to be described
+    /// for the other host too.
     ///
-    /// Read from the source for the same reason
-    /// `every_contract_endpoint_is_registered_on_the_native_router` does: axum
-    /// cannot enumerate its own paths, and a `ServerConfig` needs a project on
-    /// disk. The route chain is a literal list, so reading it is exact.
+    /// Read from the source for the same reason: axum cannot enumerate its own
+    /// paths. The route chain is a literal list, so reading it is exact.
     #[test]
-    fn every_registered_route_is_reserved() {
+    fn every_registered_route_is_in_the_endpoint_contract() {
+        let contract: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/framework-endpoint-conformance.json"
+        ))
+        .expect("the framework endpoint contract must be valid JSON");
+        let mut served = contract["endpoints"]
+            .as_array()
+            .expect("endpoints must be an array")
+            .iter()
+            .filter(|endpoint| endpoint["native"].as_str() != Some("none"))
+            .map(|endpoint| endpoint["path"].as_str().expect("path must be a string"))
+            .collect::<Vec<_>>();
+
         let source = include_str!("lib.rs");
         let (_, body) = source
             .split_once("fn build_app_router(")
@@ -2544,110 +2250,25 @@ mod tests {
         let body = body
             .split_once("\nfn ")
             .map_or(body, |(function, _)| function);
+        let mut registered = body
+            .split(".route(")
+            .skip(1)
+            .map(|fragment| {
+                fragment
+                    .trim_start()
+                    .strip_prefix('"')
+                    .and_then(|rest| rest.split_once('"'))
+                    .expect("every framework route must be registered as a literal path")
+                    .0
+            })
+            .collect::<Vec<_>>();
 
-        let mut registered = Vec::new();
-        for fragment in body.split(".route(").skip(1) {
-            // Both spellings the chain uses: a literal, and `&path` for the
-            // socket transports, which are the paths being guarded rather than
-            // guarding paths.
-            let Some(rest) = fragment.trim_start().strip_prefix('"') else {
-                continue;
-            };
-            let path = rest
-                .split_once('"')
-                .expect("a route literal must be closed")
-                .0;
-            registered.push(path.to_string());
-        }
-
-        assert!(
-            registered.len() >= RESERVED_FRAMEWORK_ROUTES.len(),
-            "only {} routes were read out of the chain; the parse missed some",
-            registered.len()
-        );
-        for path in &registered {
-            assert!(
-                RESERVED_FRAMEWORK_ROUTES.contains(&path.as_str()),
-                "{path} is registered on the router but is not in \
-                 RESERVED_FRAMEWORK_ROUTES, so a configured transport may claim it \
-                 and panic axum at startup; add it there and to \
-                 tests/fixtures/framework-endpoint-conformance.json"
-            );
-        }
-        for reserved in RESERVED_FRAMEWORK_ROUTES {
-            assert!(
-                registered.iter().any(|path| path == reserved),
-                "{reserved} is reserved but nothing registers it"
-            );
-        }
-    }
-
-    /// The transport bounds this host enforces are the ones the renderer
-    /// enforces.
-    ///
-    /// `transportPaths` in the same fixture holds the *path* rule across the
-    /// two validators; the four numbers beside it were named constants in
-    /// `framework-paths.ts` and bare literals written three times here, so
-    /// nothing compared them. A split is not a build failure — it is a config
-    /// the renderer accepts and this host refuses at startup with a range the
-    /// renderer just allowed, or a range no project can reach because the
-    /// renderer refuses it first.
-    #[test]
-    fn transport_bounds_match_the_shared_conformance_table() {
-        let contract: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/framework-endpoint-conformance.json"
-        ))
-        .expect("the framework endpoint contract must be valid JSON");
-        let bounds = &contract["transportBounds"];
-
+        served.sort_unstable();
+        registered.sort_unstable();
         assert_eq!(
-            bounds["heartbeatMs"]["min"]
-                .as_u64()
-                .expect("heartbeat min"),
-            HEARTBEAT_MIN_MS
+            registered, served,
+            "the router and tests/fixtures/framework-endpoint-conformance.json disagree"
         );
-        assert_eq!(
-            bounds["heartbeatMs"]["max"]
-                .as_u64()
-                .expect("heartbeat max"),
-            HEARTBEAT_MAX_MS
-        );
-        assert_eq!(
-            bounds["realtimeCapacity"]["min"]
-                .as_u64()
-                .expect("capacity min"),
-            REALTIME_CAPACITY_MIN as u64
-        );
-        assert_eq!(
-            bounds["realtimeCapacity"]["max"]
-                .as_u64()
-                .expect("capacity max"),
-            REALTIME_CAPACITY_MAX as u64
-        );
-
-        // Behaviour, not just the numbers: the validators are what a project
-        // meets, and a comparison of two constants passes on a validator that
-        // stopped reading them.
-        let realtime = |heartbeat_ms: u64, capacity: usize| RealtimeConfig {
-            path: "/__ruvyxa/realtime".to_string(),
-            heartbeat_ms,
-            capacity,
-        };
-        let default_capacity = bounds["realtimeCapacity"]["default"]
-            .as_u64()
-            .expect("capacity default") as usize;
-        for edge in [HEARTBEAT_MIN_MS, HEARTBEAT_MAX_MS] {
-            assert!(realtime_runtime(Some(&realtime(edge, default_capacity))).is_ok());
-        }
-        for outside in [HEARTBEAT_MIN_MS - 1, HEARTBEAT_MAX_MS + 1] {
-            assert!(realtime_runtime(Some(&realtime(outside, default_capacity))).is_err());
-        }
-        for outside in [REALTIME_CAPACITY_MIN - 1, REALTIME_CAPACITY_MAX + 1] {
-            let heartbeat = bounds["heartbeatMs"]["default"]
-                .as_u64()
-                .expect("heartbeat default");
-            assert!(realtime_runtime(Some(&realtime(heartbeat, outside))).is_err());
-        }
     }
 
     /// And the layer is load-bearing: without it the framework refuses a body
@@ -2782,46 +2403,6 @@ mod tests {
         );
     }
 
-    /// Both hosts answer `transportPaths` the same way.
-    ///
-    /// The JavaScript half is replayed by
-    /// `tests/packages/ruvyxa/framework-endpoints.test.mjs`. This half matters
-    /// more, because a path the renderer let through does not produce a
-    /// diagnostic here: it panics `matchit` inside `Router::route`, before the
-    /// server can report anything.
-    #[test]
-    fn a_transport_path_is_accepted_or_refused_as_the_contract_says() {
-        let contract: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/framework-endpoint-conformance.json"
-        ))
-        .expect("the framework endpoint contract must be valid JSON");
-
-        let cases = contract["transportPaths"]
-            .as_array()
-            .expect("transportPaths must be an array");
-        assert!(
-            !cases.is_empty(),
-            "the transport path table must not be empty"
-        );
-
-        for case in cases {
-            let path = case["path"].as_str().expect("every case must have a path");
-            let valid = case["valid"]
-                .as_bool()
-                .expect("every case must state whether it is valid");
-            let why = case["why"].as_str().unwrap_or("");
-
-            for kind in ["realtime", "collab"] {
-                let accepted = validate_socket_path(path, kind).is_ok();
-                assert_eq!(
-                    accepted, valid,
-                    "validate_socket_path({path:?}, {kind:?}) answered {accepted}, \
-                     the contract says {valid}: {why}"
-                );
-            }
-        }
-    }
-
     /// The crate sources this test family reads, keyed by top-level function.
     ///
     /// Read from the source for the same reason
@@ -2834,7 +2415,7 @@ mod tests {
         const SOURCES: [&str; 4] = [
             include_str!("lib.rs"),
             include_str!("framework_endpoints.rs"),
-            include_str!("realtime_endpoints.rs"),
+            include_str!("hmr_endpoint.rs"),
             include_str!("action_security.rs"),
         ];
 

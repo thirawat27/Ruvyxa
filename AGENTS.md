@@ -14,10 +14,10 @@ work in the repository.
 - `crates/ruvyxa_dev_server` owns Axum serving, HMR, render cache, router, worker pool, style
   collection, and action/API/client endpoints. Its `lib.rs` is the crate root — configuration,
   `serve`, the router table, and the request path for project pages and API routes. Handlers for the
-  reserved `/__ruvyxa/*` paths live in `framework_endpoints.rs`, the WebSockets in
-  `realtime_endpoints.rs`, and the development file watcher in `watcher.rs`. Add a new framework
-  endpoint to `framework_endpoints.rs` and its route to the table in `lib.rs`, not to `lib.rs`
-  alone; the conformance test there checks the two agree.
+  reserved `/__ruvyxa/*` paths live in `framework_endpoints.rs`, the HMR WebSocket in
+  `hmr_endpoint.rs`, and the development file watcher in `watcher.rs`. Add a new framework endpoint
+  to `framework_endpoints.rs` and its route to the table in `lib.rs`, not to `lib.rs` alone; the
+  conformance test there checks the two agree.
 - `crates/ruvyxa_graph` owns file-system route discovery, validation, rendering strategy detection,
   and route manifests. It depends on `ruvyxa_bundler` for one reason: route validation reuses the
   bundler's source scanner rather than running a second text scan that could disagree.
@@ -51,7 +51,6 @@ work in the repository.
   - `@ruvyxa/core` — primitives both the Rust host and a deployed build need: `route-match`,
     `origin-policy`, the standalone server, shared server utilities.
   - `@ruvyxa/react` — the client router, `not-found`, and the React-facing surface.
-  - `@ruvyxa/realtime` — optional integration.
   - `@ruvyxa/adapter-*` — eleven deploy adapters; `@ruvyxa/cli-*` — five prebuilt CLI binaries.
 - `examples/demo/` is the broad integration fixture, and it **is** deployable — `RUV2213` is gone,
   along with the refusal of a dynamic server-components route. A failure there is usually a question
@@ -379,12 +378,11 @@ before believing it.
   automatic pre-rendering away from the page that called it. When a marker decides something, check
   which direction a wrong answer errs in and make the loose end the safe one.
 - A list that mirrors a code construct has to be checked against that construct, in the direction
-  the guard reads. `RESERVED_FRAMEWORK_ROUTES` protects `realtime`/`collab` paths from taking a path
-  axum has already taken, and two tests compared it with
-  `tests/fixtures/framework-endpoint-conformance.json` — but nothing read `build_app_router`'s route
-  chain _inwards_, so two registered paths were missing from the list and a transport on either
-  panicked the router at startup. `every_registered_route_is_reserved` parses the chain now. When a
-  doc comment says "must stay in sync with X", the test has to read X.
+  the guard reads. Two tests compared a list of the router's paths with
+  `tests/fixtures/framework-endpoint-conformance.json`, but nothing read `build_app_router`'s route
+  chain _inwards_, so two registered paths were missing from the list.
+  `every_registered_route_is_in_the_endpoint_contract` parses the chain now. When a doc comment says
+  "must stay in sync with X", the test has to read X.
 - A failed read is not a value. Turning one into a default throws the message away _and_ invents an
   answer, and when the invented answer is also a legitimate one nothing downstream can tell them
   apart. `client_bundle.rs` read a route's source to record whether it exports `flight` and
@@ -648,17 +646,9 @@ before believing it.
   neighbours. Anything drawn onto a live line is also sized against eighty columns and pinned by a
   test: the runner is an emoji and occupies two cells, and a frame that overflows cannot be erased
   by `[2K`, which clears one line and not a wrapped one.
-- A fixture that holds half a rule leaves the other half looking held. `transportPaths` in
-  `tests/fixtures/framework-endpoint-conformance.json` pins the _path_ `config.realtime` and
-  `config.collab` may name across both validators — and the four numbers beside it, the heartbeat
-  window and the realtime capacity range, were named constants in `framework-paths.ts` against bare
-  literals written three times in `lib.rs`. `scripts/check-cross-language-constants.mjs` can only
-  compare a name declared in both languages, so it saw nothing. A split there is not a build
-  failure: it is a value the config renderer accepts and the server then refuses at startup with
-  RUV1602 naming a range the renderer just allowed, or a range no project can reach because the
-  renderer refuses it first. Both sides name the constants now and `transportBounds` holds them,
-  from both directions — the edge of each range has to be accepted as well as one step past it
-  refused, because a bound that is only ever tested from above passes at half its value.
+- A bound is tested from both directions: the edge of the range has to be accepted as well as one
+  step past it refused, because a bound that is only ever tested from above passes at half its
+  value.
 - A wire format with two readers needs the _reading_ one tested.
   `packages/ruvyxa/runtime/flight.mjs` writes every Flight payload and decodes one beside the
   encoder; `decodeFlight` in `packages/@ruvyxa/react/src/flight-decoder.ts` decodes the ones that

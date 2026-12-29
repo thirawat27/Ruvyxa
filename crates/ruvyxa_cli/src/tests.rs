@@ -587,14 +587,14 @@ fn lists_every_ruvyxa_package_across_dependency_sections() {
     let package = json!({
         "dependencies": { "ruvyxa": "^1.0.27", "react": "^19.0.0" },
         "devDependencies": { "@ruvyxa/adapter-node": "^1.0.27" },
-        "peerDependencies": { "@ruvyxa/realtime": "^1.0.27" }
+        "peerDependencies": { "@ruvyxa/react": "^1.0.27" }
     });
 
     assert_eq!(
         ruvyxa_dependencies(&package),
         vec![
             ("@ruvyxa/adapter-node".to_string(), "^1.0.27".to_string()),
-            ("@ruvyxa/realtime".to_string(), "^1.0.27".to_string()),
+            ("@ruvyxa/react".to_string(), "^1.0.27".to_string()),
             ("ruvyxa".to_string(), "^1.0.27".to_string()),
         ]
     );

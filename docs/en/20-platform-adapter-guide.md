@@ -53,10 +53,6 @@ This table is generated from the adapter release contract; `pnpm release:validat
 
 <!-- adapter-matrix:end -->
 
-Native realtime requires long-lived Node/Bun output. It permits Node, Bun, Railway, and Render but
-rejects Deno, AWS, Cloudflare, Firebase, Netlify, static, and Vercel. See
-[Integrations](09-integrations-auth-data-and-realtime.md).
-
 ## Node, Bun, and Deno: copy a standalone app
 
 Build with the adapter, then copy the complete `deploy/node/`, `deploy/bun/`, or `deploy/deno/`

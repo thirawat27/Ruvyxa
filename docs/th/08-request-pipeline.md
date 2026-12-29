@@ -6,10 +6,10 @@
 > rule หรือ proxy
 
 Ruvyxa ไม่มีระบบ plugin ทุกอย่างที่เคยเป็น plugin กลายเป็นหนึ่งในสามอย่าง: key บน config object (`headers()`,
-`redirects()`, `rewrites()`, `proxy`, `realtime`, `collab`, `content`), file convention
-(`instrumentation.ts`) หรือ route handler ใต้ `app/` (`route.ts`) แต่ละอย่างประกาศครั้งเดียวและถูกประเมินโดย
-request host ทั้งสอง — Axum server เบื้องหลัง `dev`/`start` และ handler ที่ทุก adapter deploy —
-จากตารางร่วมตารางเดียว rule จึงไม่มีทางทำงานบน host หนึ่งแต่ไม่ทำงานบนอีก host
+`redirects()`, `rewrites()`, `proxy`, `content`), file convention (`instrumentation.ts`) หรือ route
+handler ใต้ `app/` (`route.ts`) แต่ละอย่างประกาศครั้งเดียวและถูกประเมินโดย request host ทั้งสอง — Axum server
+เบื้องหลัง `dev`/`start` และ handler ที่ทุก adapter deploy — จากตารางร่วมตารางเดียว rule จึงไม่มีทางทำงานบน
+host หนึ่งแต่ไม่ทำงานบนอีก host
 
 ## ลำดับการประเมิน
 
@@ -176,15 +176,14 @@ export default config({
 สิ่งที่เคย generate ไฟล์ตอน build กลายเป็น route handler ที่ตอบ path เดียวกัน หรือ config key ที่ build
 เข้าใจอยู่แล้ว:
 
-| ความต้องการ                                     | อยู่ที่ไหนตอนนี้                                                                                     |
-| ---------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `sitemap.xml`, `robots.txt`                    | `site.sitemap` และ `site.robots` ใน config; `ruvyxa build` เขียนให้                              |
-| `/content.json`, search index, RSS, `llms.txt` | `content: true` — ดู [Configuration](07-configuration.md#content-artifact)                      |
-| `security.txt`, feed, manifest, OpenAPI        | `app/.well-known/security.txt/route.ts`, `app/feed.xml/route.ts` และอื่น ๆ                       |
-| Health endpoint                                | `/__ruvyxa/health` บน Axum host และ standalone server หรือ `route.ts` ของคุณเอง                  |
-| Environment ที่ต้องมีตอนเริ่ม                        | `register()` ใน `instrumentation.ts`                                                           |
-| Import alias                                   | `paths` ใน `tsconfig.json` ซึ่งทั้งสอง compiler เคารพ                                              |
-| Realtime และ collaboration socket              | `realtime: true` และ `collab: true` — ดู [การเชื่อมต่อ](09-integrations-auth-data-and-realtime.md) |
+| ความต้องการ                                     | อยู่ที่ไหนตอนนี้                                                                    |
+| ---------------------------------------------- | ----------------------------------------------------------------------------- |
+| `sitemap.xml`, `robots.txt`                    | `site.sitemap` และ `site.robots` ใน config; `ruvyxa build` เขียนให้             |
+| `/content.json`, search index, RSS, `llms.txt` | `content: true` — ดู [Configuration](07-configuration.md#content-artifact)     |
+| `security.txt`, feed, manifest, OpenAPI        | `app/.well-known/security.txt/route.ts`, `app/feed.xml/route.ts` และอื่น ๆ      |
+| Health endpoint                                | `/__ruvyxa/health` บน Axum host และ standalone server หรือ `route.ts` ของคุณเอง |
+| Environment ที่ต้องมีตอนเริ่ม                        | `register()` ใน `instrumentation.ts`                                          |
+| Import alias                                   | `paths` ใน `tsconfig.json` ซึ่งทั้งสอง compiler เคารพ                             |
 
 ```ts
 // app/.well-known/security.txt/route.ts

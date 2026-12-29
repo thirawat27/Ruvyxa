@@ -199,11 +199,7 @@ conditions and run in a fixed order ahead of routing. `proxy.handler` runs for t
 Anything that used to generate a file is a `route.ts` under `app/`; startup work is `register()` in
 `instrumentation.ts`. See the Request pipeline guide for the whole pipeline.
 
-## Content engine and realtime
-
-For production stateful features, Ruvyxa also ships `@ruvyxa/realtime`. Native realtime is
-action-driven and served by the Axum host; every adapter build reports `RUV2205` because no build
-artifact serves the socket.
+## Content engine
 
 `content: true` turns the content engine on: `/content.json`, the search index, the RSS feed, and
 `/llms.txt` are derived from the same Markdown/MDX graph, served live under `ruvyxa dev` and written

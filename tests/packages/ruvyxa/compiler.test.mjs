@@ -2815,6 +2815,20 @@ export const marker = 'reached'
   // answered rather than merely refused. `unknown config field: appDirr` told
   // the reader what they had just typed and left them to diff it against the
   // documentation by eye.
+  it('says what to do about a config key an earlier major accepted', async () => {
+    await withFixture(async ({ root }) => {
+      for (const key of ['realtime', 'collab']) {
+        await writeFile(path.join(root, 'ruvyxa.config.ts'), `export default { ${key}: true }`)
+        const removed = await runJsonResult(configRenderer, [root], {})
+        assert.equal(removed.exitCode, 1)
+        assert.match(
+          removed.parsed.message,
+          new RegExp(`RUV1602 unknown config field: ${key}\\..*removed in 2\\.0`),
+        )
+      }
+    })
+  })
+
   it('answers a mistyped config key with the one it meant', async () => {
     await withFixture(async ({ root }) => {
       await writeFile(path.join(root, 'ruvyxa.config.ts'), `export default { appDirr: 'app' }`)

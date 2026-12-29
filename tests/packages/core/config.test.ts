@@ -32,7 +32,6 @@ describe('config()', () => {
         matcher: '/admin/:path*',
         handler: () => undefined,
       },
-      realtime: true,
       markdown: {
         gfm: true,
         remarkPlugins: [[markdownPlugin, { enabled: true }]],

@@ -237,8 +237,6 @@ const MAXIMAL = {
       },
     ],
   },
-  realtime: { path: '/__ruvyxa/realtime', heartbeatMs: 25_000, capacity: 256 },
-  collab: { path: '/__ruvyxa/collab', heartbeatMs: 25_000 },
   adapterOptions: { some: 'value' },
 }
 

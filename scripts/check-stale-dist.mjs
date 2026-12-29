@@ -6,7 +6,7 @@
  * and every package here lists `dist` in `files` — so `npm pack` ships modules
  * that import an API the release removed, from a working tree `git status`
  * calls clean, because `dist/` is ignored. That is how it happened:
- * `@ruvyxa/realtime` carried a `plugin` entry point for a plugin system that no
+ * A package carried a `plugin` entry point for a plugin system that no
  * longer exists.
  *
  * `@ruvyxa/core` guards itself by clearing `dist` before `tsc` runs. The others

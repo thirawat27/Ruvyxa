@@ -1296,8 +1296,7 @@ pub(crate) async fn action_endpoint(
         // records a nonce in `seen` before `order`, so a panic under this lock
         // cannot leave state that accepts a replay — and `std::sync` poisoning
         // never clears, so failing on it took every versioned action out for the
-        // life of the process. This matches how `collab.rs` treats its own room
-        // lock.
+        // life of the process.
         let replay = state
             .action_replays
             .lock()

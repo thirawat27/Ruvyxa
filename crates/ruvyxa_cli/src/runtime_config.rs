@@ -384,8 +384,6 @@ fn apply_project_settings(server: &mut ServerConfig, config: &ProjectConfig) -> 
         .map(ruvyxa_middleware::CompiledProxy::compile)
         .transpose()
         .map_err(|error| anyhow::anyhow!(error))?;
-    server.realtime = config.realtime.clone();
-    server.collab = config.collab.clone();
     server.content_engine = config.content_engine_enabled();
     server.default_render_strategy = config.rendering.default_strategy;
     server.default_revalidate = config.rendering.default_revalidate;
@@ -830,13 +828,9 @@ pub(crate) fn run_adapter_runner(
             )
         );
     }
-    // The runner's stderr on the success path is a report, not noise. It is
-    // where `RUV2205` lands — the one line saying a claimed realtime/presence
-    // capability will be missing from this deployment because no build artifact
-    // holds a connection — and until it was forwarded here, a railway build of
-    // an app using `@ruvyxa/realtime` printed nothing and shipped
-    // `/__ruvyxa/realtime` as a 404. Stdout is the JSON protocol; stderr is for
-    // the operator, so every line of it reaches them.
+    // The runner's stderr on the success path is a report, not noise: an
+    // adapter says there what this deployment will lack. Stdout is the JSON
+    // protocol; stderr is for the operator, so every line of it reaches them.
     for line in stderr
         .lines()
         .map(str::trim_end)

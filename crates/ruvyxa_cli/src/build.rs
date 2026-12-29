@@ -498,7 +498,7 @@ pub(crate) fn adapter_on_demand_revalidation(adapter: &str) -> Option<bool> {
 /// working deployment it is broken sends the reader to disable a feature that
 /// works, while saying nothing costs one full-size download.
 ///
-/// Reported rather than refused, exactly like `RUV2205`: a deployment without
+/// Reported rather than refused: a deployment without
 /// the endpoint is still a valid deployment, and a project may enable the
 /// option for development on purpose.
 /// Whether the report below has something true to say.
@@ -902,8 +902,6 @@ impl BuildReport<'_> {
                 "redirects": config.redirects,
                 "rewrites": config.rewrites,
                 "proxy": config.proxy,
-                "realtime": config.realtime,
-                "collab": config.collab,
                 "i18n": manifest.i18n,
                 "image": {
                     "onDemand": config.images.on_demand.enabled(),

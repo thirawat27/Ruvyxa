@@ -12,7 +12,6 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use base64::Engine;
 use ruvyxa_bundler::JsxRuntime;
 use ruvyxa_diagnostics::{Diagnostic, Result, RuvyxaError};
 use ruvyxa_graph::{
@@ -2586,7 +2585,7 @@ pub(crate) async fn apply_revalidations(state: &AppState, paths: Option<Vec<Stri
 /// Public `revalidatePath()` limit; the host also enforces it defensively for
 /// payloads from older or untrusted workers without dropping a valid tail.
 const MAX_REVALIDATED_PATHS: usize = 64;
-/// Longest revalidated path accepted, matching the realtime metadata bound.
+/// Longest revalidated path accepted.
 const MAX_REVALIDATED_PATH_LEN: usize = 2_048;
 
 pub(crate) async fn render_api_pooled(
@@ -2877,7 +2876,6 @@ pub(crate) async fn render_server_action_pooled(
 
     let status = StatusCode::from_u16(response.status.unwrap_or(200)).unwrap_or(StatusCode::OK);
     let mut http_response = (status, response.body.take().unwrap_or_default()).into_response();
-    let mut realtime_event = None;
 
     if let Some(headers) = response.header_pairs.or_else(|| {
         response
@@ -2885,15 +2883,6 @@ pub(crate) async fn render_server_action_pooled(
             .map(|headers| headers.into_iter().collect::<Vec<_>>())
     }) {
         for (key, value) in headers {
-            if key.eq_ignore_ascii_case("x-ruvyxa-realtime-event") {
-                if realtime_event.is_some() {
-                    return Err(RuvyxaError::Message(
-                        "RUV1500 action returned duplicate realtime event metadata".into(),
-                    ));
-                }
-                realtime_event = Some(decode_realtime_event(&value)?);
-                continue;
-            }
             let Ok(name) = HeaderName::from_bytes(key.as_bytes()) else {
                 continue;
             };
@@ -2904,66 +2893,7 @@ pub(crate) async fn render_server_action_pooled(
         }
     }
 
-    if let (Some(runtime), Some(event)) = (&state.realtime, realtime_event) {
-        let _ = runtime
-            .tx
-            .send(Arc::new(crate::realtime_endpoints::RealtimeEvent::new(
-                event,
-            )));
-    }
-
     Ok(with_security_headers(http_response))
-}
-
-pub(crate) fn decode_realtime_event(value: &str) -> Result<String> {
-    if value.len() > 24 * 1024 {
-        return Err(RuvyxaError::Message(
-            "RUV1500 action realtime event metadata exceeds 24 KiB".into(),
-        ));
-    }
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(value)
-        .map_err(|_| {
-            RuvyxaError::Message("RUV1500 action realtime event is not base64url".into())
-        })?;
-    let payload: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
-        RuvyxaError::Message("RUV1500 action realtime event is not valid JSON".into())
-    })?;
-    let channels = payload
-        .get("channels")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| {
-            RuvyxaError::Message("RUV1500 action realtime event has no channels".into())
-        })?;
-    let action = payload.get("action").and_then(serde_json::Value::as_str);
-    let path = payload.get("path").and_then(serde_json::Value::as_str);
-    let invalidated = payload
-        .get("invalidated")
-        .and_then(serde_json::Value::as_array);
-    let valid = payload.get("version").and_then(serde_json::Value::as_u64) == Some(1)
-        && payload.get("type").and_then(serde_json::Value::as_str) == Some("action")
-        && !channels.is_empty()
-        && channels.len() <= 16
-        && channels.iter().all(|channel| {
-            channel
-                .as_str()
-                .is_some_and(crate::realtime_endpoints::valid_realtime_channel)
-        })
-        && action.is_some_and(|action| !action.is_empty() && action.len() <= 256)
-        && path.is_some_and(|path| path.starts_with('/') && path.len() <= 2_048)
-        && invalidated.is_some_and(|keys| {
-            keys.len() <= 64
-                && keys
-                    .iter()
-                    .all(|key| key.as_str().is_some_and(|key| key.len() <= 256))
-        });
-    if !valid {
-        return Err(RuvyxaError::Message(
-            "RUV1500 action realtime event has invalid metadata".into(),
-        ));
-    }
-    String::from_utf8(bytes)
-        .map_err(|_| RuvyxaError::Message("RUV1500 action realtime event is not UTF-8".into()))
 }
 
 pub(crate) async fn runtime_trace_cached(

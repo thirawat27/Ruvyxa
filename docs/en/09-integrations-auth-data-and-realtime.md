@@ -1,4 +1,4 @@
-# Integrations: authentication, data, realtime, and adapters
+# Integrations: authentication, data, and adapters
 
 > **Tutorial goal:** connect an application concern to the framework without assuming unsupported
 > infrastructure. **Start from:** route policy in [Request pipeline](08-request-pipeline.md).
@@ -26,92 +26,13 @@ Ruvyxa ships no database layer. Call your ORM or driver from a module that start
 [recipe 8](21-practical-recipes.md#8-add-release-controls-that-fail-early). Migrations and backups
 are your application's.
 
-## Realtime and adapters
+## Realtime
 
-> **Decide hosting before you build on this.** Both transports need a process that stays alive to
-> own the WebSocket, so they are served by `ruvyxa dev`, `ruvyxa start`, and `ruvyxa preview` — and
-> by no build artifact at all: not a serverless function, and not the standalone server the node,
-> bun, deno, railway, and render adapters emit, which speaks plain HTTP with no upgrade path.
-> `ruvyxa dev` prints a line naming the capability and its path, `ruvyxa build` reports `RUV2205`
-> naming the endpoint every adapter build will lack, and `ruvyxa test:parity` reports the gap — but
-> replacing the transport afterwards is an application rewrite, not a configuration change.
+Ruvyxa serves no application WebSocket. Connect clients to a WebSocket service or to a process of
+your own, and publish to it from the server action that made the change. The socket `ruvyxa dev`
+opens is for hot reload only.
 
-`realtime: true` in `ruvyxa.config.ts` turns the transport on (`path`, `heartbeatMs`, and `capacity`
-are its options, typed as `RealtimeConfig`). The config decides nothing about deployment: whether a
-target can serve the socket is the business of the host that serves it, so no build is refused. A
-deployment that depends on the socket runs `ruvyxa start` as its process. `@ruvyxa/realtime/client`
-exports `createRealtimeClient`; it caps active channels at 16 and reconnects with bounded
-exponential backoff.
-
-```ts
-import { config } from 'ruvyxa/config'
-
-export default config({ realtime: true })
-```
-
-## Real-time collaboration
-
-`collab: true` serves bidirectional collaboration rooms at `/__ruvyxa/collab` (`path` and
-`heartbeatMs` are its options, typed as `CollabConfig`). It carries the same deployment shape as
-`realtime`: served by the Axum host, reported as `RUV2205` by every adapter build.
-
-```ts
-import { config } from 'ruvyxa/config'
-
-export default config({ collab: true })
-```
-
-A room carries two kinds of state, and they behave differently on purpose:
-
-| State        | Retained            | Semantics                                         |
-| ------------ | ------------------- | ------------------------------------------------- |
-| Presence     | For the connection  | Replaced wholesale; dropped when the peer leaves  |
-| Shared state | For the room's life | Last-writer-wins per key, sequenced by the server |
-
-The server is the only sequencer, so "last writer" means "last frame to reach the process" — no
-client clock is involved, and two peers writing one key converge on the same winner. **Shared state
-is not a CRDT.** Concurrent writes to one key do not merge; the later write replaces the earlier
-one. Split a document across many keys when concurrent edits must all survive.
-
-`@ruvyxa/realtime/react` exports `CollabProvider`, `usePresence`, `useSharedState`, `useCollabRoom`,
-and `useCollabClient`. One provider owns one socket; hooks read it through `useSyncExternalStore`.
-
-```tsx
-import { CollabProvider, usePresence, useSharedState } from '@ruvyxa/realtime/react'
-
-function Editor() {
-  const others = usePresence({ cursor: [x, y], name: 'Ada' })
-  const [title, setTitle] = useSharedState('title', 'Untitled')
-  return (
-    <>
-      <input value={title} onChange={(event) => setTitle(event.target.value)} />
-      {others.map((peer) => (
-        <Cursor key={peer.id} state={peer.state} />
-      ))}
-    </>
-  )
-}
-
-export default function Page() {
-  return (
-    <CollabProvider room="doc:1">
-      <Editor />
-    </CollabProvider>
-  )
-}
-```
-
-`@ruvyxa/realtime/collab` exports `createCollabClient` for use without React.
-
-Rooms are process-local and ephemeral: they hold no storage, and a room is discarded once its last
-peer leaves. Two server processes behind a load balancer own two unrelated copies of every room, so
-a collaborative deployment must pin one room's peers to one process. Persist anything that must
-survive the last peer through a loader or Server Action.
-
-Server-enforced limits: 64 peers and 256 shared-state keys per room, 1024 rooms per process, 32 keys
-per write, 32 KiB per frame, and 120 frames per second per connection. A connection that exceeds the
-frame budget is closed; a peer that falls behind the room's broadcast buffer receives a `resync` and
-reconnects for a fresh snapshot.
+## Adapters
 
 First-party adapter packages exist for Node, Bun, Deno, static, Vercel, Netlify, Cloudflare,
 Railway, Render, Firebase, and AWS. Build selection is `npm run build -- --adapter <name>` or config

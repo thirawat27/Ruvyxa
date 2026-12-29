@@ -29,7 +29,7 @@ export default config({ adapter: railway() })
 
 The build emits a standalone server at `.ruvyxa/deploy/railway/server/index.mjs` and a safe
 `railway.json`. Existing project configuration is never overwritten. The server honors Railway's
-`PORT` and supports SSR, SSG, CSR, ISR, PPR, API routes, and native realtime.
+`PORT` and supports SSR, SSG, CSR, ISR, PPR, and API routes.
 
 ## Client identity behind a proxy
 

@@ -66,8 +66,6 @@ const settings: RuvyxaConfig = {
     workers: 2,
   },
 
-  realtime: true,
-
   // Response headers by path, evaluated natively on every host. One header per
   // render strategy labels which branch of the server answered.
   headers: [

@@ -65,14 +65,10 @@ A build artifact runs the same request pipeline as `ruvyxa start`, not a reduced
 | Server actions (`POST /__ruvyxa/action`)                            | yes             | yes               |
 | `headers()`, `redirects()`, `rewrites()`, `proxy.handler`           | yes             | yes               |
 | On-demand images (`/__ruvyxa/image`)                                | yes             | adapter-dependent |
-| Native realtime and presence                                        | yes             | no                |
 | `security.apiLimit`, `security.headers`, `security.trustedProxyIps` | yes             | yes               |
 
 Server actions and `proxy.handler` are compiled into the function artifact from `ruvyxa.config`, so
-a project using either needs no extra configuration to deploy. Realtime and presence need a socket
-upgrade that no build artifact can perform; `ruvyxa build` prints `RUV2205` naming the endpoint that
-will be missing, and `ruvyxa check` reports the same under its capability parity rows. Serve those
-projects with `ruvyxa start`.
+a project using either needs no extra configuration to deploy.
 
 Selecting an adapter that cannot serve something the project uses fails the build rather than
 deploying a site that answers 404: a static adapter with a server action or a `proxy.handler`
@@ -203,11 +199,9 @@ notice, not an error, and nothing in the deployment misbehaves because of it.
 
 ## Platform limits
 
-Native realtime requires a long-lived Node/Bun build; Deno supports the full server route set but
-does not host native realtime. A static adapter needs prerendered pages and cannot render arbitrary
-SSR at runtime. Containers, Kubernetes, load balancers, backup/recovery, high availability, and
-provider-specific configuration are not defined by this repository; choose and document them in your
-deployment environment.
+A static adapter needs prerendered pages and cannot render arbitrary SSR at runtime. Containers,
+Kubernetes, load balancers, backup/recovery, high availability, and provider-specific configuration
+are not defined by this repository; choose and document them in your deployment environment.
 
 For the exact artifacts and verified handoff command for every first-party adapter, continue with
 [Platform adapter guide](20-platform-adapter-guide.md). It separates generated provider files from

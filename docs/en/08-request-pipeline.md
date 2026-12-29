@@ -6,11 +6,10 @@
 > matching and one non-matching path after adding a rule or a proxy.
 
 Ruvyxa has no plugin system. Everything that used to be a plugin is one of three things: a key on
-the config object (`headers()`, `redirects()`, `rewrites()`, `proxy`, `realtime`, `collab`,
-`content`), a file convention (`instrumentation.ts`), or a route handler under `app/` (`route.ts`).
-Each is declared once and evaluated by both request hosts — the Axum server behind `dev`/`start`,
-and the handler every adapter deploys — from one shared table, so a rule cannot apply on one host
-and not the other.
+the config object (`headers()`, `redirects()`, `rewrites()`, `proxy`, `content`), a file convention
+(`instrumentation.ts`), or a route handler under `app/` (`route.ts`). Each is declared once and
+evaluated by both request hosts — the Axum server behind `dev`/`start`, and the handler every
+adapter deploys — from one shared table, so a rule cannot apply on one host and not the other.
 
 ## Order of evaluation
 
@@ -185,15 +184,14 @@ legitimate design; that case is governed by `middleware.builtin.cors` instead.
 Anything that used to generate a file at build time is a route handler that answers the same path,
 or a config key the build already understands:
 
-| Need                                           | Where it lives now                                                                                  |
-| ---------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `sitemap.xml`, `robots.txt`                    | `site.sitemap` and `site.robots` in the config; written by `ruvyxa build`                           |
-| `/content.json`, search index, RSS, `llms.txt` | `content: true` — see [Configuration](07-configuration.md#content-artifacts)                        |
-| `security.txt`, a feed, a manifest, OpenAPI    | `app/.well-known/security.txt/route.ts`, `app/feed.xml/route.ts`, and so on                         |
-| A health endpoint                              | `/__ruvyxa/health` on the Axum host and the standalone server, or your own `route.ts`               |
-| Required environment at startup                | `register()` in `instrumentation.ts`                                                                |
-| Import aliases                                 | `paths` in `tsconfig.json`, honoured by both compilers                                              |
-| Realtime and collaboration sockets             | `realtime: true` and `collab: true` — see [Integrations](09-integrations-auth-data-and-realtime.md) |
+| Need                                           | Where it lives now                                                                    |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `sitemap.xml`, `robots.txt`                    | `site.sitemap` and `site.robots` in the config; written by `ruvyxa build`             |
+| `/content.json`, search index, RSS, `llms.txt` | `content: true` — see [Configuration](07-configuration.md#content-artifacts)          |
+| `security.txt`, a feed, a manifest, OpenAPI    | `app/.well-known/security.txt/route.ts`, `app/feed.xml/route.ts`, and so on           |
+| A health endpoint                              | `/__ruvyxa/health` on the Axum host and the standalone server, or your own `route.ts` |
+| Required environment at startup                | `register()` in `instrumentation.ts`                                                  |
+| Import aliases                                 | `paths` in `tsconfig.json`, honoured by both compilers                                |
 
 ```ts
 // app/.well-known/security.txt/route.ts

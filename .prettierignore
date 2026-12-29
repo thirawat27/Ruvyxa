@@ -29,7 +29,6 @@ crates/
 # the sync check fail on files nobody edited.
 packages/ruvyxa/runtime/route-match.mjs
 packages/ruvyxa/runtime/route-rules.mjs
-packages/ruvyxa/runtime/framework-paths.mjs
 packages/ruvyxa/runtime/origin-policy.mjs
 
 # Environment

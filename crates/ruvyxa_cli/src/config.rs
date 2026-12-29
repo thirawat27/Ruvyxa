@@ -86,10 +86,6 @@ pub(crate) struct ProjectConfig {
     /// `proxy` with its handler reduced to a presence marker; the function
     /// stays in the compiled config module the JavaScript hosts load.
     pub(crate) proxy: Option<ruvyxa_middleware::ProxyConfig>,
-    /// `realtime` and `collab`, every field decided by the renderer; the
-    /// Axum host registers the sockets and `ruvyxa build` reports `RUV2205`.
-    pub(crate) realtime: Option<ruvyxa_dev_server::RealtimeConfig>,
-    pub(crate) collab: Option<ruvyxa_dev_server::CollabConfig>,
     #[serde(rename = "adapter")]
     pub(crate) adapter: Option<serde_json::Value>,
     #[serde(rename = "adapterOptions")]

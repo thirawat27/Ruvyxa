@@ -126,7 +126,6 @@ contract คงที่ ส่วน compatibility number แยกอยู่
 
 สร้าง action ด้วย `action.input(schema).handler(handler)` schema ต้องมี synchronous `parse(value)`
 action handler รับ `input` ที่ parse แล้ว, request, user data (หากมี) และ `invalidate(key)`
-`.realtime(channels?)` จะ publish หลังเรียกสำเร็จเมื่อ realtime capability ถูกตั้งค่า
 
 ```ts
 // app/todos/action.ts
@@ -140,7 +139,6 @@ export const createTodo = action
       return { title: String(value.title).trim() }
     },
   })
-  .realtime('todos')
   .handler(async ({ input, invalidate }) => {
     if (!input.title) throw new Error('title required')
     invalidate('todos')
@@ -148,9 +146,7 @@ export const createTodo = action
   })
 ```
 
-action รับ realtime channel ได้สูงสุด 16 ช่อง ชื่อ channel ใช้ตัวอักษร, ตัวเลข, `:`, `.`, `_`, `/` หรือ `-`
-ความยาว 1–128 กำหนด payload และ rate restriction ของ action ใต้ `security`; ดู
-[Security](13-security.md)
+กำหนด payload และ rate restriction ของ action ใต้ `security`; ดู [Security](13-security.md)
 
 ## API route
 

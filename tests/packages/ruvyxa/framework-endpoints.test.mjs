@@ -8,9 +8,6 @@ const workspaceRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta
 const runtimeUrl = (file) =>
   `file://${path.join(workspaceRoot, 'packages/ruvyxa/runtime', file).replaceAll('\\', '/')}`
 
-const { RESERVED_FRAMEWORK_PATHS, normalizeCollabConfig, normalizeRealtimeConfig } = await import(
-  runtimeUrl('framework-paths.mjs')
-)
 const { createHandler } = await import(runtimeUrl('serverless-handler.mjs'))
 const contract = JSON.parse(
   await readFile(
@@ -105,48 +102,6 @@ function sendGuarded(handler, path, origin) {
 }
 
 describe('framework endpoint conformance', () => {
-  it('agrees with the native host on which paths are reserved', () => {
-    const reserved = contract.endpoints
-      .filter((endpoint) => endpoint.reserved)
-      .map((endpoint) => endpoint.path)
-    // Order is asserted too: RESERVED_FRAMEWORK_ROUTES in the Rust host is a
-    // fixed-size array whose contents mirror the axum Router chain, and keeping
-    // the three lists in one order makes a diff between them readable.
-    assert.deepEqual([...RESERVED_FRAMEWORK_PATHS], reserved)
-  })
-
-  // The socket transport paths `config.realtime` / `config.collab` may name.
-  // This half runs first, in the config renderer; the Axum half re-checks the
-  // config it is handed, because a bad path there panics matchit inside
-  // `Router::route` rather than producing a diagnostic. Both halves were a
-  // denylist of the axum 0.7 wildcard alphabet while the workspace ran axum
-  // 0.8, so `/{room}` passed both. The Rust replay is
-  // `a_transport_path_is_accepted_or_refused_as_the_contract_says`.
-  it('agrees with the native host on which transport paths the config may name', () => {
-    assert.ok(contract.transportPaths.length > 0, 'the transport path table must not be empty')
-
-    for (const [key, normalize] of [
-      ['realtime', normalizeRealtimeConfig],
-      ['collab', normalizeCollabConfig],
-    ]) {
-      for (const { path: claimed, valid, why } of contract.transportPaths) {
-        if (valid) {
-          assert.equal(
-            normalize({ path: claimed }).path,
-            claimed,
-            `${key} must accept ${claimed}: ${why}`,
-          )
-        } else {
-          assert.throws(
-            () => normalize({ path: claimed }),
-            TypeError,
-            `${key} must refuse ${JSON.stringify(claimed)}: ${why}`,
-          )
-        }
-      }
-    }
-  })
-
   it('claims every dispatched endpoint before route matching', async () => {
     const handler = handlerWithNoRoutes()
     assert.ok(dispatched.length > 0, 'the contract must dispatch at least one endpoint')
@@ -341,56 +296,5 @@ describe('framework endpoint conformance', () => {
     )
     assert.equal(response.status, 501)
     assert.match(await response.text(), /RUV2211/)
-  })
-})
-
-/**
- * The numeric half of the transport rule, which the path half's fixture did
- * not cover.
- *
- * `realtime_runtime` and `presence_runtime` in
- * `crates/ruvyxa_dev_server/src/lib.rs` re-check every one of these, because
- * that host is the process a bad value reaches. They held the numbers as bare
- * literals written three times over, so nothing could compare them with the
- * names here — and a split shows up as the renderer accepting a value the
- * server then refuses at startup, or as a range no project can reach.
- */
-describe('transport bounds conformance', () => {
-  const { heartbeatMs, realtimeCapacity } = contract.transportBounds
-
-  it('takes the shared defaults when the block names none', () => {
-    assert.deepEqual(normalizeRealtimeConfig(true), {
-      path: '/__ruvyxa/realtime',
-      heartbeatMs: heartbeatMs.default,
-      capacity: realtimeCapacity.default,
-    })
-    assert.deepEqual(normalizeCollabConfig(true), {
-      path: '/__ruvyxa/collab',
-      heartbeatMs: heartbeatMs.default,
-    })
-  })
-
-  it('accepts each end of the heartbeat window and refuses one step outside it', () => {
-    for (const normalize of [normalizeRealtimeConfig, normalizeCollabConfig]) {
-      for (const value of [heartbeatMs.min, heartbeatMs.max]) {
-        assert.equal(normalize({ heartbeatMs: value }).heartbeatMs, value)
-      }
-      for (const value of [heartbeatMs.min - 1, heartbeatMs.max + 1]) {
-        assert.throws(() => normalize({ heartbeatMs: value }), /RUV1602/, `heartbeatMs ${value}`)
-      }
-    }
-  })
-
-  it('accepts each end of the capacity range and refuses one step outside it', () => {
-    for (const value of [realtimeCapacity.min, realtimeCapacity.max]) {
-      assert.equal(normalizeRealtimeConfig({ capacity: value }).capacity, value)
-    }
-    for (const value of [realtimeCapacity.min - 1, realtimeCapacity.max + 1]) {
-      assert.throws(
-        () => normalizeRealtimeConfig({ capacity: value }),
-        /RUV1602/,
-        `capacity ${value}`,
-      )
-    }
   })
 })
