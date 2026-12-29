@@ -191,8 +191,6 @@ const authored: RuvyxaConfig = {
     },
   },
   middleware: {
-    workers: 2,
-    timeoutMs: 5000,
     builtin: {
       cors: {
         origins: ['https://example.com'],
@@ -265,8 +263,6 @@ const authored: RuvyxaConfig = {
     ],
     handler: () => undefined,
   },
-  realtime: { path: '/__ruvyxa/realtime', heartbeatMs: 25_000, capacity: 256 },
-  collab: { path: '/__ruvyxa/collab', heartbeatMs: 25_000 },
   // An inventory of every key, not a runnable config: the build refuses
   // `adapter` and `adapterOptions` together, and nothing here is ever loaded.
   adapter: {

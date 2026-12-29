@@ -10,6 +10,7 @@ import {
   deployFunction,
   echoManifest,
   echoRouteModules,
+  invalidatingRouteModules,
   ECHO_BINARY_BODY,
   ECHO_COOKIES,
 } from '../../deployed-function.ts'
@@ -38,6 +39,12 @@ describe('cloudflare', () => {
         ?.filter((artifact) => artifact.kind === 'static-site')
         .every((artifact) => artifact.optional === true),
     )
+
+    // Workers assets answer a matching file before the Worker runs, so a
+    // published ISR or PPR page would be served as built forever.
+    const site = output.artifacts?.find((artifact) => artifact.kind === 'static-site')
+    assert.ok(site && 'excludeStrategies' in site)
+    assert.deepEqual([...(site.excludeStrategies ?? [])].sort(), ['isr', 'ppr', 'ssr'])
 
     // Verify wrangler.jsonc has main and compatibility_date
     const wranglerArtifact = output.artifacts?.find(
@@ -207,6 +214,31 @@ describe('cloudflare', () => {
 
   // The Worker wrapper is a hand-written translation like every other
   // platform's, and text assertions pass on the bugs it can actually have.
+  it('tells cache.handler about an invalidation', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'ruvyxa-cloudflare-invalidate-'))
+    try {
+      const output = await cloudflare({ projectConfig: false }).build({ root, outDir: '.ruvyxa' })
+      const artifact = output.artifacts?.find((item) => item.kind === 'function')
+      const bundle = await deployFunction(root, {
+        handlerSource: String(artifact && 'handlerSource' in artifact && artifact.handlerSource),
+        manifest: echoManifest(),
+        routeModules: invalidatingRouteModules(),
+      })
+      const ctx = { waitUntil() {} }
+      const request = () => new Request('https://example.test/api/echo', { method: 'POST' })
+      const worker = bundle.default as {
+        fetch(request: Request, env: unknown, ctx: unknown): Promise<Response>
+      }
+      const answer = () => worker.fetch(request(), {}, ctx)
+      assert.equal((await answer()).status, 200)
+      // The second answer lists what the first request had told the store by
+      // the time it was answered.
+      assert.deepEqual(await (await answer()).json(), ['tag posts', 'delete 1'])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('serves a request through the deployed worker bundle', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'ruvyxa-cloudflare-worker-'))
     try {

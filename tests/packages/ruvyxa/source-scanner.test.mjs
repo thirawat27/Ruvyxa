@@ -13,7 +13,7 @@ import path from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { maskNonCode } from '../../../packages/ruvyxa/runtime/scanner.mjs'
+import { fromClauses, maskNonCode } from '../../../packages/ruvyxa/runtime/scanner.mjs'
 
 const workspaceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const fixture = JSON.parse(
@@ -69,5 +69,33 @@ describe('the source scanner', () => {
       maskedLines[exportAt].trimStart().startsWith('export {'),
       'an export thousands of lines below a tricky literal is still code',
     )
+  })
+})
+
+describe('finding from clauses', () => {
+  const clauses = (source, keyword) =>
+    [...fromClauses(source, keyword)].map(({ at, specifier, specifierAt }) => {
+      assert.equal(source.slice(specifierAt, specifierAt + specifier.length), specifier)
+      return [at, specifier]
+    })
+
+  it('pairs each keyword with the nearest from after it', () => {
+    const source = `export { a } from './a'\nexport const b = 1\nexport * from "./c"\nexport const d = 2\n`
+    assert.deepEqual(clauses(source, /\bexport\s/g), [
+      [0, './a'],
+      // The declaration has no `from`, so it takes the next statement's.
+      [24, './c'],
+    ])
+    assert.deepEqual(clauses('import x from "x"\nconst y = 1', /\bimport\s/g), [[0, 'x']])
+    assert.deepEqual(clauses('', /\bimport\s/g), [])
+  })
+
+  it('takes time in proportion to the file', () => {
+    // 1.5 MB of exports without a `from`. Searching to the end again for each
+    // one took minutes.
+    const source = 'export const value = "text"\n'.repeat(55_000)
+    const started = performance.now()
+    assert.deepEqual(clauses(source, /\bexport\s/g), [])
+    assert.ok(performance.now() - started < 1_000)
   })
 })

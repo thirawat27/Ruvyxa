@@ -1,5 +1,5 @@
 /**
- * The deployed document writer composes the head the native hosts compose.
+ * The deployed document writer composes the head `ruvyxa build` composes.
  *
  * A page inside a deployed function bundle is rendered by the source
  * `documentAssetsPrelude` generates, not by anything in `crates/`. That writer
@@ -63,8 +63,7 @@ describe('document head defaults', () => {
 /**
  * The escaping half of the same fixture, against both JavaScript copies.
  *
- * `escape_html` on the native host says it is the one place this rule lives.
- * It is not: the prelude `entry-templates.mjs` generates carries
+ * The rule lives in more than one place: the prelude `entry-templates.mjs` generates carries
  * `__ruvyxaEscapeAttribute`, and `serverless-handler.mjs` carries
  * `escapeHtmlAttribute`, and a deployed page goes through one of those rather
  * than through anything in `crates/`. All three were missing `'`, which was

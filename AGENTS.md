@@ -11,21 +11,28 @@ work in the repository.
   enum in `crates/ruvyxa_cli/src/main.rs` is the list; nothing else enumerates them.
 - `crates/ruvyxa_bundler` owns TypeScript/JSX compilation, module resolution, linking, minification,
   source maps, and server/client boundary checks.
-- `crates/ruvyxa_dev_server` owns Axum serving, HMR, render cache, router, worker pool, style
-  collection, and action/API/client endpoints. Its `lib.rs` is the crate root — configuration,
-  `serve`, the router table, and the request path for project pages and API routes. Handlers for the
-  reserved `/__ruvyxa/*` paths live in `framework_endpoints.rs`, the WebSockets in
-  `realtime_endpoints.rs`, and the development file watcher in `watcher.rs`. Add a new framework
-  endpoint to `framework_endpoints.rs` and its route to the table in `lib.rs`, not to `lib.rs`
-  alone; the conformance test there checks the two agree.
+- `crates/ruvyxa_dev_server` owns `ruvyxa dev`: the public port, the file watcher, HMR, the
+  devtools, browser modules, styles, and the worker pool. It answers no page, API route, or action.
+  `proxy.rs` passes those to a JavaScript process (`dev_host.rs` starts it, `runtime/dev-server.mjs`
+  is what it runs), and that process is the same `standaloneServerSource()` program a deployment
+  runs. Handlers for the reserved `/__ruvyxa/*` paths this process answers live in
+  `framework_endpoints.rs`, the HMR WebSocket in `hmr_endpoint.rs`, and the watcher in `watcher.rs`.
+  Add such an endpoint to `framework_endpoints.rs` and its route to the table in `lib.rs`; the
+  conformance test there checks the two agree.
+- `ruvyxa start` and `ruvyxa preview` do not use that crate. `adapter-runner.mjs` writes the
+  standalone server from `packages/@ruvyxa/core/src/standalone-server.ts` in every build, and
+  `crates/ruvyxa_cli/src/start.rs` runs it. `smoke-runtime-adapter.mjs start` asks it the questions
+  the `node` lane asks a deployment.
+- `crates/ruvyxa_image` decodes, resizes, and encodes images for the build, the dev server, and,
+  compiled to WebAssembly by `crates/ruvyxa_image_wasm`, the standalone server. Run
+  `node scripts/build-image-wasm.mjs` after changing either crate: the compiled
+  `packages/ruvyxa/runtime/image-codec.wasm` is committed, and a test fails when it is out of date.
 - `crates/ruvyxa_graph` owns file-system route discovery, validation, rendering strategy detection,
   and route manifests. It depends on `ruvyxa_bundler` for one reason: route validation reuses the
   bundler's source scanner rather than running a second text scan that could disagree.
-- `crates/ruvyxa_middleware` owns the Tower layer stack — CORS, rate limiting, request logging,
-  response timing, custom headers, client-IP resolution — the route-rule evaluator behind
-  `headers()`/`redirects()`/`rewrites()`/`proxy.matcher`, and the project worker host. Its crate
-  docs carry the contract shared by every rate limiter in the workspace; read it before adding a
-  fifth.
+- Middleware, route rules, limits, and strategies have one implementation:
+  `packages/ruvyxa/runtime/serverless-handler.mjs` and `packages/@ruvyxa/core/src/standalone-*.ts`.
+  `crates/ruvyxa_cli/src/request_config.rs` only validates what a project configured.
 - `crates/ruvyxa_diagnostics` owns error codes, `Result`, and the path helpers every other crate
   agrees on (`normalized_canonical_path` in particular — see the Windows note under Change
   Guidance). `crates/ruvyxa_tui` owns terminal layout, spinners, progress, the mascot, the command
@@ -51,8 +58,6 @@ work in the repository.
   - `@ruvyxa/core` — primitives both the Rust host and a deployed build need: `route-match`,
     `origin-policy`, the standalone server, shared server utilities.
   - `@ruvyxa/react` — the client router, `not-found`, and the React-facing surface.
-  - `@ruvyxa/auth`, `@ruvyxa/database`, `@ruvyxa/realtime`, `@ruvyxa/testing` — optional
-    integrations.
   - `@ruvyxa/adapter-*` — eleven deploy adapters; `@ruvyxa/cli-*` — five prebuilt CLI binaries.
 - `examples/demo/` is the broad integration fixture, and it **is** deployable — `RUV2213` is gone,
   along with the refusal of a dynamic server-components route. A failure there is usually a question
@@ -109,13 +114,13 @@ work in the repository.
 
 ### The child-process stdio protocol
 
-Six `runtime/*.mjs` files answer a Rust caller over stdout: `adapter-runner`, `api-renderer`,
-`config-renderer`, `css-runner`, `project-worker`, and `ssr-renderer`, plus `worker-pool` for the
-persistent worker. Each carries its own small writer rather than importing a shared one, because
-`api-renderer.mjs` and `css-runner.mjs` deliberately import no sibling module and a shared file
-would have to be registered in `package.json` `files`, in `WORKER_RUNTIME_FILES`, and in the
-standalone-copy tests to buy four lines. Local copies are fine; **diverging semantics are not**, and
-they did diverge — three awaited the flush and three did not. Two rules hold them level:
+Four `runtime/*.mjs` files answer a Rust caller over stdout: `adapter-runner`, `config-renderer`,
+`css-runner`, and `project-worker`, plus `worker-pool` for the persistent worker. Each carries its
+own small writer rather than importing a shared one, because `css-runner.mjs` deliberately imports
+no sibling module and a shared file would have to be registered in `package.json` `files`, in
+`WORKER_RUNTIME_FILES`, and in the standalone-copy tests to buy four lines. Local copies are fine;
+**diverging semantics are not**, and they did diverge — some awaited the flush and some did not. Two
+rules hold them level:
 
 - **Never `process.exit()` after an unflushed `process.stdout.write()`.** Exit does not drain a
   pending asynchronous write, and stdout is a pipe. Either `await` the write, or write the final
@@ -243,21 +248,24 @@ cargo run -p ruvyxa_cli -- test:parity --root examples/demo
 
 The rest of the scripts, and when each is worth running:
 
-| Command                               | When                                                                                                                                                 |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm check:cargo-lock`               | after any `Cargo.toml` edit — the lockfile has to describe the manifests                                                                             |
-| `pnpm check:oxc-lockstep`             | after touching `oxc` or `oxc-transform` — the Rust bundler and the Node runtime must be on one version                                               |
-| `pnpm check:source-refs`              | after moving or renaming a test, fixture, or script — comments naming it are gates, and a stale one points nowhere                                   |
-| `pnpm check:silent-defaults`          | after adding a read or a decode — a failure turned into a default is a wrong answer that looks right                                                 |
-| `pnpm check:doc-attachment`           | after moving a doc comment — a `///` block that drifted off its item documents the wrong thing and still compiles                                    |
-| `pnpm check:cross-language-constants` | after changing a value the Rust and JavaScript halves must both hold — the two copies drift silently                                                 |
-| `pnpm check:template-mirrors`         | after editing `templates/` or a `create-ruvyxa` template — the two trees are one source published twice                                              |
-| `pnpm check:stale-dist`               | after deleting or renaming a package source — `tsc` leaves the old output, and `files` publishes it                                                  |
-| `pnpm check:runtime-exports`          | after editing a `runtime/*.mjs` — they are Knip's entry points, so an export nothing reads is invisible to it                                        |
-| `pnpm check:ratchets`                 | after growing a large file or adding a "mirrors"/"must stay in sync" comment — both counts may only fall; `--write` tightens `scripts/ratchets.json` |
-| `pnpm verify:reproducible`            | after a change to emitted bytes, ordering, or hashing — two builds of one input must agree                                                           |
-| `pnpm test:full-flow`                 | before a release; scaffolds, builds, and runs a project end to end (PowerShell)                                                                      |
-| `pnpm publish:dry-run`                | before a release, to see what would actually be published                                                                                            |
+| Command                                                           | When                                                                                                                                                 |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm check:cargo-lock`                                           | after any `Cargo.toml` edit — the lockfile has to describe the manifests                                                                             |
+| `pnpm check:oxc-lockstep`                                         | after touching `oxc` or `oxc-transform` — the Rust bundler and the Node runtime must be on one version                                               |
+| `pnpm check:source-refs`                                          | after moving or renaming a test, fixture, or script — comments naming it are gates, and a stale one points nowhere                                   |
+| `pnpm check:silent-defaults`                                      | after adding a read or a decode — a failure turned into a default is a wrong answer that looks right                                                 |
+| `pnpm check:doc-attachment`                                       | after moving a doc comment — a `///` block that drifted off its item documents the wrong thing and still compiles                                    |
+| `pnpm check:cross-language-constants`                             | after changing a value the Rust and JavaScript halves must both hold — the two copies drift silently                                                 |
+| `pnpm check:template-mirrors`                                     | after editing `templates/` or a `create-ruvyxa` template — the two trees are one source published twice                                              |
+| `pnpm check:stale-dist`                                           | after deleting or renaming a package source — `tsc` leaves the old output, and `files` publishes it                                                  |
+| `pnpm check:runtime-exports`                                      | after editing a `runtime/*.mjs` — they are Knip's entry points, so an export nothing reads is invisible to it                                        |
+| `pnpm check:ratchets`                                             | after growing a large file or adding a "mirrors"/"must stay in sync" comment — both counts may only fall; `--write` tightens `scripts/ratchets.json` |
+| `pnpm verify:reproducible`                                        | after a change to emitted bytes, ordering, or hashing — two builds of one input must agree                                                           |
+| `pnpm test:full-flow`                                             | before a release; scaffolds, builds, and runs a project end to end (PowerShell)                                                                      |
+| `node scripts/smoke-browser.mjs <dev\|node> examples/demo <port>` | after changing the router, a generated entry, or hydration — the only lane that runs browser code in a browser                                       |
+| `node scripts/smoke-host-parity.mjs examples/demo <port>`         | after changing the dev server or the shared one; compares `ruvyxa dev` with a build made by `--adapter node`                                         |
+| `node scripts/smoke-dev-server.mjs examples/deploy-smoke <port>`  | after changing the dev server; set `RUVYXA_RUNTIME` to `bun` or `deno` to run it there                                                               |
+| `pnpm publish:dry-run`                                            | before a release, to see what would actually be published                                                                                            |
 
 `pnpm release:bump` writes every manifest with `JSON.stringify`, which Prettier disagrees with — run
 `pnpm format` after it or `pnpm format:check` fails on twenty-four `package.json` files.
@@ -321,20 +329,17 @@ before believing it.
   serverless handler never had, so a project that configured only `origins` answered a cross-origin
   `PUT` under `ruvyxa dev` and had the browser block it in production.
   `tests/fixtures/cors-conformance.json` holds both hosts now.
-- A `cache.handler` `read()` answer is interpreted in three places — `handleDocumentRead` in
-  `packages/ruvyxa/runtime/worker-pool.mjs`, `normalizeCacheEntry` in
-  `packages/ruvyxa/runtime/serverless-handler.mjs`, and `stored_document_from_response` plus
-  `serve_stored_document` in `crates/ruvyxa_dev_server/src/render_pipeline.rs` — and they drifted
-  twice: the worker called a bare string fresh while the deployed handler called it stale, and the
-  Axum host treated a stale document as a miss (falling through to the build's older copy, with no
-  refresh) while the deployed host served it and refreshed behind the response. The same file
-  exposed a third: the deployed host rendered a PPR page in full on every request while still
-  writing the forced render to the store — a shell it never read back — so a deployment paying for a
-  shared store got per-request renders, and the Axum host, which serves the stored shell, gave a
-  different answer for the same URL. PPR is a stored shell like SSG and CSR on every host now,
-  served with its `no-store` row and no validator. `tests/fixtures/stored-document-conformance.json`
-  holds all three implementations; add a case there before changing what an answer means or what a
-  strategy does with it.
+- A `cache.handler` `read()` answer is interpreted in one place, `normalizeCacheEntry` in
+  `packages/ruvyxa/runtime/serverless-handler.mjs`. It used to be three, one of them in Rust, and
+  they drifted twice: the worker called a bare string fresh while the deployed handler called it
+  stale, and the Axum host treated a stale document as a miss (falling through to the build's older
+  copy, with no refresh) while the deployed host served it and refreshed behind the response. The
+  same file exposed a third: the deployed host rendered a PPR page in full on every request while
+  still writing the forced render to the store — a shell it never read back — so a deployment paying
+  for a shared store got per-request renders, and the Axum host, which serves the stored shell, gave
+  a different answer for the same URL. PPR is a stored shell like SSG and CSR now, served with its
+  `no-store` row and no validator. `tests/fixtures/stored-document-conformance.json` holds it; add a
+  case there before changing what an answer means or what a strategy does with it.
 - A rule the two module graphs both enforce needs one table, not two implementations that happen to
   agree today. The client/server module lane is the newest example: `references.rs` read a module's
   leading directive and then its file stem, while `compiler.mjs` matched the single literal filename
@@ -379,12 +384,11 @@ before believing it.
   automatic pre-rendering away from the page that called it. When a marker decides something, check
   which direction a wrong answer errs in and make the loose end the safe one.
 - A list that mirrors a code construct has to be checked against that construct, in the direction
-  the guard reads. `RESERVED_FRAMEWORK_ROUTES` protects `realtime`/`collab` paths from taking a path
-  axum has already taken, and two tests compared it with
-  `tests/fixtures/framework-endpoint-conformance.json` — but nothing read `build_app_router`'s route
-  chain _inwards_, so two registered paths were missing from the list and a transport on either
-  panicked the router at startup. `every_registered_route_is_reserved` parses the chain now. When a
-  doc comment says "must stay in sync with X", the test has to read X.
+  the guard reads. Two tests compared a list of the router's paths with
+  `tests/fixtures/framework-endpoint-conformance.json`, but nothing read `build_app_router`'s route
+  chain _inwards_, so two registered paths were missing from the list.
+  `every_registered_route_is_in_the_endpoint_contract` parses the chain now. When a doc comment says
+  "must stay in sync with X", the test has to read X.
 - A failed read is not a value. Turning one into a default throws the message away _and_ invents an
   answer, and when the invented answer is also a legitimate one nothing downstream can tell them
   apart. `client_bundle.rs` read a route's source to record whether it exports `flight` and
@@ -432,9 +436,8 @@ before believing it.
   over one module — first-party, and a pure function of that module's `(code, id)`.
   `content.compile` and `content.write` run the project's own remark and rehype plugins, whose
   module-level state is per process, so a plugin that collects across files would see a different
-  subset on each worker and emit a different build. That is the same reason `middleware.workers`
-  defaults to one on the native host, and why the pool stays at a single process when the React
-  compiler is off — nothing else can use a second one.
+  subset on each worker and emit a different build. That is also why the pool stays at a single
+  process when the React compiler is off — nothing else can use a second one.
 - A value shared between request stages belongs to the request, not beside it. `headers()` and
   `redirects()`, the `proxy.matcher`, and the `beforeFiles` rewrite all read the same
   `Vec<(String, String)>` built over every header, and each stage built its own. Sharing one is safe
@@ -648,31 +651,23 @@ before believing it.
   neighbours. Anything drawn onto a live line is also sized against eighty columns and pinned by a
   test: the runner is an emoji and occupies two cells, and a frame that overflows cannot be erased
   by `[2K`, which clears one line and not a wrapped one.
-- A fixture that holds half a rule leaves the other half looking held. `transportPaths` in
-  `tests/fixtures/framework-endpoint-conformance.json` pins the _path_ `config.realtime` and
-  `config.collab` may name across both validators — and the four numbers beside it, the heartbeat
-  window and the realtime capacity range, were named constants in `framework-paths.ts` against bare
-  literals written three times in `lib.rs`. `scripts/check-cross-language-constants.mjs` can only
-  compare a name declared in both languages, so it saw nothing. A split there is not a build
-  failure: it is a value the config renderer accepts and the server then refuses at startup with
-  RUV1602 naming a range the renderer just allowed, or a range no project can reach because the
-  renderer refuses it first. Both sides name the constants now and `transportBounds` holds them,
-  from both directions — the edge of each range has to be accepted as well as one step past it
-  refused, because a bound that is only ever tested from above passes at half its value.
+- A bound is tested from both directions: the edge of the range has to be accepted as well as one
+  step past it refused, because a bound that is only ever tested from above passes at half its
+  value.
 - A wire format with two readers needs the _reading_ one tested.
   `packages/ruvyxa/runtime/flight.mjs` writes every Flight payload and decodes one beside the
-  encoder; `decodeFlight` in `packages/@ruvyxa/react/src/router.ts` decodes the ones that arrive.
-  Nothing outside its own unit test called the first, and nothing at all called the second — so the
-  round trip beside the encoder made the format look covered while the decoder every browser runs on
-  every soft navigation into a server-components route was exercised by nothing. A divergence
-  produces no error anybody sees: `startFlight` rejects, the router falls back to `hardNavigate`,
-  and the navigation quietly becomes a full page load. `tests/fixtures/flight-conformance.json`
-  hands both decoders the same bytes. Its three limits were the same shape one level down —
-  `MAX_NODES`/`MAX_DEPTH` against inline `10_000`/`64`, and `DEFAULT_FLIGHT_LIMIT` against
-  `FLIGHT_BYTE_LIMIT` — and both halves are JavaScript, which the cross-language gate never looks
-  at. What the two do _not_ share is the value they hand back: this one rebuilds every object with
-  `Object.create(null)` and sorted keys so an encode is deterministic, and that is asserted rather
-  than left to be discovered.
+  encoder; `decodeFlight` in `packages/@ruvyxa/react/src/flight-decoder.ts` decodes the ones that
+  arrive. Nothing outside its own unit test called the first, and nothing at all called the second —
+  so the round trip beside the encoder made the format look covered while the decoder every browser
+  runs on every soft navigation into a server-components route was exercised by nothing. A
+  divergence produces no error anybody sees: `startFlight` rejects, the router falls back to
+  `hardNavigate`, and the navigation quietly becomes a full page load.
+  `tests/fixtures/flight-conformance.json` hands both decoders the same bytes. Its three limits were
+  the same shape one level down — `MAX_NODES`/`MAX_DEPTH` against inline `10_000`/`64`, and
+  `DEFAULT_FLIGHT_LIMIT` against `FLIGHT_BYTE_LIMIT` — and both halves are JavaScript, which the
+  cross-language gate never looks at. What the two do _not_ share is the value they hand back: this
+  one rebuilds every object with `Object.create(null)` and sorted keys so an encode is
+  deterministic, and that is asserted rather than left to be discovered.
 - A bound in a handler is not the bound until a layer says so. Axum applies `DefaultBodyLimit` — 2
   MiB unless the route overrides it — while _extracting_ `Bytes`, so it decides before the handler
   runs. `POST /__ruvyxa/rsc` carried no layer, which made its `MAX_SERVER_ACTION_BODY` of 4 MiB

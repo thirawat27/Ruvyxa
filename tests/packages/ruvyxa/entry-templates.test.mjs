@@ -390,3 +390,69 @@ describe('entry-templates special files', () => {
     assert.doesNotMatch(withoutBoundary, /__ruvyxaBoundary/)
   })
 })
+
+/**
+ * A route bundle renders only the document it was served with.
+ *
+ * It used to render itself whenever a root existed, so clicking a slow page and
+ * then a fast one let the slow bundle paint over the page that had won.
+ */
+describe('a client entry loaded by a navigation', () => {
+  function runEntry(source, globals) {
+    const calls = []
+    const React = {
+      Component: Object,
+      createContext: () => ({ Provider: 'Provider' }),
+      createElement: (type, props, ...children) => ({ type, props, children }),
+    }
+    const root = (kind) => () => {
+      calls.push(kind)
+      return { render: () => calls.push('render') }
+    }
+    const scope = { ...globals }
+    new Function(
+      'React',
+      'createRoot',
+      'hydrateRoot',
+      'Page',
+      'globalThis',
+      'window',
+      'document',
+      source.replace(/^import .*$/gm, ''),
+    )(React, root('createRoot'), root('hydrateRoot'), () => null, scope, scope, {
+      getElementById: () => null,
+    })
+    return { calls, scope }
+  }
+
+  const source = clientEntrySource({
+    imports: ['import Page from "./page.js"'],
+    pageName: 'Page',
+    layoutNames: [],
+    routePath: '/slow',
+    requestPathLiteral: '"/slow"',
+    paramsLiteral: '{}',
+  })
+
+  it('hydrates its own document', () => {
+    const { calls, scope } = runEntry(source, {})
+    assert.deepEqual(calls, ['hydrateRoot'])
+    assert.equal(scope.__RUVYXA_ROUTE_PATTERN__, '/slow')
+  })
+
+  it('mounts a client-rendered shell', () => {
+    assert.deepEqual(runEntry(source, { __RUVYXA_CSR__: true }).calls, ['createRoot', 'render'])
+  })
+
+  it('only registers itself when a page is already mounted', () => {
+    const painted = []
+    const { calls, scope } = runEntry(source, {
+      __RUVYXA_ROOT__: { render: (tree) => painted.push(tree) },
+      __RUVYXA_ROUTE_PATTERN__: '/current',
+    })
+    assert.deepEqual(calls, [])
+    assert.deepEqual(painted, [], 'the bundle painted over the page showing')
+    assert.equal(scope.__RUVYXA_ROUTE_PATTERN__, '/current')
+    assert.equal(typeof scope.__RUVYXA_ROUTES__['/slow'], 'function')
+  })
+})

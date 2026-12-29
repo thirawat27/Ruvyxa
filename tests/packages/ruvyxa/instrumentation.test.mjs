@@ -10,36 +10,41 @@
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import test from 'node:test'
+import test, { after } from 'node:test'
+
+import { createFixtureWorkspace } from './fixture-workspace.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const workerScript = path.join(repoRoot, 'packages/ruvyxa/runtime/worker-pool.mjs')
+const fixtureWorkspace = await createFixtureWorkspace(
+  'ruvyxa-instrumentation-',
+  path.join(repoRoot, 'examples/demo'),
+)
+after(() => rm(fixtureWorkspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
 
 /**
- * A throwaway project with one API route and the given instrumentation source.
+ * A throwaway project with one page and the given instrumentation source.
  *
  * `instrumentation` may be `null`, which is the "project does not use the hook"
  * case — the one that must stay free of cost and free of noise.
  */
 async function createProject(t, instrumentation) {
-  const root = await mkdtemp(path.join(tmpdir(), 'ruvyxa-instrumentation-'))
+  const root = await mkdtemp(path.join(fixtureWorkspace, 'project-'))
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
 
   await writeFile(
     path.join(root, 'package.json'),
     JSON.stringify({ name: 'instrumentation-fixture', private: true, type: 'module' }),
   )
+  await mkdir(path.join(root, 'app'))
   await writeFile(
-    path.join(root, 'route.ts'),
-    `export function GET() {
-       return new Response('ok')
-     }`,
+    path.join(root, 'app/page.tsx'),
+    'export default function Page() { return <main>ok</main> }\n',
   )
   if (instrumentation !== null) {
     await writeFile(path.join(root, 'instrumentation.ts'), instrumentation)
@@ -88,14 +93,13 @@ function startWorker(t) {
   return { request, stderr: () => stderr.join('') }
 }
 
-const apiRequest = (root) => ({
-  type: 'api',
+const renderRequest = (root) => ({
+  type: 'ssg',
   projectRoot: root,
-  routeFile: path.join(root, 'route.ts'),
-  method: 'GET',
-  requestPath: '/api/thing',
-  headers: {},
-  headerPairs: [],
+  appDir: path.join(root, 'app'),
+  pageFile: path.join(root, 'app/page.tsx'),
+  requestPath: '/',
+  routePath: '/',
   params: {},
 })
 
@@ -117,8 +121,8 @@ test('runs register() once per worker, however many requests arrive', async (t) 
   )
 
   const worker = startWorker(t)
-  const first = await worker.request(apiRequest(root))
-  const second = await worker.request(apiRequest(root))
+  const first = await worker.request(renderRequest(root))
+  const second = await worker.request(renderRequest(root))
 
   assert.equal(first.ok, true, worker.stderr())
   assert.equal(second.ok, true)
@@ -129,9 +133,9 @@ test('serves the request before the hook has anything to say', async (t) => {
   const root = await createProject(t, null)
   const worker = startWorker(t)
 
-  const response = await worker.request(apiRequest(root))
-  assert.equal(response.ok, true)
-  assert.equal(response.status, 200)
+  const response = await worker.request(renderRequest(root))
+  assert.equal(response.ok, true, response.message)
+  assert.match(response.html, /ok/)
   assert.doesNotMatch(
     worker.stderr(),
     /instrumentation/i,
@@ -150,9 +154,9 @@ test('a throwing register() is reported but does not fail the request', async (t
   )
   const worker = startWorker(t)
 
-  const response = await worker.request(apiRequest(root))
-  assert.equal(response.ok, true)
-  assert.equal(response.status, 200)
+  const response = await worker.request(renderRequest(root))
+  assert.equal(response.ok, true, response.message)
+  assert.match(response.html, /ok/)
   assert.match(worker.stderr(), /instrumentation failed/)
   assert.match(worker.stderr(), /exporter endpoint is unreachable/)
 })
@@ -163,7 +167,7 @@ test('a file without register() is called out rather than ignored', async (t) =>
   const root = await createProject(t, `export const setup = () => {}`)
   const worker = startWorker(t)
 
-  const response = await worker.request(apiRequest(root))
+  const response = await worker.request(renderRequest(root))
   assert.equal(response.ok, true)
   assert.match(worker.stderr(), /no exported register\(\) function/)
 })
@@ -183,7 +187,7 @@ test('the adapter runner and the worker recognise the same filenames', async () 
   )
   assert.deepEqual([...INSTRUMENTATION_FILES], conformance.files)
 
-  for (const file of ['worker-pool.mjs', 'adapter-runner.mjs']) {
+  for (const file of ['worker-pool.mjs', 'route-registry.mjs']) {
     const source = await readFile(path.join(repoRoot, 'packages/ruvyxa/runtime', file), 'utf8')
     assert.match(
       source,

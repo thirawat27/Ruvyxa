@@ -10,6 +10,10 @@
   Cloudflare Workers deployment adapter for Ruvyxa production builds.
 </p>
 
+> **Experimental in 2.0.** Every release builds this output and runs it locally the way Cloudflare
+> Workers would. Version 2.0 has not been deployed to Cloudflare Workers itself yet. Try a preview
+> deployment first, and [report what differs](https://github.com/thirawat27/Ruvyxa/issues).
+
 <p align="center">
   <a href="https://www.npmjs.com/package/@ruvyxa/adapter-cloudflare"><img src="https://img.shields.io/npm/v/@ruvyxa/adapter-cloudflare?style=flat-square" alt="npm version" /></a>
   <a href="https://www.npmjs.com/package/@ruvyxa/adapter-cloudflare"><img src="https://img.shields.io/node/v/@ruvyxa/adapter-cloudflare?style=flat-square&label=node" alt="Supported Node version" /></a>

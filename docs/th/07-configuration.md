@@ -33,7 +33,7 @@
 | Image         | `optimize`, `quality`, `lossless`, `keepOriginal`, `variantWidths`, `workers`, `effort`, `onDemand.enabled`, `onDemand.maxWidth` | Default คือ optimize true, quality 82, lossless false, keep-original false, ไม่สร้าง prebuilt variant, worker 0 (จำนวน CPU ที่ใช้ได้) และ effort 4 จึงได้ WebP หนึ่งไฟล์ต่อต้นฉบับ ส่วน on-demand image แบบ object เปิดโดยปริยายและ max width 3840                                                                                                                                                                                                                                            |
 | i18n          | `locales`, `defaultLocale`, `localeParam`, `detectLocale`, `cookie`                                                              | `locales` และ `defaultLocale` จำเป็นเมื่อกำหนด i18n param ปริยาย `lang`, detection true, cookie `RUVYXA_LOCALE`                                                                                                                                                                                                                                                                                                                                                                 |
 | Site          | `site.url`, `site.sitemap`, `site.robots`                                                                                        | Sitemap ตั้ง `exclude`, `additionalPaths`, `defaults` และ `entries` ที่เพิ่ม metadata ได้; robots ตั้ง rule, sitemap URL และ host ได้                                                                                                                                                                                                                                                                                                                                                 |
-| Middleware    | `builtin.cors`, `builtin.timing`, `builtin.log`, `builtin.rate`, `builtin.headers`, `workers`, `timeoutMs`                       | CORS มี origins/methods/headers/credentials/maxAge built-in rate ต้องมี `max`, `window`, `key` แบบเลือกได้ project worker 1–8; timeout ปริยาย 30,000 ms และสูงสุด 300,000                                                                                                                                                                                                                                                                                                           |
+| Middleware    | `builtin.cors`, `builtin.timing`, `builtin.log`, `builtin.rate`, `builtin.headers`                                               | CORS มี origins/methods/headers/credentials/maxAge built-in rate ต้องมี `max`, `window`, `key` แบบเลือกได้ project worker 1–8; timeout ปริยาย 30,000 ms และสูงสุด 300,000                                                                                                                                                                                                                                                                                                           |
 | Integration   | `adapter`, `adapterOptions`                                                                                                      | `adapter` เก็บ adapter ที่สร้างไว้แล้ว ส่วน `adapterOptions` ใช้ตั้งค่า adapter ที่เลือกด้วยชื่อแทน (ดู [Configuring an adapter selected by name](#configuring-an-adapter-selected-by-name)) การตั้งทั้งสองพร้อมกันเป็น error                                                                                                                                                                                                                                                                        |
 
 ## Runtime selection
@@ -180,13 +180,14 @@ bridge อ่านตัวอย่างเต็มและ contract ขอ
 `security.actionRateLimit` ปริยาย 600 request ใน 60 วินาที `trustedProxyIps` รับ IPv4/IPv6 แบบ exact หรือ
 CIDR range; เฉพาะ non-loopback proxy ที่ตั้งค่าเท่านั้นที่ส่ง forwarded client/protocol header ได้
 
-`middleware` มี built-in (`cors`, `timing`, `log`, `rate`, `headers`) และค่าของ project worker
+`middleware` มี built-in (`cors`, `timing`, `log`, `rate`, `headers`) `ruvyxa dev`
+อ่านไฟล์นี้ครั้งเดียวตอนเริ่ม และจะแจ้งให้ restart เมื่อคุณแก้ไฟล์
+
 `build.workers` ควรปล่อยไม่ตั้งค่า เมื่อไม่ตั้ง การ bundle route จะปรับตามเครื่อง: ค่าที่น้อยกว่าระหว่างจำนวน core
 (เคารพ `RAYON_NUM_THREADS`) กับจำนวนที่ memory ว่างรองรับได้ การ pin ตัวเลขไว้จะจำกัดเครื่องใหญ่ — ค่า 4 ใช้แค่ 4
 worker บนเครื่อง 16 core — และ starter template ไม่ส่งค่านี้มาแล้ว การตั้งค่าจะลด CPU budget เท่านั้น ส่วนขอบเขต
 memory ยังบังคับอยู่ ค่าที่ copy มาจากโปรเจกต์อื่นจึงทำให้ CI container ที่จำกัด memory ขอเกินที่มีไม่ได้
 
-`workers` (1–8) กับ `timeoutMs` (ปริยาย 30,000, สูงสุด 300,000) ซึ่งจำกัด `proxy.handler` บน native host
 `site` ตั้งค่า `sitemap.xml` และ `robots.txt` ตอน build; exact app route หรือไฟล์ชื่อเดียวกันใน `public/`
 จะระงับ core generator `headers`, `redirects`, `rewrites` และ `proxy` ประกาศ request pipeline — ดู
 [Request pipeline](08-request-pipeline.md)
@@ -269,12 +270,10 @@ export default config({
 | `RUVYXA_RUNTIME`                                                                                                                                                         | CLI/runtime override (`node`, `bun` หรือ `deno`) ที่ dev/build ใช้                                                             |
 | `RUVYXA_ADAPTER`                                                                                                                                                         | build adapter selection override                                                                                           |
 | `RUVYXA_BUILD_CACHE_DIR`                                                                                                                                                 | shared build cache directory override                                                                                      |
-| `RUVYXA_RENDER_CACHE_SIZE`                                                                                                                                               | render-cache capacity                                                                                                      |
-| `RUVYXA_WORKER_POOL_SIZE`, `RUVYXA_WORKER_TIMEOUT_MS`, `RUVYXA_WORKER_MAX_CONCURRENCY`, `RUVYXA_WORKER_MAX_QUEUE`, `RUVYXA_MEMORY_LIMIT_MB`, `RUVYXA_WORKER_SHUTDOWN_MS` | worker-pool operational control                                                                                            |
+| `RUVYXA_WORKER_POOL_SIZE`, `RUVYXA_WORKER_TIMEOUT_MS`, `RUVYXA_WORKER_MAX_CONCURRENCY`, `RUVYXA_WORKER_MAX_QUEUE`, `RUVYXA_MEMORY_LIMIT_MB`, `RUVYXA_WORKER_SHUTDOWN_MS` | ค่าควบคุม worker pool ของ `ruvyxa dev` ปริยายเริ่ม worker ไม่เกิน 4 ตัว ตั้ง `RUVYXA_WORKER_POOL_SIZE` เป็น 2–8 เพื่อเปลี่ยน              |
 | `RUVYXA_MAX_CONCURRENCY`, `RUVYXA_MAX_QUEUE`                                                                                                                             | จำนวน render ที่ `ruvyxa start` รันพร้อมกันและจำนวนที่รอได้ ตั้ง concurrency เป็น `0` เพื่อปิด admission ส่วน `ruvyxa dev` ปิดไว้เป็นค่าปริยาย |
 | `RUVYXA_DRAIN_DELAY`, `RUVYXA_SHUTDOWN_GRACE`                                                                                                                            | จำนวนมิลลิวินาทีที่ยังรับ connection ต่อหลังรับสัญญาณ shutdown เพื่อให้ readiness probe อ่าน `503` ได้ และเวลาที่งานค้างมีให้ทำจนจบ              |
 | `RUVYXA_PRERENDER_RECYCLE_AFTER`                                                                                                                                         | จำนวน isolated render ที่ build worker หนึ่งตัวทำก่อนถูกแทนที่ (default 32); `0` คือปิดการ recycle                                    |
-| `RUVYXA_STREAM_ASSET_THRESHOLD_BYTES`                                                                                                                                    | ขนาด public asset ที่เกินแล้วจะ stream แทนการ buffer (default 8 MiB)                                                           |
 | `RUVYXA_WORKER_MAX_LINE_BYTES`                                                                                                                                           | ขนาดสูงสุดของ worker protocol line หนึ่งบรรทัดก่อนที่ worker จะถูกแทนที่ (default 64 MiB)                                             |
 | `RUVYXA_PUBLIC_*`                                                                                                                                                        | browser-safe value ที่ inject เพื่อใช้ใน client                                                                                 |
 | `RUVYXA_FUN`                                                                                                                                                             | ตั้งเป็น `0`/`false`/`off` เพื่อปิด spinner และมาสคอตที่วิ่งใน CLI โดยสีไม่เปลี่ยน                                                       |
@@ -295,8 +294,8 @@ section, หางที่ลากตามมาสคอตใน progress, 
 render เหมือนกัน ดังนั้นเทอร์มินัลที่มีสีน้อยกว่าจึงเสียแค่การตกแต่ง ไม่เคยเสียความแตกต่าง
 
 variable ภายในที่ขึ้นต้นหรือลงท้ายด้วย double underscore เป็น runtime transport detail ไม่ใช่ application
-configuration ห้ามตั้งเอง ค่าเช่น `RUVYXA_AUTH_SECRET` ปรากฏใน auth scaffolder; ให้ใช้ private environment
-source และอย่าเปิดเผยด้วย public prefix
+configuration ห้ามตั้งเอง ค่าเช่น `SESSION_SECRET` ให้ใช้ private environment source และอย่าเปิดเผยด้วย public
+prefix
 
 `RUVYXA_WORKER_MAX_QUEUE` มีค่าเริ่มต้นสี่เท่าของ `RUVYXA_WORKER_MAX_CONCURRENCY` มันจำกัด render work ที่รออยู่
 และคืน `RUV1705` เมื่อเต็ม ให้ใช้หลักฐานจาก load test ก่อนเพิ่มค่า เพราะ queue ที่ใหญ่ขึ้นเก็บ request data
@@ -324,7 +323,7 @@ interface ImportMeta {
 RUVYXA_PUBLIC_APP_NAME=Example
 RUVYXA_PUBLIC_API_URL=https://api.example.test
 DATABASE_URL=replace-me-at-deploy
-RUVYXA_AUTH_SECRET=replace-me-at-deploy
+SESSION_SECRET=replace-me-at-deploy
 ```
 
 ```tsx
@@ -340,6 +339,17 @@ private เฉพาะ server-only code เช่น loader, action หรื�
 เป็นด่านเสริม ไม่ใช่เหตุผลให้วาง secret ใน shared module จับคู่ `.env.example` ที่ commit ด้วย
 `requireEnv([...])` สำหรับชื่อที่ต้องมีจริงตอน release
 
+### ไฟล์ `.env` ไหนถูกอ่าน และเมื่อไร
+
+ทุกคำสั่งอ่าน `.env` และ `.env.local` ที่ root ของโปรเจกต์ ส่วน build ที่โฮสต์เองอ่านจากไดเรกทอรีที่สั่งเปิดเซิร์ฟเวอร์
+`.env.local` ชนะ `.env` และตัวแปรที่ environment มีอยู่แล้วชนะทั้งสองไฟล์ ค่าที่แพลตฟอร์มตั้งไว้จึงไม่ถูกไฟล์เขียนทับ
+
+`ruvyxa build` ใส่ค่า `RUVYXA_PUBLIC_*` ลงใน bundle ของเบราว์เซอร์ ค่าอื่นถูกอ่านตอนเซิร์ฟเวอร์เริ่มทำงาน
+เมื่อเปลี่ยนค่าจึงต้อง restart ไม่ต้อง build ใหม่
+
+`ruvyxa build` เป็นตัวอ่าน `ruvyxa.config.ts` ส่วน `ruvyxa start` ใช้เฉพาะ host, port, runtime และ
+`outDir` จากไฟล์นี้ การเปลี่ยนค่าอื่นต้อง build ใหม่
+
 ### `cache.handler` — store ไหนเก็บเอกสารที่ revalidate แล้ว
 
 route แบบ ISR หรือ PPR render ครั้งเดียวแล้วถูกเสิร์ฟจาก store จนหมด window ปกติแล้ว platform เป็นคนตอบว่า store
@@ -350,22 +360,18 @@ build output ของตัวเอง
 อยู่หลังโดเมนเดียวมันไม่ถูก: แต่ละ instance revalidate แยกกัน แล้วผู้ชมได้สำเนาไหนก็แล้วแต่ load balancer เลือก
 มีแต่ตัวแอปที่รู้ว่าควรใช้ store ตัวไหนร่วมกัน ตรงนี้คือที่ที่มันบอก
 
-**`ruvyxa start` และ `ruvyxa preview` ใช้มัน ส่วน `ruvyxa dev` ไม่ใช้** deployed build จะ compile handler
-เข้าไปใน route registry ที่ wrapper ของทุก adapter import ส่วน `start` และ `preview`
-โหลดโมดูลเดียวกันนั้นเข้าไปใน render worker ของตัวเองแทน ดังนั้น `cache()`, `revalidateTag()`,
-`invalidateCache()` และเอกสาร ISR ที่เก็บไว้ ก็ไปถึง handler บนสองคำสั่งนี้ด้วย
+**เซิร์ฟเวอร์ที่ build แล้วทุกตัวใช้มัน ส่วน `ruvyxa dev` ไม่ใช้** build จะ compile handler เข้าไปใน route
+registry ดังนั้น `cache()`, `revalidateTag()`, `invalidateCache()` และเอกสาร ISR ที่เก็บไว้ไปถึง handler
+เสมอ ทั้งใต้ `ruvyxa start`, `ruvyxa preview` และใน deployment
 
 `ruvyxa dev` ถูกกันออกโดยตั้งใจ ทุก key ที่ shared store เก็บถูก namespace ด้วย build id แต่ development server
 ไม่มี build — มันจะเขียน key แบบไม่มี prefix ลง store ที่โปรเจกต์ตั้งไว้ ซึ่งส่วนใหญ่คือของ production หรือไม่ก็ต้องกุ
 identity ที่ไม่มีความหมายกับ deployment การอ่านและเขียน cache ของ production จาก working copy ไม่ใช่ feature
 เวอร์ชันย่อ ดังนั้น `dev` จะแจ้งตอนเริ่มทำงานว่ากำลังข้าม handler และใช้ cache ระดับ process ต่อไป
 
-มีข้อต่างจาก deployed build อยู่หนึ่งข้อที่ควรรู้ ในนั้น handler แทนที่ document store ของ platform ไปเลย
-แต่ที่นี่มันถูกถาม*ก่อน* และไดเรกทอรี `prerender` ของ build เองเป็น fallback เพราะบนโฮสต์นี้สองอย่างนี้ไม่ใช่สิ่งเดียวกัน:
-path ที่ store ของคุณไม่เคยเก็บ ยังตอบด้วยเอกสารที่ build นี้สร้างไว้ แทนที่จะ re-render หนึ่งครั้งต่อ instance กับ store
-ที่ยังว่าง ส่วนเอกสารที่ store บอกว่า `stale` จะถูกเสิร์ฟทันที และถ้าเป็น route แบบ ISR จะ refresh อยู่เบื้องหลัง
-response — stale-while-revalidate แบบเดียวกับ deployed build — แล้วเขียนเอกสารใหม่กลับผ่าน handler เพื่อให้ทุก
-instance เห็นตรงกัน string เปล่าจาก `read` ถือว่า stale บนทั้งสองโฮสต์
+handler แทนที่ document store ของ build ทั้งหมด: path ที่ store ของคุณไม่เคยเก็บจะถูก render แล้วเขียนลง store
+ส่วนเอกสารที่ store บอกว่า `stale` จะถูกเสิร์ฟทันที และถ้าเป็น route แบบ ISR จะ refresh อยู่เบื้องหลัง response
+แล้วเขียนเอกสารใหม่กลับผ่าน handler เพื่อให้ทุก instance เห็นตรงกัน string เปล่าจาก `read` ถือว่า stale
 
 ```ts
 // ruvyxa.config.ts

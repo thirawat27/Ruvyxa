@@ -1,18 +1,9 @@
 /**
  * Cross-site request policy — the single JavaScript implementation.
  *
- * Two places in this repository have to answer "is this request provably
- * same-origin?": the action endpoint in
- * `packages/ruvyxa/runtime/action-runtime.mjs` (via the generated
- * `runtime/origin-policy.mjs` copy) and the native server in
- * `crates/ruvyxa_dev_server/src/action_security.rs`. The first reads this
- * module. The Rust host cannot — it is a different language — so it is held to
- * the same behaviour by a shared case table instead:
- * `tests/fixtures/origin-policy-conformance.json` is replayed by both suites.
- *
- * The three used to hold three ports of these rules, kept in step by a comment
- * saying they mirrored each other. That is exactly the arrangement that let
- * `STATIC_CONTENT_TYPES` and `DEFAULT_SECURITY_HEADERS` drift.
+ * The action endpoint in `packages/ruvyxa/runtime/action-runtime.mjs` reads it
+ * through the generated `runtime/origin-policy.mjs` copy, and
+ * `tests/fixtures/origin-policy-conformance.json` states the cases.
  *
  * This module must stay dependency-free and free of Node and DOM APIs beyond
  * `Headers`. It is copied verbatim into serverless function bundles, where

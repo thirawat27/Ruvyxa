@@ -46,9 +46,9 @@ export async function register(): Promise<void> {
 
 เรียกเฉพาะ `register` ที่ export ออกมาเท่านั้น มันทำงาน:
 
-- ใน render worker ภายใต้ `ruvyxa dev` และ `ruvyxa start` หนึ่งครั้งต่อหนึ่ง worker process
-- ในทุก function instance หลัง deploy โดยเป็น top-level `await` ใน route registry ที่ถูก generate ก่อนที่
-  route module ใดจะถูกใช้
+- ใน render worker ภายใต้ `ruvyxa dev` หนึ่งครั้งต่อหนึ่ง worker process
+- ใน `ruvyxa start` และในทุก function instance หลัง deploy โดยเป็น top-level `await` ใน route registry
+  ที่ถูก generate ก่อนที่ route module ใดจะถูกใช้
 
 ตำแหน่งนี้คือสาระสำคัญ telemetry ต้องถูกติดตั้งใน process ที่ render จริง ๆ การรันมันใน CLI ที่สร้าง worker จะเป็นการ
 instrument ผิด process
@@ -94,7 +94,6 @@ warmup เพิ่มด้วย key ที่มี active build lock จะ�
 
 core cache ป้องกัน growth ไม่จำกัดที่ 1024 entry และคืน stale value ได้ขณะที่มี background refresh หนึ่งงาน stale
 producer error จะเก็บ stale data เมื่อมี; cold failure ยัง throw project worker ไม่ share module state
-realtime reconnect เป็น client-side และ serverless adapter ไม่ host native WebSocket realtime
 ข้อจำกัดเหล่านี้สำคัญเมื่อ scale เกิน process เดียว
 
 **ก่อนหน้า:** [Security](13-security.md) · **ถัดไป:**

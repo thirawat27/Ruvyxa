@@ -2,12 +2,10 @@
  * Route rules: the path-to-regexp dialect behind `headers()`, `redirects()`,
  * `rewrites()`, and `proxy.matcher` in `ruvyxa.config.ts`.
  *
- * Every JavaScript host evaluates these rules through this one module — the
- * deployed handler through the copy `packages/ruvyxa/scripts/sync-shared-runtime.mjs` writes
- * into `runtime/route-rules.mjs` — and the Axum host through
- * `crates/ruvyxa_middleware/src/route_rules.rs`. The two cannot share code, so
- * they share `tests/fixtures/route-rules-conformance.json`, which states the
- * semantics once and is replayed by both. Change the fixture first.
+ * Every host evaluates these rules through this one module, the deployed handler
+ * through the copy `packages/ruvyxa/scripts/sync-shared-runtime.mjs` writes into
+ * `runtime/route-rules.mjs`. `tests/fixtures/route-rules-conformance.json`
+ * states the semantics. Change the fixture first.
  *
  * Dependency-free on purpose: the copy ships inside serverless function
  * bundles, where no bare specifier resolves.
@@ -69,7 +67,7 @@ export interface RouteRuleSet {
   rewrites?: RewritePhases
 }
 
-/** Every rule list compiled, in the shape both hosts evaluate per request. */
+/** Every rule list compiled, in the shape the server evaluates per request. */
 export interface CompiledRouteRules {
   headers: readonly CompiledHeaderRule[]
   redirects: readonly CompiledRedirectRule[]
@@ -484,6 +482,20 @@ export function compileHeaderRules(rules: readonly HeaderRule[]): CompiledHeader
   })
 }
 
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
+
+/**
+ * A header value as it can go on the wire: every character outside printable
+ * ASCII percent-encoded as UTF-8, everything else as written.
+ *
+ * Parameters come from the decoded path, so `/บทความ` puts Thai text in the
+ * value. A `Headers` object refuses it by throwing, which failed the request;
+ * the Rust host dropped the header instead.
+ */
+function encodeHeaderValue(value: string): string {
+  return value.replace(/[^\t\x20-\x7E]+/g, encodeUriComponent)
+}
+
 /** Response headers every matching rule sets, later rules overriding earlier. */
 export function applyHeaderRules(
   rules: readonly CompiledHeaderRule[],
@@ -495,7 +507,10 @@ export function applyHeaderRules(
     if (params === null) continue
     for (const header of rule.headers) {
       const key = substitute(header.key, params)
-      result.set(key.toLowerCase(), [key, substitute(header.value, params)])
+      // A substituted name that is not a header name has no encoding to fall
+      // back on, so the header is left out.
+      if (!HEADER_NAME.test(key)) continue
+      result.set(key.toLowerCase(), [key, encodeHeaderValue(substitute(header.value, params))])
     }
   }
   return [...result.values()]

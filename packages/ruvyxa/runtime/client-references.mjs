@@ -418,9 +418,9 @@ export function clientManifest(references) {
  * may name either, so a bundle built from one list alone cannot answer half of
  * them.
  *
- * Lives here rather than beside either caller because both hosts build that
- * bundle and must agree on its contents: `worker-pool.mjs` for `ruvyxa dev`,
- * `start`, and the prerender pass, and `adapter-runner.mjs` for a deployment.
+ * Lives here rather than beside either caller because more than one builds
+ * that bundle and they must agree on its contents: `worker-pool.mjs` for the
+ * prerender pass and the route registry for the server.
  */
 export function mergeServerReferences(...lists) {
   const merged = new Map()

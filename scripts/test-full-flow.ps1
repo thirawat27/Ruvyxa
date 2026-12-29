@@ -45,7 +45,7 @@ $Ports = @{
     DevCsr   = 3998
     DevSsg   = 3999
     DevIsr   = 4000
-    DevCache = 4001
+    Bundles  = 4001
 }
 
 $script:Failures = @()
@@ -433,19 +433,11 @@ if ($SkipAdapters) {
     # `--adapter` picks the deploy shape without editing ruvyxa.config. Each
     # adapter declares the strategies it can deploy via `Adapter.supports`, and
     # RUV2202 names every route it cannot.
-    #
-    # The demo also enables native realtime, which only `ruvyxa start` serves:
-    # no build artifact holds a socket, so every adapter *reports* RUV2205 and
-    # none refuses the build for it. That report is what is asserted here,
-    # because a deployment that quietly ships a dead `/__ruvyxa/realtime` is the
-    # failure this fixture exists to catch. This matrix used to expect RUV3201
-    # from four of these six, and that code no longer exists anywhere in the
-    # workspace -- it was the refusal RUV2205 replaced.
     $adapterExpectations = @(
-        @{ Name = "node";    Supported = $true; Warns = "RUV2205" }
-        @{ Name = "bun";     Supported = $true; Warns = "RUV2205" }
-        @{ Name = "vercel";  Supported = $true; Warns = "RUV2205" }
-        @{ Name = "netlify"; Supported = $true; Warns = "RUV2205" }
+        @{ Name = "node";    Supported = $true }
+        @{ Name = "bun";     Supported = $true }
+        @{ Name = "vercel";  Supported = $true }
+        @{ Name = "netlify"; Supported = $true }
         @{
             Name        = "cloudflare"
             Supported   = $false
@@ -483,10 +475,8 @@ if ($SkipAdapters) {
         if ($expectation.Supported) {
             if ($exit -ne 0) {
                 Write-Fail "$label exit $exit`n$output"
-            } elseif ($flat -notmatch $expectation.Warns) {
-                Write-Fail "$label expected the $($expectation.Warns) realtime deployment report`n$output"
             } else {
-                Write-Ok "$label -> built and reported $($expectation.Warns)"
+                Write-Ok "$label -> built"
             }
         } elseif ($exit -eq 0) {
             Write-Fail "$label unexpectedly succeeded; RUV2202 should reject $($expectation.Unsupported -join ', ')"
@@ -604,67 +594,36 @@ try {
 }
 
 # ==============================================================================
-#  7. CLIENT MANIFEST CACHE INVALIDATION
+#  7. CLIENT BUNDLES AFTER A REBUILD
 # ==============================================================================
-Write-Section "CLIENT MANIFEST CACHE"
+Write-Section "CLIENT BUNDLES AFTER A REBUILD"
 
-# The SSR path caches the parsed client manifest. Because a rebuild usually only
-# changes the content hash inside each bundle URL, the rewritten manifest can be
-# byte-for-byte the same length as the previous one -- so the cache must key on
-# content, not on (mtime, length). Serving a stale bundle URL here means the
-# browser 404s on hydration.
-#
-# Two constraints shape this probe:
-#   * It must use an SSR route. SSG/ISR/PPR routes are answered from the
-#     pre-rendered HTML on disk and never consult the client manifest at request
-#     time, so rewriting the manifest could not change their output.
-#   * The two requests must use *different* URLs. The production render cache
-#     stores whole documents keyed by URL with an effectively infinite TTL, so
-#     re-requesting the same path replays the cached HTML and the manifest is
-#     never re-read -- the check would report a stale bundle no matter what.
-#   * It must perturb `client-report.json`, not `client/route-manifest.json`.
-#     Those are two files with two readers: the browser router fetches the lean
-#     published table, while the SSR document takes its script `src` from the
-#     build report through `prebuilt_client_assets`, which is the only reader
-#     the cache under test sits in front of. Rewriting the published table
-#     changed a file this code path never opens, so the served document kept the
-#     original bundle URL and the probe reported a stale cache on every run.
-$ClientBuildReportPath = Join-Path $OutDir "client-report.json"
-$CacheProbeBefore = "/catchall/manifest-cache-probe-a"
-$CacheProbeAfter  = "/catchall/manifest-cache-probe-b"
-$cacheServer = Start-RuvyxaServer -Mode "start" -Port $Ports.DevCache
+# A page names its bundles by content hash, and the server reads those names from
+# the build it was started with. A page that names a bundle the build does not
+# hold answers 200 and then never hydrates, so every script is fetched.
+$BundleProbe = "/catchall/bundle-probe"
+Test-Cli -Description "rebuild before start" -Arguments @("build")
+$bundleServer = Start-RuvyxaServer -Mode "start" -Port $Ports.Bundles
 try {
-    $originalManifest = Get-Content -LiteralPath $ClientBuildReportPath -Raw
-    $before = Invoke-App -Port $Ports.DevCache -Path $CacheProbeBefore
-    $beforeSrc = ([regex]::Match($before.Content, 'src="(/__ruvyxa/client/[^"]+)"')).Groups[1].Value
-
-    if (-not $beforeSrc) {
-        Write-Warn "manifest cache: no client bundle referenced on $CacheProbeBefore (skipping)"
+    $page = Invoke-App -Port $Ports.Bundles -Path $BundleProbe
+    $sources = @([regex]::Matches($page.Content, '(?:src|href)="(/__ruvyxa/client/[^"]+)"') |
+        ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+    if ($sources.Count -eq 0) {
+        Write-Fail "client bundles: $BundleProbe names no client bundle"
     } else {
-        # Rewrite one bundle URL to an equal-length replacement, mimicking a
-        # rebuild that only changed a content hash.
-        $rewrittenSrc = $beforeSrc -replace '[0-9a-f](?=\.(js|mjs)$)', 'z'
-        if ($rewrittenSrc -eq $beforeSrc) {
-            Write-Warn "manifest cache: bundle URL has no hash suffix to perturb (skipping)"
+        $missing = @($sources | Where-Object {
+            (Invoke-App -Port $Ports.Bundles -Path $_).StatusCode -ne 200
+        })
+        if ($missing.Count -eq 0) {
+            Write-Ok "client bundles: all $($sources.Count) named by a rebuilt page are served"
         } else {
-            try {
-                Set-Content -LiteralPath $ClientBuildReportPath `
-                    -Value $originalManifest.Replace($beforeSrc, $rewrittenSrc) -Force -NoNewline
-                $after = Invoke-App -Port $Ports.DevCache -Path $CacheProbeAfter
-                if ($after.Content -match [regex]::Escape($rewrittenSrc)) {
-                    Write-Ok "manifest cache: same-length rewrite invalidates the cached parse"
-                } else {
-                    Write-Fail "manifest cache: served stale bundle URL after a same-length rewrite"
-                }
-            } finally {
-                Set-Content -LiteralPath $ClientBuildReportPath -Value $originalManifest -Force -NoNewline
-            }
+            Write-Fail "client bundles: not served: $($missing -join ', ')"
         }
     }
 } catch {
-    Write-Fail "manifest cache: $_"
+    Write-Fail "client bundles: $_"
 } finally {
-    Stop-RuvyxaServer $cacheServer
+    Stop-RuvyxaServer $bundleServer
 }
 
 # ==============================================================================

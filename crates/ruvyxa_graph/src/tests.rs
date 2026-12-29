@@ -2704,12 +2704,9 @@ fn a_private_env_variable_read_several_times_is_reported_once() {
 
 /// The synthesised `"app/layout"` resolves a `.jsx` root layout.
 ///
-/// `render_root_not_found` in `crates/ruvyxa_dev_server/src/render_pipeline.rs`
-/// builds its own `RouteEntry` for the 404 boundary and puts the string
-/// `"app/layout"` in its chain — an id with no extension, because a chain entry
-/// never carries one. Nothing tested that the probe behind it offers `.jsx`, and
-/// the failure would have been quiet: the chain names a layout nothing can load,
-/// its imports are never staged, and the route silently falls back to SSR.
+/// A chain entry never carries an extension, so an id such as `"app/layout"`
+/// has to be probed for each one. A layout that is not found is quiet: nothing
+/// loads it and its imports are never staged.
 ///
 /// Both spellings, and both shapes of the id, because the resolver offers the
 /// project-root candidate and the app-relative one in that order and either

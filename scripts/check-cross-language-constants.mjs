@@ -109,30 +109,6 @@ export const REGISTRY = [
     why: 'A structured table, and one that has drifted before.',
   },
   {
-    name: 'HEARTBEAT_MIN_MS',
-    kind: 'fixture',
-    held: 'tests/fixtures/framework-endpoint-conformance.json',
-    why: 'The socket heartbeat window, validated at config time by the renderer and again by the Axum host, which is the process a bad value reaches. The path half of that rule already had this fixture; the numbers beside it were bare literals in the Rust half, so nothing could compare them — a split is a value the renderer accepts and the server then refuses at startup naming a range the renderer just allowed.',
-  },
-  {
-    name: 'HEARTBEAT_MAX_MS',
-    kind: 'fixture',
-    held: 'tests/fixtures/framework-endpoint-conformance.json',
-    why: 'The other end of the heartbeat window. Same two validators, same fixture.',
-  },
-  {
-    name: 'REALTIME_CAPACITY_MIN',
-    kind: 'fixture',
-    held: 'tests/fixtures/framework-endpoint-conformance.json',
-    why: 'The realtime broadcast capacity range, validated twice for the reason the heartbeat window is. The Axum host also builds the channel from it, so a value it accepts and the renderer refuses is a capacity no project can ever reach.',
-  },
-  {
-    name: 'REALTIME_CAPACITY_MAX',
-    kind: 'fixture',
-    held: 'tests/fixtures/framework-endpoint-conformance.json',
-    why: 'The other end of the capacity range. Same two validators, same fixture.',
-  },
-  {
     name: 'DEPLOY_MANIFEST_KEY',
     kind: 'sameValue',
     why: 'The route-manifest key the build writes the deploy manifest under and the adapter runner reads it back from. A split reads nothing and reports no error.',
@@ -158,17 +134,6 @@ export const REGISTRY = [
     name: 'HELPER_RUNTIME_PREFIX',
     kind: 'sameValue',
     why: 'The specifier prefix both resolvers recognise as an oxc helper import. Teaching one and not the other is the two-module-graphs trap in its cheapest form.',
-  },
-  {
-    name: 'IMMUTABLE_CACHE_CONTROL',
-    kind: 'sameValue',
-    why: 'How long a hashed client bundle may be reused. `ruvyxa start` sends it and the emitted standalone server sends it for the same file, so a project that disagreed would ship one lifetime in development and another in production.',
-  },
-  {
-    name: 'INSTRUMENTATION_FILES',
-    kind: 'fixture',
-    held: 'tests/fixtures/instrumentation-files-conformance.json',
-    why: 'A list, replayed by both.',
   },
   {
     name: 'ISR_EXPIRE_SECONDS',
@@ -199,15 +164,15 @@ export const REGISTRY = [
     why: "Node's own ceiling on a timer delay (2^31-1), not a Ruvyxa policy — but both halves schedule against it, and a host that clamped differently would silently fire immediately.",
   },
   {
-    name: 'MAX_TRACKED_RATE_LIMIT_KEYS',
-    kind: 'sameValue',
-    why: 'The bound that keeps a rate limiter from being the memory-exhaustion vector it exists to prevent. A split gives one host a different resistance from the other under the same configuration.',
-  },
-  {
     name: 'MDX_COMPONENT_EXTENSIONS',
     kind: 'fixture',
     held: 'tests/fixtures/mdx-components-conformance.json',
     why: 'A list, replayed by both.',
+  },
+  {
+    name: 'MESSAGE_PREFIX',
+    kind: 'sameValue',
+    why: 'What marks a line of the development server’s stdout as a message to `ruvyxa dev` rather than something the project printed. A split leaves the host waiting for a ready line it will never recognise.',
   },
   {
     name: 'MODULE_KIND_EXTENSIONS',
@@ -221,11 +186,6 @@ export const REGISTRY = [
     why: 'The file the prerenderer writes the 404 document to and the adapter runner looks for. A split serves no 404 page at all.',
   },
   {
-    name: 'PUBLIC_ASSET_CACHE_CONTROL',
-    kind: 'sameValue',
-    why: 'The same fact for an unhashed `public/` asset. Both hosts also restate it on the 304 that answers its revalidation, so the value is read three times and must be one.',
-  },
-  {
     name: 'ROUTE_SLOT_PRELUDE',
     kind: 'fixture',
     held: 'tests/fixtures/entry-composition-conformance.json',
@@ -237,33 +197,9 @@ export const REGISTRY = [
     why: 'The element the document writer puts the inline Flight payload in and the client runtime reads it out of. A split hydrates from nothing.',
   },
   {
-    name: 'RSC_REQUEST_HEADER',
-    kind: 'fixture',
-    held: 'tests/fixtures/framework-endpoint-conformance.json',
-    why: 'Part of the endpoint conformance table both hosts replay.',
-  },
-  {
-    name: 'SEGMENT',
-    kind: 'fixture',
-    held: 'tests/fixtures/route-rules-conformance.json',
-    why: 'The character class one `:name` captures, in both path-to-regexp compilers. A split would make `/blog/:slug` match a different set of paths on the native host than in a deployed build, which the conformance table names case by case.',
-  },
-  {
     name: 'TOKEN',
     kind: 'unrelated',
     why: 'Two local scratch names. `tests.rs` holds the literal a source-map fixture plants in generated code so the test can find its position; `route-rules.ts` holds the regex that finds `:name` in a rewrite destination. Nothing is meant to agree.',
-  },
-  {
-    name: 'SERVER_ACTION_HEADER',
-    kind: 'fixture',
-    held: 'tests/fixtures/framework-endpoint-conformance.json',
-    why: 'Part of the endpoint conformance table both hosts replay.',
-  },
-  {
-    name: 'STATIC_ASSET_EXTENSIONS',
-    kind: 'fixture',
-    held: 'tests/fixtures/static-asset-conformance.json',
-    why: 'A list, replayed by both.',
   },
   {
     name: 'STATIC_PARAMS_EXPORTS',

@@ -44,8 +44,8 @@ secret storage, upstream network controls, and infrastructure policy remain your
   validation.
 - Authorize every data read/write in the handler; `ActionContext.user` is optional and does not
   itself authenticate a caller.
-- Store `RUVYXA_AUTH_SECRET`, OAuth secrets, and database credentials outside source control. Never
-  use `RUVYXA_PUBLIC_` for them.
+- Store `SESSION_SECRET`, OAuth secrets, and database credentials outside source control. Never use
+  `RUVYXA_PUBLIC_` for them.
 - Define CORS origins/methods/headers explicitly when using `middleware.builtin.cors`; do not enable
   credentialed cross-origin access without a reviewed origin list. None of the three defaults to a
   value — an unset `methods` or `headers` sends no `Access-Control-Allow-Methods` or

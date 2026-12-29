@@ -6,10 +6,6 @@ import { workspacePackageDirs } from './workspace-packages.mjs'
 const orderedPackages = [
   '@ruvyxa/core',
   '@ruvyxa/react',
-  '@ruvyxa/auth',
-  '@ruvyxa/database',
-  '@ruvyxa/realtime',
-  '@ruvyxa/testing',
   '@ruvyxa/adapter-aws',
   '@ruvyxa/adapter-bun',
   '@ruvyxa/adapter-cloudflare',

@@ -18,7 +18,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
-use ruvyxa_dev_server::image_codec::{
+use ruvyxa_image::codec::{
     Pixels, WebpSettings, decode_within_pixel_budget, encode_webp, header_dimensions, scaled_height,
 };
 
@@ -720,16 +720,13 @@ fn relative_url(root: &Path, path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ruvyxa_dev_server::image_decode;
+    use ruvyxa_image::decode as image_decode;
 
     /// The project default is what an absent `q` resolves to on every host.
     ///
-    /// `image.quality` decides the native host's `default_quality`
-    /// (`runtime_config.rs`) and is published as `runtime.image.quality` for the
-    /// deployed handler to read, so this one number reaches three
-    /// implementations. `tests/fixtures/dynamic-image-conformance.json` holds
-    /// them together; the other two replays are in
-    /// `crates/ruvyxa_dev_server/src/dynamic_image.rs` and
+    /// `image.quality` is published as `runtime.image.quality` for the server
+    /// to read. `tests/fixtures/dynamic-image-conformance.json` holds the two
+    /// together; the other replay is in
     /// `tests/packages/ruvyxa/serverless-shared-tables.test.mjs`.
     ///
     /// Without this, a change here would leave the two fallbacks answering the

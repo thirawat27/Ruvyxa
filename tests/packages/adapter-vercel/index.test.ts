@@ -14,7 +14,13 @@ import {
 import { nonPublishableStrategies } from '../../../packages/@ruvyxa/core/dist/deploy-manifest.js'
 import type { BuildContext } from '../../../packages/@ruvyxa/core/dist/index.js'
 import { vercel } from '../../../packages/@ruvyxa/adapter-vercel/dist/index.js'
-import { deployFunction, echoManifest, nodeRequest, nodeResponse } from '../../deployed-function.ts'
+import {
+  deployFunction,
+  echoManifest,
+  invalidatingRouteModules,
+  nodeRequest,
+  nodeResponse,
+} from '../../deployed-function.ts'
 
 const workspaceRoot = repoRoot
 
@@ -250,6 +256,32 @@ describe('vercel', () => {
 
     assert.throws(() => vercel({ regions: [] }), /RUV2001/)
     assert.throws(() => vercel({ regions: [''] }), /RUV2001/)
+  })
+
+  it('tells cache.handler about an invalidation', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'ruvyxa-vercel-edge-invalidate-'))
+    try {
+      const output = await vercel({ edge: true, projectOutput: false }).build({
+        root,
+        outDir: '.ruvyxa',
+      })
+      const artifact = output.artifacts?.find((item) => item.kind === 'function')
+      const bundle = await deployFunction(root, {
+        handlerSource: String(artifact && 'handlerSource' in artifact && artifact.handlerSource),
+        manifest: echoManifest(),
+        routeModules: invalidatingRouteModules(),
+      })
+      const ctx = { waitUntil() {} }
+      const request = () => new Request('https://example.test/api/echo', { method: 'POST' })
+      const handle = bundle.default as (request: Request, ctx: unknown) => Promise<Response>
+      const answer = () => handle(request(), ctx)
+      assert.equal((await answer()).status, 200)
+      // The second answer lists what the first request had told the store by
+      // the time it was answered.
+      assert.deepEqual(await (await answer()).json(), ['tag posts', 'delete 1'])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('emits a Web-standard Edge Function with validated runtime policy', async () => {

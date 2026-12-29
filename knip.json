@@ -23,7 +23,7 @@
     "oxc-transform",
     "react-server-dom-webpack"
   ],
-  "ignoreBinaries": ["pwsh", "readelf"],
+  "ignoreBinaries": ["pwsh", "readelf", "rustc"],
   "tags": ["-@public"],
   "exclude": ["duplicates", "optionalPeerDependencies"]
 }

@@ -19,8 +19,6 @@ export type {
   OnDemandImageConfig,
   PageProps,
   ProxyConfig,
-  RealtimeConfig,
-  CollabConfig,
   ProxyResult,
   RateLimitConfig,
   RenderConfig,

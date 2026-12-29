@@ -56,17 +56,12 @@ const settings: RuvyxaConfig = {
     traces: true,
   },
 
-  middleware: {
-    workers: 2,
-  },
   image: {
     optimize: true,
     quality: 82,
     lossless: false,
     workers: 2,
   },
-
-  realtime: true,
 
   // Response headers by path, evaluated natively on every host. One header per
   // render strategy labels which branch of the server answered.

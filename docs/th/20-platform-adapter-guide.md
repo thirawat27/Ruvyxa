@@ -36,22 +36,18 @@ CLI ตรวจ Vercel, Netlify, Cloudflare, Railway, Render และ AWS จ�
 | Adapter    | Target     | Runtime | Route ที่รองรับ                 | On-demand image |
 | ---------- | ---------- | ------- | ---------------------------- | --------------- |
 | AWS        | serverless | node    | SSR, SSG, CSR, ISR, PPR, API | ไม่ได้            |
-| Bun        | node       | bun     | SSR, SSG, CSR, ISR, PPR, API | ไม่ได้            |
+| Bun        | node       | bun     | SSR, SSG, CSR, ISR, PPR, API | ได้              |
 | Cloudflare | edge       | edge    | SSR, SSG, CSR, API           | ได้              |
-| Deno       | node       | deno    | SSR, SSG, CSR, ISR, PPR, API | ไม่ได้            |
+| Deno       | node       | deno    | SSR, SSG, CSR, ISR, PPR, API | ได้              |
 | Firebase   | serverless | node    | SSR, SSG, CSR, ISR, PPR, API | ไม่ได้            |
 | Netlify    | serverless | node    | SSR, SSG, CSR, ISR, PPR, API | ไม่ได้            |
-| Node       | node       | node    | SSR, SSG, CSR, ISR, PPR, API | ไม่ได้            |
-| Railway    | node       | node    | SSR, SSG, CSR, ISR, PPR, API | ไม่ได้            |
-| Render     | node       | node    | SSR, SSG, CSR, ISR, PPR, API | ไม่ได้            |
+| Node       | node       | node    | SSR, SSG, CSR, ISR, PPR, API | ได้              |
+| Railway    | node       | node    | SSR, SSG, CSR, ISR, PPR, API | ได้              |
+| Render     | node       | node    | SSR, SSG, CSR, ISR, PPR, API | ได้              |
 | Static     | static     | static  | SSG, CSR                     | ไม่ได้            |
 | Vercel     | serverless | node    | SSR, SSG, CSR, ISR, PPR, API | ได้              |
 
 <!-- adapter-matrix:end -->
-
-native realtime ต้องใช้ long-lived Node/Bun output มันใช้ได้กับ Node, Bun, Railway และ Render แต่ปฏิเสธ
-Deno, AWS, Cloudflare, Firebase, Netlify, static และ Vercel ดู
-[การเชื่อมต่อ](09-integrations-auth-data-and-realtime.md)
 
 ## Node, Bun, and Deno: copy a standalone app
 
@@ -109,7 +105,7 @@ cache ได้นานเท่าไร, range ขอ byte ช่วงไห
 ซึ่งไม่ปิด idle connection เลยและไม่ตัด streamed response ที่ยาว
 
 **Deadline** render ที่ไม่มีวันเสร็จจะถูกเลิกรอหลัง `RUVYXA_RENDER_TIMEOUT` มิลลิวินาที ค่าปริยาย 30000 — เท่ากับ
-window ที่ `ruvyxa start` ให้ worker round-trip หนึ่งครั้ง โปรเจกต์เดียวกันจึงถูกจำกัดแบบเดียวกันทั้งตอนพัฒนาและตอน
+window ที่ `ruvyxa dev` ให้ worker round-trip หนึ่งครั้ง โปรเจกต์เดียวกันจึงถูกจำกัดแบบเดียวกันทั้งตอนพัฒนาและตอน
 build ของตัวเอง คำตอบคือ `503` พร้อม `Retry-After` เพราะ render ไม่ได้ล้มเหลว เซิร์ฟเวอร์แค่เลิกรอ
 และผู้เรียกที่ลองใหม่อาจได้รับบริการ สิ่งที่ถูกจำกัดคือการรอ response เท่านั้น ไม่ใช่ body ที่ตามมา — streamed document และ
 server-sent-event stream จึงทำงานได้นานเท่าที่ต้องการเมื่อ header ออกไปแล้ว ตั้ง `RUVYXA_RENDER_TIMEOUT=0`
@@ -129,10 +125,9 @@ kill โดยไม่มีอะไรใน log บน Node connection ท�
 process ยังให้บริการ และตอบ `503` พร้อม `{"status":"draining"}` กับ `Retry-After` เมื่อได้รับสัญญาณ shutdown
 แล้ว — orchestrator จึงหยุดส่งทราฟฟิกไปยัง process ที่เริ่มปิดตัวแล้ว แทนที่จะส่งงานที่มันกำลังจะปฏิเสธ `HEAD` ตอบ status
 เดียวกัน endpoint นี้ถูกเสิร์ฟก่อน routing และก่อน admission เพราะ probe ที่ต้องเข้าคิวรอ render ที่มันมีหน้าที่รายงาน
-จะบอกว่า "ไม่แข็งแรง" ทั้งที่เซิร์ฟเวอร์แค่ยุ่ง แล้ว orchestrator จะรีสตาร์ตสิ่งที่ยังทำงานได้อยู่ `ruvyxa start` ตอบ path
-เดียวกันแบบเดียวกัน ทั้งสอง host ถูกยึดไว้ด้วย `tests/fixtures/framework-endpoint-conformance.json` ส่วน
-deployment แบบ serverless ไม่มี path นี้ เพราะ liveness ของ function เป็นเรื่องของ platform ที่เรียกมัน body
-มีแค่ status กับชื่อ runtime ไม่มีอย่างอื่น เพราะนี่คือ path สาธารณะบนเซิร์ฟเวอร์ที่ deploy แล้ว
+จะบอกว่า "ไม่แข็งแรง" ทั้งที่เซิร์ฟเวอร์แค่ยุ่ง แล้ว orchestrator จะรีสตาร์ตสิ่งที่ยังทำงานได้อยู่ `ruvyxa dev` ตอบ path
+เดียวกันแบบเดียวกัน ส่วน deployment แบบ serverless ไม่มี path นี้ เพราะ liveness ของ function เป็นเรื่องของ
+platform ที่เรียกมัน body มีแค่ status กับชื่อ runtime ไม่มีอย่างอื่น เพราะนี่คือ path สาธารณะบนเซิร์ฟเวอร์ที่ deploy แล้ว
 และจำนวนงานที่ค้างอยู่กับความลึกของคิวคือ load oracle สำหรับใครก็ตามที่ยอมถามบ่อยพอ
 
 **Draining** คำตอบนั้นจะมีค่าก็ต่อเมื่อยังมีใครไปถึงมันได้ สัญญาณ shutdown จึงไม่ปิด socket ทันที process ยัง listen
@@ -158,30 +153,28 @@ serverless adapter ถูกปล่อยไว้ในรูปแบบข�
 ถ้าไม่ตั้ง path จะตอบ `404` ไม่ใช่ `401` เพราะ deployment ที่ไม่เคยเปิด metrics ไม่ควรประกาศว่ามี endpoint นี้อยู่
 เมื่อตั้งแล้ว scrape ต้องส่ง `Authorization: Bearer <token>` โดย token ถูกเปรียบเทียบแบบ constant time
 เวลาที่ใช้ปฏิเสธจึงไม่บอกว่าเดา prefix ถูกไปกี่ตัว ตัวเลขชุดนี้คือสิ่งที่ `/__ruvyxa/health` จงใจไม่บอก จึงอยู่หลัง token
-แทนที่จะอยู่ข้าง probe สาธารณะ มีเฉพาะ standalone: `ruvyxa start` รับและปฏิเสธงานด้วยกติกาเดียวกัน แต่ไม่ได้ให้บริการ
-endpoint นี้
+แทนที่จะอยู่ข้าง probe สาธารณะ `ruvyxa start` รันเซิร์ฟเวอร์ตัวเดียวกันจึงตอบที่นี่ด้วย
 
 **Capacity** render ที่เกินกำลังเครื่องจะถูกปฏิเสธแทนที่จะเริ่มทำ `RUVYXA_MAX_CONCURRENCY` คือจำนวนที่รันพร้อมกัน —
 ค่าปริยายคือส่วนแบ่ง core ของ container จำกัดไว้ระหว่างสองถึงแปด เพราะ render ใช้ CPU เป็นหลัก
 การรับเกินกว่านั้นมีแต่ทำให้ตัวที่กำลังทำอยู่ช้าลง — ส่วน `RUVYXA_MAX_QUEUE` คือจำนวนที่รอได้ ค่าปริยายสี่ตัวต่อหนึ่งช่อง
 เกินจากนั้นผู้เรียกจะได้ `503` พร้อม `Retry-After` แทนที่จะถูกพักไว้บนหน่วยความจำที่ process นี้ต้องแบก ถ้าไม่จำกัด
 ทราฟฟิกที่พุ่งเกินกำลังเครื่องจะกลายเป็น heap ที่ถือ render ทุกตัวไว้พร้อมกัน และความล้มเหลวไม่ใช่เซิร์ฟเวอร์ช้า แต่เป็น
-out-of-memory kill ที่ลาก request ที่เกือบเสร็จแล้วลงไปด้วย `ruvyxa start` อ่าน variable
-สองตัวเดียวกันและปฏิเสธด้วยกติกาเดียวกัน โปรเจกต์เดียวกันจึงปฏิเสธงานเหมือนกันทั้งใต้ `ruvyxa start` และใต้ build
-ของตัวเอง ส่วน `ruvyxa dev` ปิดไว้เป็นค่าปริยาย เพราะนักพัฒนาคนเดียวกับเบราว์เซอร์หนึ่งตัวไม่ใช่เหตุการณ์โหลด
+out-of-memory kill ที่ลาก request ที่เกือบเสร็จแล้วลงไปด้วย `ruvyxa dev` อ่าน variable
+สองตัวเดียวกันแต่ปิดไว้เป็นค่าปริยาย เพราะนักพัฒนาคนเดียวกับเบราว์เซอร์หนึ่งตัวไม่ใช่เหตุการณ์โหลด
 
 ช่องจะถูกถือไว้จนกว่า **response** จะเกิดขึ้น ไม่ใช่จนกว่า body จะจบ streamed document และ server-sent-event
-stream จึงกินช่องแค่ระดับมิลลิวินาที ไม่ใช่ตลอดอายุของมัน — stream พร้อมกันร้อยตัวบนค่าปริยายถูกเสิร์ฟครบ ส่วนไฟล์ static
-ไม่เข้าสู่ admission เลย หน้าเว็บที่กำลังพังจึงไม่ลาก stylesheet ของตัวเองลงไปด้วย ตั้ง `RUVYXA_MAX_CONCURRENCY=0`
-เพื่อปิด admission สำหรับ deployment ที่มีอย่างอื่นด้านหน้าทำหน้าที่นี้อยู่แล้ว
+stream จึงกินช่องแค่ระดับมิลลิวินาที ไม่ใช่ตลอดอายุของมัน — stream พร้อมกันร้อยตัวบนค่าปริยายถูกเสิร์ฟครบ เฉพาะ คำขอที่ต้อง
+render หรือเรียก API handler เท่านั้นที่ใช้ช่อง หน้าที่เก็บไว้แล้ว ไฟล์ที่เผยแพร่ และรูปที่ย่อ จะถูกตอบเสมอไม่ว่ามี render
+ทำงานอยู่กี่ตัว ตั้ง `RUVYXA_MAX_CONCURRENCY=0` เพื่อปิด admission สำหรับ deployment ที่มีอย่างอื่นด้านหน้าทำหน้าที่นี้อยู่แล้ว
 
 **Compression** ทั้งสามตัวบีบอัด response ที่เป็น text — document, JSON, JavaScript, CSS, SVG — ด้วย gzip เมื่อ
 client รับได้ และประกาศ `Vary: Accept-Encoding` บนทุก response ที่บีบอัดได้ เพื่อให้ shared cache แยก key ได้ถูก
 ประเภทที่บีบอัดมาแล้ว (รูป วิดีโอ ฟอนต์) ถูกปล่อยไว้เหมือนเดิม เช่นเดียวกับ byte range ซึ่ง offset ของมันอ้างถึง byte
 ที่ยังไม่ถูก encode ตั้ง `RUVYXA_COMPRESSION=0` เมื่อมี proxy หรือ CDN ด้านหน้าบีบอัดอยู่แล้ว การบีบอัดซ้ำเปลืองแต่ CPU
-ของเครื่องที่เล็กกว่า การเจรจา encoding ถือว่า `q=0` คือการปฏิเสธ ตรงกับ `ruvyxa start` ส่วน brotli
-ตั้งใจไม่รองรับที่นี่ เพราะไม่มี format ของ `CompressionStream` การรองรับจะทำให้ runtime ตัวหนึ่งบีบอัดได้ดีกว่าอีกสองตัว
-สำหรับ build เดียวกัน
+ของเครื่องที่เล็กกว่า การเจรจา encoding ถือว่า `q=0` คือการปฏิเสธ ตรงกับ `ruvyxa dev` ส่วน brotli ตั้งใจไม่รองรับที่นี่
+เพราะไม่มี format ของ `CompressionStream` การรองรับจะทำให้ runtime ตัวหนึ่งบีบอัดได้ดีกว่าอีกสองตัว สำหรับ build
+เดียวกัน
 
 ## Static hosting: publish เฉพาะ static output
 

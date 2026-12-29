@@ -17,14 +17,14 @@ import path from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { decodeFlight } from '../dist/router.js'
+import { decodeFlight } from '../dist/flight-decoder.js'
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../../..', import.meta.url)))
 const contract = JSON.parse(
   readFileSync(path.join(repoRoot, 'tests/fixtures/flight-conformance.json'), 'utf8'),
 )
 const routerSource = readFileSync(
-  path.join(repoRoot, 'packages/@ruvyxa/react/src/router.ts'),
+  path.join(repoRoot, 'packages/@ruvyxa/react/src/flight-decoder.ts'),
   'utf8',
 )
 

@@ -12,6 +12,10 @@
   required.
 </p>
 
+> **Experimental in 2.0.** Every release builds this output and runs it locally the way Railway
+> would. Version 2.0 has not been deployed to Railway itself yet. Try a preview deployment first,
+> and [report what differs](https://github.com/thirawat27/Ruvyxa/issues).
+
 <p align="center">
   <a href="https://www.npmjs.com/package/@ruvyxa/adapter-railway"><img src="https://img.shields.io/npm/v/@ruvyxa/adapter-railway?style=flat-square" alt="npm version" /></a>
   <a href="https://www.npmjs.com/package/@ruvyxa/adapter-railway"><img src="https://img.shields.io/node/v/@ruvyxa/adapter-railway?style=flat-square&label=node" alt="Supported Node version" /></a>
@@ -29,7 +33,7 @@ export default config({ adapter: railway() })
 
 The build emits a standalone server at `.ruvyxa/deploy/railway/server/index.mjs` and a safe
 `railway.json`. Existing project configuration is never overwritten. The server honors Railway's
-`PORT` and supports SSR, SSG, CSR, ISR, PPR, API routes, and native realtime.
+`PORT` and supports SSR, SSG, CSR, ISR, PPR, and API routes.
 
 ## Client identity behind a proxy
 

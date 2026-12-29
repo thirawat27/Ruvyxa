@@ -7,30 +7,18 @@ use std::process::Command;
 use ruvyxa_diagnostics::{Diagnostic, Result, RuvyxaError};
 use tokio::net::TcpListener;
 
-use crate::ServerConfig;
 use crate::cli_output::{accent, dim, warn_text};
+use crate::{ServerConfig, resolve_bind_address};
 
 /// Highest port offset tried past the requested port before giving up.
 pub(crate) const PORT_FALLBACK_SCAN_LIMIT: u16 = 100;
 
-/// The furthest port past the requested one this server may move to.
-///
-/// Scanning forward is a convenience for a developer reading the terminal, and
-/// `config.watch` is what separates that reader from a production process: it
-/// is set by `ServerConfig::dev` and cleared by `ServerConfig::production`,
-/// which `ruvyxa start` and `ruvyxa preview` both use. A container routes to
-/// the port it was configured with, so a `ruvyxa start` that quietly took the
-/// next one is healthy-looking and unreachable — the health check fails, the
-/// supervisor restarts it, and the real cause (usually the previous instance
-/// still holding the port) is reported only as a line on stdout. The other
-/// self-hosted host, the generated standalone server, has always read `PORT`
-/// and let `EADDRINUSE` surface as a crash the supervisor can act on.
-pub(crate) fn port_fallback_scan_limit(config: &ServerConfig) -> u16 {
-    if config.watch {
-        PORT_FALLBACK_SCAN_LIMIT
-    } else {
-        0
-    }
+/// Fail with `RUV1201`, naming the owner, when a production server could not
+/// take `port` on every address `host` answers to.
+pub async fn ensure_port_is_free(host: &str, port: u16) -> Result<()> {
+    let config = ServerConfig::dev(".", host, port);
+    bind_listeners(&config, resolve_bind_address(&config)?, 0).await?;
+    Ok(())
 }
 
 /// Bind every address the configured host answers to, on one shared port.
@@ -48,14 +36,19 @@ pub(crate) fn port_fallback_scan_limit(config: &ServerConfig) -> u16 {
 /// reaches; that is how two projects "shared" port 3000 without either
 /// reporting a conflict. Holding the whole set leaves no window between
 /// checking and binding.
+///
+/// `scan_limit` is how far past the requested port this may move. A developer
+/// reads the new address in the terminal; a container is routed to the port it
+/// was given, so a production server passes `0` and fails instead.
 pub(crate) async fn bind_listeners(
     config: &ServerConfig,
     address: SocketAddr,
+    scan_limit: u16,
 ) -> Result<(Vec<TcpListener>, SocketAddr)> {
     let mut first_addr_in_use = None;
     let targets = bind_addresses(&config.host, address.ip());
 
-    for offset in 0..=port_fallback_scan_limit(config) {
+    for offset in 0..=scan_limit {
         let Some(port) = address.port().checked_add(offset) else {
             break;
         };
@@ -90,7 +83,7 @@ pub(crate) async fn bind_listeners(
 
     let error =
         first_addr_in_use.unwrap_or_else(|| std::io::Error::from(ErrorKind::AddrNotAvailable));
-    Err(port_conflict_diagnostic(config, address, &error).into())
+    Err(port_conflict_diagnostic(config, address, &error, scan_limit).into())
 }
 
 /// Why one port could not be taken across the whole address set.
@@ -215,11 +208,11 @@ pub(crate) fn port_conflict_diagnostic(
     config: &ServerConfig,
     address: SocketAddr,
     error: &std::io::Error,
+    scan_limit: u16,
 ) -> Diagnostic {
     let owner = port_owner(address.port())
         .map(|owner| format!("\n\nDetected owner:\n  {owner}"))
         .unwrap_or_default();
-    let scan = port_fallback_scan_limit(config);
     let os_hint = port_lookup_hint(address.port());
 
     // A production host scans nothing, so the message must not describe a
@@ -228,7 +221,7 @@ pub(crate) fn port_conflict_diagnostic(
     // two. The title stays the one RUV1201 has always carried, because
     // `one_diagnostic_code_carries_one_meaning` reads these literals and a
     // second title here would be a new collision, not a clearer message.
-    if scan == 0 {
+    if scan_limit == 0 {
         return Diagnostic::new("RUV1201", "No available server port was found")
             .explain(format!(
                 "{}:{} could not be bound ({error}).{owner}\n\nA production server binds the port it was given rather than moving to another one, because a container, proxy, or health check routes to the configured port and would not follow.",
@@ -241,7 +234,7 @@ pub(crate) fn port_conflict_diagnostic(
             ));
     }
 
-    let end_port = address.port().saturating_add(scan);
+    let end_port = address.port().saturating_add(scan_limit);
     Diagnostic::new("RUV1201", "No available server port was found")
         .explain(format!(
             "{}:{} could not be bound, and Ruvyxa could not find a free port through {} ({error}).{owner}",

@@ -288,13 +288,6 @@ mod tests {
         let manifest = make_manifest(routes);
         let router = RadixRouter::compile(&manifest);
 
-        for case in fixture["canonical"].as_array().expect("canonical cases") {
-            let input = case["input"].as_str().expect("canonical input");
-            let actual = crate::worker_bridge::canonical_request_path(input).ok();
-            let expected = case["output"].as_str().map(str::to_string);
-            assert_eq!(actual, expected, "canonical form of {input}");
-        }
-
         for case in fixture["match"].as_array().expect("match cases") {
             let path = case["path"].as_str().expect("match path");
             let matched = router.find(&manifest, path);

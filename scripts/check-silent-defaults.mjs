@@ -137,30 +137,6 @@ const ALLOWED = [
       'The configured port, defaulted when the project set none. Matched only because it shares a `match` expression -- and therefore a statement -- with the `PORT` parse in the arm above, which is `?`-propagated with its own message. Two different questions in one expression is what the statement split cannot separate.',
   },
   {
-    file: 'crates/ruvyxa_dev_server/src/i18n.rs',
-    contains: '.unwrap_or(1.0)',
-    reason:
-      'An `Accept-Language` quality value. RFC 9110 defines a missing `q` as 1.0, and a malformed one is a header this server does not get to reject, so the specified default is the correct reading rather than an invented one.',
-  },
-  {
-    file: 'crates/ruvyxa_dev_server/src/render_cache.rs',
-    contains: '.unwrap_or(default)',
-    reason:
-      'A render-cache capacity read from the environment, clamped to a maximum above. Absent and unparsable both mean the operator expressed no capacity.',
-  },
-  {
-    file: 'crates/ruvyxa_dev_server/src/static_assets.rs',
-    contains: 'text.parse::<u64>().unwrap_or(u64::MAX)',
-    reason:
-      'A byte-range position too large to represent is still a position, and it is past the end of any real file -- which is exactly what the caller needs to answer 416. Reporting it as unparsable would send the whole file instead.',
-  },
-  {
-    file: 'crates/ruvyxa_dev_server/src/static_assets.rs',
-    contains: 'unwrap_or(DEFAULT_STREAMED_ASSET_THRESHOLD)',
-    reason:
-      'The streaming threshold read from the environment, once per process. A value that is absent, unparsable, or zero all mean the same thing: no threshold was chosen.',
-  },
-  {
     file: 'crates/ruvyxa_dev_server/src/worker_pool.rs',
     contains: 'unwrap_or_else(|| {',
     reason:
@@ -201,17 +177,6 @@ const ALLOWED = [
     contains: '.map(|source| content_hash_bytes(&source))',
     reason:
       'Absence is a real project state here, not a fault: a runtime module the installed package does not ship hashes as absent, and whether the set is complete is checked separately against WORKER_RUNTIME_FILES.',
-  },
-  {
-    file: 'crates/ruvyxa_dev_server/src/static_assets.rs',
-    contains: 'HeaderValue::from_str(&etag)',
-    reason:
-      '`compute_etag` formats sixteen hex characters between quotes, so the conversion cannot fail. The fallback exists only so a header can never panic a response.',
-  },
-  {
-    file: 'crates/ruvyxa_dev_server/src/framework_endpoints.rs',
-    contains: 'HeaderValue::from_str(&etag)',
-    reason: 'Same `compute_etag` value, same reason.',
   },
 ]
 

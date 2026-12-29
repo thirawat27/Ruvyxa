@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use ruvyxa_dev_server::{
     JavaScriptRuntime, MAX_ACTION_BODY_LIMIT_BYTES, MAX_ACTION_RATE_LIMIT_REQUESTS,
-    MAX_ACTION_RATE_LIMIT_WINDOW_SECS, MAX_API_BODY_LIMIT_BYTES, TrustedProxies,
+    MAX_ACTION_RATE_LIMIT_WINDOW_SECS, MAX_API_BODY_LIMIT_BYTES,
 };
 use ruvyxa_graph::{DiscoverOptions, I18nRouting, RenderStrategy, RouteManifest, discover_routes};
 
@@ -74,22 +74,18 @@ pub(crate) struct ProjectConfig {
     #[serde(rename = "content")]
     pub(crate) content: Option<serde_json::Value>,
     #[serde(default)]
-    pub(crate) middleware: ruvyxa_middleware::MiddlewareConfig,
+    pub(crate) middleware: request_config::MiddlewareConfig,
     /// Route rules, already resolved from any function form by the renderer.
     /// Their grammar is held by `tests/fixtures/route-rules-conformance.json`.
     #[serde(default)]
-    pub(crate) headers: Vec<ruvyxa_middleware::HeaderRule>,
+    pub(crate) headers: Vec<request_config::HeaderRule>,
     #[serde(default)]
-    pub(crate) redirects: Vec<ruvyxa_middleware::RedirectRule>,
+    pub(crate) redirects: Vec<request_config::RedirectRule>,
     #[serde(default)]
-    pub(crate) rewrites: ruvyxa_middleware::RewritePhases,
+    pub(crate) rewrites: request_config::RewritePhases,
     /// `proxy` with its handler reduced to a presence marker; the function
     /// stays in the compiled config module the JavaScript hosts load.
-    pub(crate) proxy: Option<ruvyxa_middleware::ProxyConfig>,
-    /// `realtime` and `collab`, every field decided by the renderer; the
-    /// Axum host registers the sockets and `ruvyxa build` reports `RUV2205`.
-    pub(crate) realtime: Option<ruvyxa_dev_server::RealtimeConfig>,
-    pub(crate) collab: Option<ruvyxa_dev_server::CollabConfig>,
+    pub(crate) proxy: Option<request_config::ProxyConfig>,
     #[serde(rename = "adapter")]
     pub(crate) adapter: Option<serde_json::Value>,
     #[serde(rename = "adapterOptions")]
@@ -345,9 +341,18 @@ pub(crate) struct ConfigCacheKey {
 pub(crate) struct AdapterRunnerOutput {
     pub(crate) ok: bool,
     pub(crate) result: Option<serde_json::Value>,
+    pub(crate) server: Option<BuiltServer>,
     pub(crate) code: Option<String>,
     pub(crate) message: Option<String>,
     pub(crate) stack: Option<String>,
+}
+
+/// The server a build wrote for `ruvyxa start`, as `build.json` records it.
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub(crate) struct BuiltServer {
+    pub(crate) runtime: JavaScriptRuntime,
+    /// Relative to the build output.
+    pub(crate) entry: String,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -456,6 +461,7 @@ impl ProjectConfig {
             )?;
         }
         validate_trusted_proxy_ips(&self.security.trusted_proxy_ips)?;
+        self.middleware.builtin.validate()?;
         if let Some(i18n) = &self.i18n {
             validate_i18n(i18n)?;
         }
@@ -619,22 +625,15 @@ where
     Ok(())
 }
 pub(crate) fn validate_trusted_proxy_ips(values: &[String]) -> anyhow::Result<()> {
-    parse_trusted_proxies(values).map(|_| ())
-}
-
-/// Parse `security.trustedProxyIps` into matchable prefixes.
-///
-/// Accepts a CIDR range or a bare address, which is what the field has always
-/// been documented to take. Parsing only exact `IpAddr` values rejected every
-/// documented example (`10.0.0.0/8`) at startup with `RUV1602`, and left users
-/// on container networks and managed platform edges — where the proxy address
-/// is not stable enough to enumerate — with no way to declare their proxy at
-/// all. Both server builders share this function so validation and the value
-/// the server actually uses can never disagree.
-pub(crate) fn parse_trusted_proxies(values: &[String]) -> anyhow::Result<TrustedProxies> {
-    TrustedProxies::parse_all(values.iter().map(String::as_str)).map_err(|error| {
-        anyhow::anyhow!("RUV1602 config field `security.trustedProxyIps` contains {error}")
-    })
+    match values
+        .iter()
+        .find(|value| !request_config::is_ip_or_range(value))
+    {
+        Some(value) => anyhow::bail!(
+            "RUV1602 config field `security.trustedProxyIps` contains invalid IP or CIDR range `{value}`"
+        ),
+        None => Ok(()),
+    }
 }
 
 pub(crate) fn discover_project_routes(

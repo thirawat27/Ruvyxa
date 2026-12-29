@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context;
+use ruvyxa_dev_server::CsrShell;
 use ruvyxa_dev_server::{JavaScriptRuntime, escape_html};
 use ruvyxa_graph::{HydrationMode, RenderStrategy, RouteEntry, RouteManifest, RouteParams};
 use tracing::info;
@@ -95,28 +96,11 @@ pub(crate) struct PrerenderHead {
     pub(crate) shell: CsrShell,
 }
 
-/// The site-level metadata a client-rendered shell carries.
-///
-/// A CSR route is never rendered on the server, so nothing composes a `<head>`
-/// for it: the shell shipped `<title>Loading...</title>` with no description
-/// and no `lang`, and that is the document every crawler and every link preview
-/// saw. None of it can be per-page — the page's own `meta` lives in a component
-/// that only runs in the browser — but the project's `site` config already says
-/// these three things, and saying them is strictly better than saying nothing.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct CsrShell {
-    pub(crate) title: Option<Arc<str>>,
-    pub(crate) description: Option<Arc<str>>,
-    pub(crate) language: Option<Arc<str>>,
-}
-
-impl CsrShell {
-    pub(crate) fn from_site(site: &SiteConfigOptions) -> Self {
-        Self {
-            title: site.title.as_deref().map(Arc::from),
-            description: site.description.as_deref().map(Arc::from),
-            language: site.language.as_deref().map(Arc::from),
-        }
+pub(crate) fn csr_shell_of(site: &SiteConfigOptions) -> CsrShell {
+    CsrShell {
+        title: site.title.as_deref().map(Arc::from),
+        description: site.description.as_deref().map(Arc::from),
+        language: site.language.as_deref().map(Arc::from),
     }
 }
 
@@ -1380,69 +1364,31 @@ pub(crate) fn is_unsafe_prerender_segment(segment: &str) -> bool {
         .any(|character| matches!(character, '/' | '\\' | ':') || character.is_control())
 }
 
-/// Generate a minimal CSR shell HTML document.
+/// The document of a client-rendered route, naming the bundle the build made.
 pub(crate) fn csr_shell_html(
     route_path: &str,
     client_assets: &BTreeMap<String, PrerenderClientAssets>,
     head: &PrerenderHead,
 ) -> String {
     let assets = client_assets.get(route_path);
-    let preload_links = assets
-        .as_ref()
-        .map(|assets| module_preload_links(&assets.preloads))
-        .unwrap_or_default();
-    let client_src = assets.map(|assets| assets.src.clone()).unwrap_or_else(|| {
-        format!(
-            "/__ruvyxa/client/{}.js",
-            route_path.trim_start_matches('/').replace('/', "__")
-        )
-    });
-    // A shell has no render behind it, so everything a document normally gets
-    // from its page has to come from the project's `site` config or not at all.
-    let lang = head
-        .shell
-        .language
-        .as_deref()
-        .map(|language| format!(r#" lang="{}""#, escape_html(language)))
-        .unwrap_or_default();
-    let title = head.shell.title.as_deref().unwrap_or("Loading…");
-    let description = head
-        .shell
-        .description
-        .as_deref()
-        .map(|description| {
+    let client_src = assets.map_or_else(
+        || {
             format!(
-                "\n  <meta name=\"description\" content=\"{}\" />",
-                escape_html(description)
+                "/__ruvyxa/client/{}.js",
+                route_path.trim_start_matches('/').replace('/', "__")
             )
-        })
-        .unwrap_or_default();
-    format!(
-        r#"<!doctype html>
-<html{lang}>
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>{title}</title>{description}
-  {asset_links}
-  {styles}
-  {preload_links}
-  {bootstrap}
-</head>
-<body>
-  <div id="__ruvyxa"></div>
-  <noscript>This page is rendered in the browser and needs JavaScript enabled.</noscript>
-  <script type="module" src="{client_src}"></script>
-</body>
-</html>"#,
-        title = escape_html(title),
-        asset_links = head.asset_links,
-        styles = head.styles,
-        client_src = escape_html(&client_src),
-        // `params` is empty rather than the route's: this shell is written once
-        // per route pattern, not per request, so it has no concrete parameters
-        // to carry. The client bundle falls back to reading `location`.
-        bootstrap = ruvyxa_dev_server::bootstrap_data_block(&RouteParams::new(), route_path, true),
+        },
+        |assets| assets.src.clone(),
+    );
+    ruvyxa_dev_server::csr_shell_html(
+        route_path,
+        &client_src,
+        &assets
+            .map(|assets| module_preload_links(&assets.preloads))
+            .unwrap_or_default(),
+        &head.asset_links,
+        &head.styles,
+        &head.shell,
     )
 }
 

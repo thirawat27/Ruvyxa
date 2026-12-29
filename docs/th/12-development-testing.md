@@ -30,6 +30,20 @@ comment, doc-comment attachment, silent default, cross-language constant, templa
 sync และ Knip ระหว่างทำงานให้รันตัวที่แคบกว่าโดยตรง; เงื่อนไขว่าควรรันตัวไหนเมื่อใด อยู่ใน repository guide
 [`AGENTS.md`](../../AGENTS.md)
 
+เวอร์ชันที่มีขีด เช่น `2.0.0-next.0` จะ publish ใต้ npm tag `next` ส่วน `npm install ruvyxa`
+ยังได้รุ่นสมบูรณ์ล่าสุดเหมือนเดิม วิธีลองคือ:
+
+```bash
+npm create ruvyxa@next my-app
+```
+
+เวอร์ชันที่ publish แล้วแทนที่ไม่ได้ ถ้าต้องย้อนกลับ ให้ชี้ `latest` ของทุก package กลับไปรุ่นก่อน แล้วออกตัวแก้ด้วยเลขใหม่:
+
+```bash
+npm dist-tag add ruvyxa@1.1.6 latest
+npm dist-tag add create-ruvyxa@1.1.6 latest
+```
+
 สำหรับ broad fixture ให้ใช้คำสั่งที่ repository guide กำหนดไว้ตรงตัว:
 
 ```bash
@@ -41,23 +55,8 @@ cargo run -p ruvyxa_cli -- test:parity --root examples/demo
 
 Rust test อยู่กับ crate ที่เกี่ยวข้องและครอบคลุม CLI/graph/bundler/server behavior package test รันผ่าน Node
 built-in test runner; package manifest ชี้ไปที่ `tests/packages/**` หรือ package-local test
-`@ruvyxa/react` มี test สำหรับ client router `@ruvyxa/testing` ให้ unit test สร้าง loader/action/cache
-double และตรวจ call กับ invalidation ได้
-
-```ts
-import test from 'node:test'
-import assert from 'node:assert/strict'
-import { mockAction } from '@ruvyxa/testing'
-
-test('records invalidation', async () => {
-  const save = mockAction(({ input, invalidate }) => {
-    invalidate('todos')
-    return input
-  })
-  await save({ title: 'Write docs' })
-  assert.deepEqual(save.invalidations, ['todos'])
-})
-```
+`@ruvyxa/react` มี test สำหรับ client router ส่วนโค้ดของแอปไม่ต้องใช้แพ็กเกจเทสต์ เพราะ action และ loader
+เป็นฟังก์ชันที่ unit test เรียกตรงได้ ดู [ตัวอย่างที่ 7](21-practical-recipes.md)
 
 repository ปัจจุบันมี CI workflow ที่ `.github/workflows/ci.yml` และ `.github/workflows/release.yml`
 อย่ากล่าวอ้าง command ของ job รายตัวโดยไม่อ่าน workflow ใน revision ที่กำลังแก้ เพราะ workflow เปลี่ยนแยกจาก

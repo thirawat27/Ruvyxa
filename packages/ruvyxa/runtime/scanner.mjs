@@ -724,3 +724,22 @@ function skipRegexLiteral(source, start, end) {
 function isIdentContinue(character) {
   return character !== undefined && /[\w$]/.test(character)
 }
+
+/**
+ * Each `keyword … from "specifier"`, first keyword to nearest `from`.
+ *
+ * Two searches that only move forward. As one expression it looked for a `from`
+ * to the end of the file again for every `export` that has none, which took
+ * more than half the time of compiling a page that bundles React.
+ */
+export function* fromClauses(source, keyword) {
+  const clause = /\sfrom\s+["']([^"']+)["']/dg
+  for (let start = keyword.exec(source); start; start = keyword.exec(source)) {
+    clause.lastIndex = keyword.lastIndex
+    const match = clause.exec(source)
+    // No `from` after this keyword, so none after a later one.
+    if (!match) return
+    yield { at: start.index, specifier: match[1], specifierAt: match.indices[1][0] }
+    keyword.lastIndex = clause.lastIndex
+  }
+}

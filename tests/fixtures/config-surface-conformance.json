@@ -56,7 +56,6 @@
         "appDir",
         "build",
         "cache",
-        "collab",
         "content",
         "css",
         "debug",
@@ -69,7 +68,6 @@
         "proxy",
         "react",
         "reactCompiler",
-        "realtime",
         "redirects",
         "render",
         "rewrites",
@@ -216,7 +214,7 @@
       "rustType": "ProjectConfig",
       "rustPath": ["middleware"],
       "probe": "serde",
-      "fields": ["builtin", "timeoutMs", "workers"]
+      "fields": ["builtin"]
     },
     "config.middleware.builtin": {
       "rustType": "ProjectConfig",
@@ -259,18 +257,6 @@
       "rustPath": ["proxy", "matcher[]", "missing[]"],
       "probe": "serde",
       "fields": ["key", "type", "value"]
-    },
-    "config.realtime": {
-      "rustType": "ProjectConfig",
-      "rustPath": ["realtime"],
-      "probe": "serde",
-      "fields": ["capacity", "heartbeatMs", "path"]
-    },
-    "config.collab": {
-      "rustType": "ProjectConfig",
-      "rustPath": ["collab"],
-      "probe": "serde",
-      "fields": ["heartbeatMs", "path"]
     },
     "config.redirects[]": {
       "rustType": "ProjectConfig",

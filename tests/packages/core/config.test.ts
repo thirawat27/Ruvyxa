@@ -10,8 +10,6 @@ describe('config()', () => {
       appDir: 'app',
       outDir: '.ruvyxa',
       middleware: {
-        workers: 2,
-        timeoutMs: 15_000,
         builtin: {
           timing: true,
           log: true,
@@ -32,7 +30,6 @@ describe('config()', () => {
         matcher: '/admin/:path*',
         handler: () => undefined,
       },
-      realtime: true,
       markdown: {
         gfm: true,
         remarkPlugins: [[markdownPlugin, { enabled: true }]],

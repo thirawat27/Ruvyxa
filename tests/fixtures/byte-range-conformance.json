@@ -1,5 +1,5 @@
 {
-  "$comment": "Shared table for HTTP byte-range parsing. Rust's parse_single_byte_range in crates/ruvyxa_dev_server/src/static_assets.rs and parseByteRange in packages/ruvyxa/runtime/serverless-handler.mjs both answer this file. `ruvyxa start` and a standalone/node deployment serve the same public/ directory, so a video that scrubs under one has to scrub under the other.",
+  "$comment": "Shared table for HTTP byte-range parsing. parseByteRange in packages/ruvyxa/runtime/static-paths.mjs answers this file.",
   "$kindNote": "whole = ignore the Range and send the complete representation, which RFC 9110 allows for any range a server does not wish to honour. unsatisfiable = 416 with `Content-Range: bytes */<len>`. partial = 206 with an inclusive [start, end].",
   "cases": [
     {

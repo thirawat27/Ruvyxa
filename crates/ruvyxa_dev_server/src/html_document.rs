@@ -1,82 +1,14 @@
-//! HTML document assembly: head/HMR injection, client hydration scripts,
-//! and the dev error overlay / production error pages.
+//! Whole documents and the parts of one that Ruvyxa writes: the data a page
+//! starts from, the hot reload client, and the error pages.
 
-use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::sync::Arc;
 
-use axum::http::StatusCode;
-use axum::response::Response;
-use ruvyxa_diagnostics::{Diagnostic, RuvyxaError};
-use ruvyxa_graph::{HydrationMode, I18nRouting, RouteEntry, RouteParams};
-use serde::Deserialize;
+use ruvyxa_diagnostics::Diagnostic;
+use ruvyxa_graph::{HydrationMode, I18nRouting, RouteParams};
 
-use crate::{ServerConfig, html_response};
-
-pub(crate) fn compose_document(rendered: &str, head_content: &str, hmr: &str) -> String {
-    if contains_ascii_case(rendered, "<html") {
-        let with_head = if contains_ascii_case(rendered, "<head") {
-            insert_before_ascii_case(rendered, "</head>", head_content)
-        } else if let Some(body_index) = find_ascii_case(rendered, "<body") {
-            let mut document = String::with_capacity(rendered.len() + head_content.len() + 32);
-            document.push_str(&rendered[..body_index]);
-            document.push_str("<head>");
-            document.push_str(head_content);
-            document.push_str("</head>");
-            document.push_str(&rendered[body_index..]);
-            document
-        } else {
-            insert_after_opening_html(rendered, head_content)
-        };
-
-        return insert_before_ascii_case(&with_head, "</body>", hmr);
-    }
-
-    format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">{head_content}</head><body>{rendered}{hmr}</body></html>"
-    )
-}
-
-/// Compose the head of a document that is still arriving.
-///
-/// The streaming counterpart of [`compose_localized_document`], applied to the
-/// prefix through `</head>` rather than to a whole document. The locale is
-/// resolved by the caller before the stream starts, because by the time this
-/// runs the request is no longer in reach — and because resolving it once per
-/// response beats resolving it once per chunk.
-pub(crate) fn compose_document_head(
-    prefix: &str,
-    head_content: &str,
-    locale: Option<(&str, &str)>,
-) -> String {
-    let with_head = insert_before_ascii_case(prefix, "</head>", head_content);
-    let Some((locale, locale_head)) = locale else {
-        return with_head;
-    };
-    let with_locale = insert_before_ascii_case(&with_head, "</head>", locale_head);
-    set_document_lang(&with_locale, locale)
-}
-
-pub(crate) fn compose_localized_document(
-    rendered: &str,
-    head_content: &str,
-    hmr: &str,
-    i18n: Option<&I18nRouting>,
-    route: &RouteEntry,
-    request_path: &str,
-    params: &RouteParams,
-) -> String {
-    localize_document(
-        &compose_document(rendered, head_content, hmr),
-        i18n,
-        &route.path,
-        request_path,
-        params,
-    )
-}
+use crate::dev_host::HostFailure;
 
 /// Apply validated file-system locale metadata to a complete HTML document.
 /// Native rendering and production prerendering share this implementation.
@@ -146,24 +78,7 @@ fn set_document_lang(document: &str, locale: &str) -> String {
     output
 }
 
-pub(crate) fn insert_after_opening_html(rendered: &str, head_content: &str) -> String {
-    let Some(html_index) = find_ascii_case(rendered, "<html") else {
-        return rendered.to_string();
-    };
-    let Some(close_index) = rendered[html_index..].find('>') else {
-        return rendered.to_string();
-    };
-    let insert_index = html_index + close_index + 1;
-    let mut document = String::with_capacity(rendered.len() + head_content.len() + 16);
-    document.push_str(&rendered[..insert_index]);
-    document.push_str("<head>");
-    document.push_str(head_content);
-    document.push_str("</head>");
-    document.push_str(&rendered[insert_index..]);
-    document
-}
-
-pub(crate) fn insert_before_ascii_case(input: &str, needle: &str, insertion: &str) -> String {
+fn insert_before_ascii_case(input: &str, needle: &str, insertion: &str) -> String {
     let Some(index) = find_ascii_case(input, needle) else {
         let mut output = input.to_string();
         output.push_str(insertion);
@@ -177,17 +92,13 @@ pub(crate) fn insert_before_ascii_case(input: &str, needle: &str, insertion: &st
     output
 }
 
-pub(crate) fn contains_ascii_case(input: &str, needle: &str) -> bool {
-    find_ascii_case(input, needle).is_some()
-}
-
 /// ASCII-case-insensitive substring search.
 ///
 /// `compose_document` runs several of these over the whole rendered document on
 /// every SSR response, so this scans in place instead of allocating a lowercased
 /// copy of the page per call. ASCII case folding is byte-for-byte, so the
 /// returned index is a valid `str` boundary in the original input.
-pub(crate) fn find_ascii_case(input: &str, needle: &str) -> Option<usize> {
+fn find_ascii_case(input: &str, needle: &str) -> Option<usize> {
     if needle.is_empty() {
         return Some(0);
     }
@@ -202,36 +113,6 @@ pub(crate) fn find_ascii_case(input: &str, needle: &str) -> Option<usize> {
                 .zip(needle)
                 .all(|(left, right)| left.eq_ignore_ascii_case(right))
     })
-}
-
-#[derive(Debug, Deserialize)]
-struct ClientAssetManifest {
-    routes: Vec<ClientAssetRoute>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ClientAssetRoute {
-    path: String,
-    src: String,
-    #[serde(rename = "sharedChunks")]
-    shared_chunks: Vec<ClientSharedChunk>,
-    #[serde(default)]
-    hydration: HydrationMode,
-    #[serde(default, rename = "hydrationLoader")]
-    hydration_loader: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ClientSharedChunk {
-    src: String,
-}
-
-#[derive(Clone)]
-pub(crate) struct ClientAssets {
-    pub(crate) src: String,
-    pub(crate) preloads: Vec<String>,
-    pub(crate) hydration: HydrationMode,
-    pub(crate) hydration_loader: Option<String>,
 }
 
 /// Browser module that defers importing a route bundle until its trigger.
@@ -271,412 +152,80 @@ pub fn hydration_loader_url(loader_src: &str, client_src: &str, mode: HydrationM
     )
 }
 
-pub(crate) fn client_hydration_script(
-    config: &ServerConfig,
-    route: &RouteEntry,
-    request_path: &str,
-    params: &RouteParams,
-) -> String {
-    // `export const hydrate = false` pages ship zero client JavaScript.
-    // CSR routes never reach this branch: the 'use client' directive forces
-    // hydrate=true during graph discovery.
-    if !route.render.ships_client_bundle() {
-        return String::new();
-    }
-    let assets = if config.watch {
-        // `ruvyxa dev` has no built bundles by design: `/__ruvyxa/client` is
-        // the on-demand compiler, and pointing the document at it is the whole
-        // mechanism.
-        ClientAssets {
-            src: format!(
-                "/__ruvyxa/client?path={}",
-                url_encode_component(request_path)
-            ),
-            preloads: Vec::new(),
-            hydration: route.render.hydration,
-            hydration_loader: Some("/__ruvyxa/hydration-loader.js".to_string()),
-        }
-    } else {
-        // A production server has no on-demand compiler to fall back to. It
-        // used to emit the same dev endpoint here, so an absent, truncated or
-        // invalid manifest silently made a `ruvyxa start` page load a second,
-        // separately-compiled React through a path meant for development —
-        // exactly the duplication whose symptom (every hook in the second copy
-        // throwing) this crate already paid for once, and invisible, because
-        // the page still renders server-side and answers 200.
-        //
-        // Shipping no bundle is the honest outcome and the one the RSC path
-        // already takes: the page is server-rendered and inert, which is
-        // recoverable by rebuilding, where two Reacts is not.
-        match prebuilt_client_assets(config, &route.path) {
-            Some(assets) => assets,
-            None => {
-                report_missing_prebuilt_bundle(&route.path);
-                return String::new();
-            }
-        }
-    };
-    let deferred = matches!(
-        assets.hydration,
-        HydrationMode::Idle | HydrationMode::Visible
-    );
-    let preload_links = if deferred {
-        String::new()
-    } else {
-        assets
-            .preloads
-            .iter()
-            .map(|src| {
-                let src = escape_html(src);
-                format!(r#"<link rel="modulepreload" href="{src}">"#)
-            })
-            .collect::<String>()
-    };
-    let script_src = assets.hydration_loader.as_deref().map_or_else(
-        || assets.src.clone(),
-        |loader| hydration_loader_url(loader, &assets.src, assets.hydration),
-    );
-    let src = escape_html(&script_src);
-
-    format!(
-        r#"{preload_links}{bootstrap}<script type="module" src="{src}"></script>"#,
-        bootstrap = bootstrap_data_block(params, request_path, false),
-    )
+/// Where the browser bundle of the route at `route_path` is served.
+pub(crate) fn dev_client_url(route_path: &str) -> String {
+    format!("/__ruvyxa/client?path={}", url_encode_component(route_path))
 }
 
-/// Parsed client manifest, validated by content hash and short-circuited by a
-/// settled `(length, mtime)`.
+/// The site-level metadata a client-rendered shell carries.
 ///
-/// The document renderer looks up per-route script/preload assets on every SSR
-/// request, and re-deserializing the whole manifest each time is wasted work on
-/// a file that only changes on rebuild.
-///
-/// Correctness rests on the hash, not the metadata. A rebuild commonly rewrites
-/// the manifest to the *same* length (only the content hash inside each bundle
-/// URL changes, e.g. `home.a1b2c3.js` -> `home.d4e5f6.js`), so a metadata
-/// fingerprint on its own can miss a real rebuild whenever the filesystem's
-/// mtime resolution is coarser than the gap between writes (FAT, some network
-/// and container mounts) and the server would then serve the previous build's
-/// bundle URLs.
-///
-/// `settled_identity` is what makes the steady state cheap without giving that
-/// up. It is only ever recorded for a file whose mtime is already older than
-/// [`MANIFEST_SETTLE`], which is exactly the condition under which a later write
-/// must land in a newer second and therefore cannot be confused with the bytes
-/// already cached. Every other case — no metadata, an unsettled file, a changed
-/// fingerprint — reads and hashes as before.
-struct CachedClientManifest {
-    content_hash: blake3::Hash,
-    /// Insertion order, used only to choose an eviction victim once
-    /// [`MAX_CACHED_MANIFEST_ROOTS`] is exceeded.
-    sequence: u64,
-    /// `(length, mtime)` the cached bytes were read at, once that pair became
-    /// old enough to identify them. See [`manifest_identity`].
-    settled_identity: Option<(u64, SystemTime)>,
-    routes: Arc<HashMap<String, ClientAssets>>,
+/// A CSR route is never rendered on the server, so nothing composes a `<head>`
+/// for it: the shell shipped `<title>Loading...</title>` with no description
+/// and no `lang`, and that is the document every crawler and every link preview
+/// saw. None of it can be per-page — the page's own `meta` lives in a component
+/// that only runs in the browser — but the project's `site` config already says
+/// these three things, and saying them is strictly better than saying nothing.
+#[derive(Debug, Clone, Default)]
+pub struct CsrShell {
+    pub title: Option<Arc<str>>,
+    pub description: Option<Arc<str>>,
+    pub language: Option<Arc<str>>,
 }
 
-/// How long the manifest's mtime must be in the past before `(len, mtime)` is
-/// allowed to stand in for its bytes.
+/// The document of a client-rendered route, which the browser fills in.
 ///
-/// This is the same bound, for the same reason, as `ASSET_ETAG_SETTLE` in
-/// `static_assets.rs`: several filesystems record mtime to the second, so two
-/// writes inside one second can leave an identical `(len, mtime)` for different
-/// content. Once a file's mtime is already older than this window, any later
-/// write necessarily lands in a newer second and cannot be missed.
-const MANIFEST_SETTLE: Duration = Duration::from_secs(2);
-
-/// `(length, mtime)` of the manifest, but only once that pair has settled.
-///
-/// `None` means "ask the bytes" — either the metadata is unreadable or the file
-/// changed too recently for its timestamp to identify what it holds.
-fn manifest_identity(manifest_path: &Path) -> Option<(u64, SystemTime)> {
-    let metadata = fs::metadata(manifest_path).ok()?;
-    let modified = metadata.modified().ok()?;
-    SystemTime::now()
-        .duration_since(modified)
-        .ok()
-        .filter(|age| *age >= MANIFEST_SETTLE)
-        .map(|_| (metadata.len(), modified))
-}
-
-/// How many project roots may keep a parsed manifest at once.
-///
-/// A server process normally serves exactly one root, so this bound is never
-/// reached in production; it exists because the cache is process-global and
-/// keyed by path, and nothing in the type stopped a process that saw many roots
-/// (a test run, a supervisor reusing one process) from retaining every parse it
-/// ever made for the life of the process. 128 is far above the real working set
-/// and small enough that the eviction scan below is irrelevant.
-pub(crate) const MAX_CACHED_MANIFEST_ROOTS: usize = 128;
-
-/// The manifest cache with the insertion order needed to bound it.
-///
-/// `next_sequence` is what makes eviction oldest-first: entries carry the
-/// sequence they were inserted at, so the entry to drop is the one holding the
-/// smallest. Refreshing an entry's `settled_identity` deliberately leaves its
-/// sequence alone — that is not a new insertion, and letting a steady stream of
-/// metadata refreshes reorder the queue would make eviction depend on read
-/// traffic rather than on age.
-#[derive(Default)]
-struct ClientManifestCache {
-    entries: HashMap<PathBuf, CachedClientManifest>,
-    next_sequence: u64,
-    /// Manifests already reported as unusable, and the reason each was reported
-    /// for. [`report_manifest_failure`] consults it so a broken file on the SSR
-    /// request path logs once rather than once per request.
-    reported_failures: HashMap<PathBuf, String>,
-}
-
-impl ClientManifestCache {
-    /// Store a parse, evicting the oldest root once the bound is exceeded.
-    fn insert(&mut self, manifest_path: &Path, entry: CachedClientManifest) {
-        self.entries.insert(manifest_path.to_path_buf(), entry);
-
-        while self.entries.len() > MAX_CACHED_MANIFEST_ROOTS {
-            let Some(oldest) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, cached)| cached.sequence)
-                .map(|(path, _)| path.clone())
-            else {
-                break;
-            };
-            self.entries.remove(&oldest);
-        }
-    }
-
-    fn take_sequence(&mut self) -> u64 {
-        let sequence = self.next_sequence;
-        self.next_sequence += 1;
-        sequence
-    }
-}
-
-static CLIENT_MANIFEST_CACHE: OnceLock<Mutex<ClientManifestCache>> = OnceLock::new();
-
-/// How many roots the process-global manifest cache is currently holding.
-///
-/// Eviction is deliberately invisible through `prebuilt_client_assets` — an
-/// evicted root simply re-parses and returns the same assets — so the bound can
-/// only be proven by looking at the cache itself.
-#[cfg(test)]
-pub(crate) fn cached_client_manifest_roots() -> usize {
-    CLIENT_MANIFEST_CACHE
-        .get()
-        .and_then(|cache| cache.lock().ok())
-        .map_or(0, |guard| guard.entries.len())
-}
-
-/// The client build report `ruvyxa build` leaves at the build root.
-///
-/// Not `client/`: that directory is public by contract — every file in it is
-/// served at `/__ruvyxa/client/<name>` and copied to the CDN by a deploy — while
-/// this report carries the build machine's absolute source paths and the module
-/// graph of every chunk. What stayed inside `client/` is the lean
-/// `route-manifest.json` the browser router fetches, which exposes only
-/// `{ path, src, sharedChunks }` and is read by `client_manifest` in `lib.rs`
-/// and `framework_endpoints.rs` for exactly that purpose.
-///
-/// This reader wants the other file, and wants it for the same reason
-/// `loadClientAssets` in `packages/ruvyxa/runtime/adapter-runner.mjs` does: the
-/// lean table carries no `hydration` or `hydrationLoader`, so a document
-/// composed from it would hydrate every deferred route eagerly. Two hosts, one
-/// question, one file.
-///
-/// The report used to sit at `client/manifest.json`. When it moved, this reader
-/// was left behind and every `ruvyxa start` page shipped no client script at
-/// all — a miss here is indistinguishable from a project that ships no client
-/// bundle, so the page still answered 200.
-fn client_build_report_path(config: &ServerConfig) -> Option<PathBuf> {
-    Some(config.client_dir.parent()?.join("client-report.json"))
-}
-
-pub(crate) fn prebuilt_client_assets(
-    config: &ServerConfig,
+/// `ruvyxa build` writes it to disk and `ruvyxa dev` sends it.
+pub fn csr_shell_html(
     route_path: &str,
-) -> Option<ClientAssets> {
-    let manifest_path = client_build_report_path(config)?;
-    match load_client_manifest(&manifest_path) {
-        ClientManifest::Loaded(routes) => routes.get(route_path).cloned(),
-        ClientManifest::Absent | ClientManifest::Unreadable => None,
-    }
-}
-
-/// The three distinguishable answers a manifest read can give.
-///
-/// They used to be one: `load_client_manifest` returned `Option` and reached it
-/// through `.ok()?` from a missing file, an unreadable file and invalid JSON
-/// alike. Only the first of those is a legal state, and collapsing the other
-/// two into it is what let a corrupt manifest look exactly like a project with
-/// no client bundles.
-enum ClientManifest {
-    /// No file at that path — a project whose routes ship no client bundle, or
-    /// a dev server, which never writes one.
-    Absent,
-    /// The file is there but cannot be used: unreadable, truncated, or not
-    /// valid JSON. Already logged by [`load_client_manifest`].
-    Unreadable,
-    Loaded(Arc<HashMap<String, ClientAssets>>),
-}
-
-/// Log a manifest that exists but cannot be used, once per distinct reason.
-///
-/// This is reached from the SSR request path, so an unconditional `error!`
-/// would write a line per request for as long as the bad file sits on disk.
-/// The reason is remembered next to the path and only re-reported when it
-/// changes — which is what makes a *new* failure after a rebuild still visible.
-fn report_manifest_failure(cache: &Mutex<ClientManifestCache>, manifest_path: &Path, reason: &str) {
-    if let Ok(mut guard) = cache.lock() {
-        if guard
-            .reported_failures
-            .get(manifest_path)
-            .map(String::as_str)
-            == Some(reason)
-        {
-            return;
-        }
-        // Bound the map exactly as `entries` is bounded. The cost of forgetting
-        // is a repeated log line, never a wrong answer.
-        if guard.reported_failures.len() >= MAX_CACHED_MANIFEST_ROOTS {
-            guard.reported_failures.clear();
-        }
-        guard
-            .reported_failures
-            .insert(manifest_path.to_path_buf(), reason.to_string());
-    }
-
-    tracing::error!(
-        path = %manifest_path.display(),
-        reason,
-        "client manifest is present but unusable; routes will be served without their client bundles"
-    );
-}
-
-/// Forget a path's reported failure so a later break is reported again.
-fn clear_manifest_failure(cache: &Mutex<ClientManifestCache>, manifest_path: &Path) {
-    if let Ok(mut guard) = cache.lock()
-        && !guard.reported_failures.is_empty()
-    {
-        guard.reported_failures.remove(manifest_path);
-    }
-}
-
-/// Routes already reported as having no built client bundle.
-///
-/// Bounded by the application's route count, and only ever written on the
-/// production path where a route has no entry in the manifest.
-static MISSING_BUNDLE_REPORTED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-
-/// Say once, per route, that a production page is being served without its
-/// client bundle.
-///
-/// The alternative this replaced — pointing the document at `/__ruvyxa/client`
-/// — logged nothing at all, and the only evidence anything was wrong was a
-/// bundle URL buried in the HTML of a page that otherwise answered 200.
-fn report_missing_prebuilt_bundle(route_path: &str) {
-    let reported = MISSING_BUNDLE_REPORTED.get_or_init(|| Mutex::new(HashSet::new()));
-    if let Ok(mut guard) = reported.lock()
-        && !guard.insert(route_path.to_string())
-    {
-        return;
-    }
-
-    tracing::error!(
-        route = %route_path,
-        "no built client bundle for this route; serving it server-rendered without hydration (rebuild to restore it)"
-    );
-}
-
-/// Load the client manifest's per-route asset lookup, reusing the cached parse
-/// when the source file's contents are byte-identical to the cached parse.
-fn load_client_manifest(manifest_path: &Path) -> ClientManifest {
-    let cache = CLIENT_MANIFEST_CACHE.get_or_init(|| Mutex::new(ClientManifestCache::default()));
-
-    // Metadata first. Hashing the bytes is what makes invalidation exact, but
-    // it also means reading the whole manifest off disk on every server-rendered
-    // request — a blocking read on an async worker thread, for a file that in
-    // production is written once by the build and then never again. A settled
-    // `(len, mtime)` answers the same question without transferring the
-    // content; anything the timestamp cannot vouch for still falls through to
-    // the hash below, so no rebuild is ever missed.
-    let identity = manifest_identity(manifest_path);
-    if let Some(identity) = identity
-        && let Ok(guard) = cache.lock()
-        && let Some(entry) = guard.entries.get(manifest_path)
-        && entry.settled_identity == Some(identity)
-    {
-        return ClientManifest::Loaded(Arc::clone(&entry.routes));
-    }
-
-    let source = match fs::read(manifest_path) {
-        Ok(source) => source,
-        // "There is no manifest" is a legal answer: a project whose routes ship
-        // no client bundle never writes one.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            clear_manifest_failure(cache, manifest_path);
-            return ClientManifest::Absent;
-        }
-        Err(error) => {
-            report_manifest_failure(cache, manifest_path, &error.to_string());
-            return ClientManifest::Unreadable;
-        }
-    };
-    let content_hash = blake3::hash(&source);
-
-    if let Ok(mut guard) = cache.lock()
-        && let Some(entry) = guard.entries.get_mut(manifest_path)
-        && entry.content_hash == content_hash
-    {
-        // Same bytes, newly settled timestamp: record it so the next request
-        // can stop at the metadata.
-        entry.settled_identity = identity;
-        return ClientManifest::Loaded(Arc::clone(&entry.routes));
-    }
-
-    // Cache miss or the file changed since it was parsed: parse once, then
-    // rebuild the route lookup for subsequent requests.
-    let manifest: ClientAssetManifest = match serde_json::from_slice(&source) {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            report_manifest_failure(cache, manifest_path, &error.to_string());
-            return ClientManifest::Unreadable;
-        }
-    };
-    clear_manifest_failure(cache, manifest_path);
-    let mut routes: HashMap<String, ClientAssets> = HashMap::with_capacity(manifest.routes.len());
-    for route in manifest.routes {
-        // The build emits unique route paths; keep the first if that ever
-        // changes, matching the previous `find`-based first-match behavior.
-        routes
-            .entry(route.path)
-            .or_insert_with(move || ClientAssets {
-                src: route.src,
-                preloads: route.shared_chunks.into_iter().map(|c| c.src).collect(),
-                hydration: route.hydration,
-                hydration_loader: route.hydration_loader,
-            });
-    }
-    let routes = Arc::new(routes);
-
-    if let Ok(mut guard) = cache.lock() {
-        let sequence = guard.take_sequence();
-        guard.insert(
-            manifest_path,
-            CachedClientManifest {
-                content_hash,
-                sequence,
-                // Re-read rather than reusing the pre-read value: the file may
-                // have been rewritten between the metadata call and the read,
-                // and storing the older identity next to the newer bytes would
-                // pin a stale fast path.
-                settled_identity: manifest_identity(manifest_path),
-                routes: Arc::clone(&routes),
-            },
-        );
-    }
-
-    ClientManifest::Loaded(routes)
+    client_src: &str,
+    preload_links: &str,
+    asset_links: &str,
+    styles: &str,
+    shell: &CsrShell,
+) -> String {
+    // A shell has no render behind it, so everything a document normally gets
+    // from its page has to come from the project's `site` config or not at all.
+    let lang = shell
+        .language
+        .as_deref()
+        .map(|language| format!(r#" lang="{}""#, escape_html(language)))
+        .unwrap_or_default();
+    let title = shell.title.as_deref().unwrap_or("Loading…");
+    let description = shell
+        .description
+        .as_deref()
+        .map(|description| {
+            format!(
+                "\n  <meta name=\"description\" content=\"{}\" />",
+                escape_html(description)
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        r#"<!doctype html>
+<html{lang}>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{title}</title>{description}
+  {asset_links}
+  {styles}
+  {preload_links}
+  {bootstrap}
+</head>
+<body>
+  <div id="__ruvyxa"></div>
+  <noscript>This page is rendered in the browser and needs JavaScript enabled.</noscript>
+  <script type="module" src="{client_src}"></script>
+</body>
+</html>"#,
+        title = escape_html(title),
+        client_src = escape_html(client_src),
+        // `params` is empty rather than the route's: this shell is written once
+        // per route pattern, not per request, so it has no concrete parameters
+        // to carry. The client bundle falls back to reading `location`.
+        bootstrap = bootstrap_data_block(&RouteParams::new(), route_path, true),
+    )
 }
 
 /// Make a JSON value safe to embed inside an inline `<script>` element.
@@ -917,7 +466,7 @@ pub(crate) fn hmr_client_script() -> &'static str {
 </script>"#
 }
 
-pub(crate) fn url_encode_component(input: &str) -> String {
+fn url_encode_component(input: &str) -> String {
     let mut output = String::new();
 
     for byte in input.bytes() {
@@ -932,7 +481,7 @@ pub(crate) fn url_encode_component(input: &str) -> String {
     output
 }
 
-pub(crate) fn extract_code_frame(file: &Path, line: Option<u32>) -> Option<String> {
+fn extract_code_frame(file: &Path, line: Option<u32>) -> Option<String> {
     let line = line?;
     let source = fs::read_to_string(file).ok()?;
     let lines: Vec<&str> = source.lines().collect();
@@ -957,125 +506,12 @@ pub(crate) fn extract_code_frame(file: &Path, line: Option<u32>) -> Option<Strin
     Some(frame)
 }
 
-pub(crate) fn error_response(
-    status: StatusCode,
-    diagnostics: &Diagnostic,
-    is_dev: bool,
-) -> Response {
-    if !is_dev {
-        return html_response(status, plain_error_page(status, "Internal server error"));
-    }
-    let code_frame = diagnostics
+/// The overlay for a problem Ruvyxa found itself.
+pub(crate) fn diagnostic_overlay(diagnostic: &Diagnostic) -> String {
+    let code_frame = diagnostic
         .span
         .as_ref()
         .and_then(|span| extract_code_frame(&span.file, span.line));
-    let body = dev_diagnostic_overlay(diagnostics, code_frame.as_deref());
-    html_response(status, body)
-}
-
-pub(crate) fn public_internal_error(config: &ServerConfig, error: &RuvyxaError) -> String {
-    if config.watch {
-        error.to_string()
-    } else {
-        "Internal server error".to_string()
-    }
-}
-
-pub(crate) fn error_page(status: StatusCode, message: &str, show_overlay: bool) -> String {
-    if show_overlay {
-        dev_error_overlay(message, None, None, None)
-    } else {
-        plain_error_page(status, message)
-    }
-}
-
-/// Render the framework's own error card for `status`.
-///
-/// The code and the headline come from the status, never from the message. The
-/// page used to infer them by sniffing `message.contains("Route not found")`,
-/// which coupled a rendered status code to a caller's wording — and the
-/// coupling had already broken by the time it was found: both
-/// `error_page("Asset not found", …)` call sites were written after the
-/// sniffing rule and neither used the phrase, so every missing asset on a
-/// production `ruvyxa start` answered 404 with a body that said 500, a
-/// `<title>` disagreeing with the status line, and "Ruvyxa hit an unexpected
-/// error." for a request that was simply for something that does not exist.
-pub(crate) fn plain_error_page(status: StatusCode, message: &str) -> String {
-    let code = status.as_u16();
-    let title = if status.is_client_error() {
-        "This page could not be found."
-    } else {
-        "Ruvyxa hit an unexpected error."
-    };
-
-    format!(
-        r##"<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
-<title>Ruvyxa Error - {code}</title>
-<style>
-  :root {{ color-scheme: light; --bg: #18181c; --ink: #4c1d95; --muted: #6d4b8f; --accent: #7c3aed; --line: rgba(124,58,237,.28); }}
-  *, *::before, *::after {{ box-sizing: border-box; }}
-  html, body {{ min-height: 100%; }}
-  body {{ display: grid; min-height: 100vh; place-items: center; margin: 0; padding: 28px; color: var(--ink); background: radial-gradient(circle at 50% 38%, rgba(111, 65, 143, .18), transparent 34rem), var(--bg); font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }}
-  .error-card {{ width: min(760px, 100%); padding: clamp(30px, 6vw, 66px); border: 1px solid rgba(124,58,237,.16); border-radius: 24px; background: #fff; box-shadow: 0 28px 90px rgba(0,0,0,.38), 0 0 0 1px rgba(255,255,255,.7) inset; text-align: center; }}
-  .logo {{ display: block; width: clamp(82px, 15vw, 132px); height: clamp(82px, 15vw, 132px); margin: 0 auto 28px; object-fit: contain; filter: drop-shadow(0 12px 22px rgba(123, 62, 226, .3)); }}
-  .status {{ display: inline-flex; align-items: center; justify-content: center; gap: clamp(14px, 3vw, 34px); margin: 0 auto 18px; }}
-  .code {{ color: var(--accent); font: 800 clamp(36px, 7vw, 58px)/1 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: -.06em; }}
-  .divider {{ width: 1px; height: 62px; background: var(--line); }}
-  h1 {{ margin: 0; color: var(--ink); font-size: clamp(22px, 4vw, 34px); font-weight: 520; letter-spacing: -.035em; }}
-  .message {{ max-width: 620px; margin: 18px auto 0; color: var(--muted); font: 15px/1.7 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }}
-  .path-label {{ display: inline-block; margin-top: 20px; padding: 6px 12px; border: 1px solid rgba(124,58,237,.2); border-radius: 999px; color: #6d28d9; background: #f4efff; font-size: clamp(13px, 1.8vw, 16px); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; text-shadow: 0 1px 0 rgba(255,255,255,.8); }}
-  @media (max-width: 560px) {{ body {{ padding: 16px; }} .error-card {{ padding: 34px 22px; border-radius: 18px; }} .status {{ flex-direction: column; gap: 12px; }} .code {{ font-size: clamp(42px, 14vw, 54px); }} .divider {{ width: 64px; height: 1px; }} h1 {{ max-width: 260px; text-align: center; }} }}
-</style>
-</head>
-<body>
-<main class="error-card" aria-labelledby="error-title">
-  <img class="logo" src="/ruvyxa.png" alt="Ruvyxa">
-  <div class="status" aria-label="Error status">
-    <span class="code">{code}</span>
-    <span class="divider" aria-hidden="true"></span>
-    <h1 id="error-title">{title}</h1>
-  </div>
-  <pre class="message">{}</pre>
-  <div class="path-label">Ruvyxa Error</div>
-</main>
-</body>
-</html>"##,
-        escape_html(message)
-    )
-}
-
-pub(crate) fn dev_error_overlay(
-    message: &str,
-    code_frame: Option<&str>,
-    stack: Option<&str>,
-    suggestion: Option<&str>,
-) -> String {
-    let mut lines = message.lines();
-    let title = lines.next().unwrap_or("Unhandled Runtime Error");
-    let detail = lines.collect::<Vec<_>>().join("\n");
-    render_error_overlay(ErrorOverlayView {
-        code: "RUV_RUNTIME",
-        title,
-        detail: if detail.trim().is_empty() {
-            message
-        } else {
-            &detail
-        },
-        location: None,
-        code_frame,
-        stack,
-        suggestion,
-        import_chain: &[],
-        affected_routes: &[],
-    })
-}
-
-pub(crate) fn dev_diagnostic_overlay(diagnostic: &Diagnostic, code_frame: Option<&str>) -> String {
     let location = diagnostic
         .span
         .as_ref()
@@ -1089,7 +525,7 @@ pub(crate) fn dev_diagnostic_overlay(diagnostic: &Diagnostic, code_frame: Option
         title: &diagnostic.title,
         detail: &diagnostic.explanation,
         location: location.as_deref(),
-        code_frame,
+        code_frame: code_frame.as_deref(),
         stack: None,
         suggestion: diagnostic.suggested_fix.as_deref(),
         import_chain: &diagnostic.import_chain,
@@ -1097,7 +533,76 @@ pub(crate) fn dev_diagnostic_overlay(diagnostic: &Diagnostic, code_frame: Option
     })
 }
 
-pub(crate) struct ErrorOverlayView<'a> {
+/// The overlay for an error the project's code threw.
+///
+/// `failure.file` is the route's own file, which is named when the stack does
+/// not lead to a file of the project.
+pub(crate) fn failure_overlay(failure: &HostFailure, root: &Path) -> String {
+    let (title, detail) = failure
+        .message
+        .split_once('\n')
+        .unwrap_or((&failure.message, ""));
+    let thrown_at = failure
+        .stack
+        .as_deref()
+        .and_then(|stack| project_location(stack, root));
+    let location = match (&thrown_at, &failure.file) {
+        (Some((file, line)), _) => Some(format!("{}:{line}", file.display())),
+        (None, Some(file)) => Some(file.clone()),
+        (None, None) => None,
+    };
+    let code_frame = thrown_at.and_then(|(file, line)| extract_code_frame(&file, Some(line)));
+    render_error_overlay(ErrorOverlayView {
+        code: failure.code.as_deref().unwrap_or("RUV_RUNTIME"),
+        title: if title.trim().is_empty() {
+            "Unhandled Runtime Error"
+        } else {
+            title
+        },
+        detail: if detail.trim().is_empty() {
+            &failure.message
+        } else {
+            detail
+        },
+        location: location.as_deref(),
+        code_frame: code_frame.as_deref(),
+        stack: failure.stack.as_deref(),
+        suggestion: None,
+        import_chain: &[],
+        affected_routes: &[],
+    })
+}
+
+/// The first `file:line:column` of a stack that is the project's own source.
+fn project_location(stack: &str, root: &Path) -> Option<(PathBuf, u32)> {
+    let root = ruvyxa_diagnostics::normalized_canonical_path(root);
+    stack.lines().find_map(|line| {
+        let place = line.trim().trim_end_matches(')');
+        let place = place
+            .rsplit_once('(')
+            .map_or_else(|| place.trim_start_matches("at "), |(_, inside)| inside);
+        let mut parts = place.rsplitn(3, ':');
+        let _column = parts.next()?.parse::<u32>().ok()?;
+        let line = parts.next()?.parse::<u32>().ok()?;
+        let file = parts.next()?;
+        // Three slashes on Windows, where the path starts with a drive.
+        let file = file.strip_prefix("file://").map_or(file, |path| {
+            if cfg!(windows) {
+                path.trim_start_matches('/')
+            } else {
+                path
+            }
+        });
+        let file = ruvyxa_diagnostics::normalized_canonical_path(Path::new(file));
+        let within = file.strip_prefix(&root).ok()?;
+        let compiled = within
+            .components()
+            .any(|part| matches!(part.as_os_str().to_str(), Some(".ruvyxa" | "node_modules")));
+        (!compiled && file.is_file()).then_some((file, line))
+    })
+}
+
+struct ErrorOverlayView<'a> {
     code: &'a str,
     title: &'a str,
     detail: &'a str,
@@ -1109,7 +614,7 @@ pub(crate) struct ErrorOverlayView<'a> {
     affected_routes: &'a [String],
 }
 
-pub(crate) fn render_error_overlay(view: ErrorOverlayView<'_>) -> String {
+fn render_error_overlay(view: ErrorOverlayView<'_>) -> String {
     let ErrorOverlayView {
         code,
         title,
@@ -1478,15 +983,6 @@ mod tests {
     }
 
     #[test]
-    fn composed_document_escapes_untrusted_route_params() {
-        let params = RouteParams::from([("slug".into(), serde_json::json!("</script><img>"))]);
-        let block = bootstrap_data_block(&params, "/", false);
-
-        assert!(!block.contains("</script><img>"));
-        assert_eq!(block.matches("</script>").count(), 1);
-    }
-
-    #[test]
     fn localizes_existing_document_language_and_adds_alternates() {
         let config = I18nRouting {
             locales: vec!["en".into(), "th".into()],
@@ -1507,264 +1003,5 @@ mod tests {
         assert!(localized.contains("<html lang=\"th\">"));
         assert!(localized.contains("hreflang=\"en\" href=\"/en/about\""));
         assert!(localized.contains("hreflang=\"x-default\" href=\"/en/about\""));
-    }
-
-    /// The rendered code is the response's code, not a guess at the wording.
-    ///
-    /// The page used to sniff `message.contains("Route not found")`, so every
-    /// 404 whose message was phrased any other way rendered a 500 card under a
-    /// 404 status line. Both `error_page("Asset not found", …)` call sites were
-    /// written after that rule and neither used the magic phrase, which is how
-    /// a missing asset on `ruvyxa start` came to answer 404 with a body that
-    /// said 500.
-    #[test]
-    fn plain_error_page_code_follows_the_status_not_the_message() {
-        for message in ["Asset not found", "Route not found", "anything at all"] {
-            let not_found = plain_error_page(StatusCode::NOT_FOUND, message);
-            assert!(
-                not_found.contains("<span class=\"code\">404</span>"),
-                "404 status must render a 404 card for {message:?}: {not_found}"
-            );
-            assert!(
-                not_found.contains("<title>Ruvyxa Error - 404</title>"),
-                "{message:?}"
-            );
-            assert!(
-                not_found.contains("This page could not be found."),
-                "{message:?}"
-            );
-
-            let server_error = plain_error_page(StatusCode::INTERNAL_SERVER_ERROR, message);
-            assert!(
-                server_error.contains("<span class=\"code\">500</span>"),
-                "500 status must render a 500 card for {message:?}: {server_error}"
-            );
-            assert!(
-                server_error.contains("<title>Ruvyxa Error - 500</title>"),
-                "{message:?}"
-            );
-            assert!(
-                server_error.contains("Ruvyxa hit an unexpected error."),
-                "{message:?}"
-            );
-        }
-    }
-
-    /// Other statuses are rendered as themselves rather than rounded to 500.
-    #[test]
-    fn plain_error_page_renders_any_status_it_is_given() {
-        let payload_too_large = plain_error_page(StatusCode::PAYLOAD_TOO_LARGE, "too big");
-        assert!(payload_too_large.contains("<span class=\"code\">413</span>"));
-        assert!(payload_too_large.contains("<title>Ruvyxa Error - 413</title>"));
-        // A client error is the visitor's problem to fix, not a crash report.
-        assert!(payload_too_large.contains("This page could not be found."));
-
-        let gateway = plain_error_page(StatusCode::BAD_GATEWAY, "upstream died");
-        assert!(gateway.contains("<span class=\"code\">502</span>"));
-        assert!(gateway.contains("Ruvyxa hit an unexpected error."));
-    }
-
-    /// `error_page` carries the status through to the plain page.
-    #[test]
-    fn error_page_threads_the_status_through_to_the_plain_page() {
-        let plain = error_page(StatusCode::NOT_FOUND, "Asset not found", false);
-        assert!(plain.contains("<span class=\"code\">404</span>"), "{plain}");
-
-        // The dev overlay is the message, not a status card, and must stay so.
-        let overlay = error_page(StatusCode::NOT_FOUND, "Asset not found", true);
-        assert!(
-            !overlay.contains("<span class=\"code\">404</span>"),
-            "{overlay}"
-        );
-        assert!(overlay.contains("Asset not found"), "{overlay}");
-    }
-
-    fn hydration_test_route(root: &Path) -> RouteEntry {
-        RouteEntry {
-            id: "page:index".to_string(),
-            path: "/".to_string(),
-            file: root.join("app/page.tsx"),
-            kind: ruvyxa_graph::RouteKind::Page,
-            layout_chain: Vec::new(),
-            template_chain: Vec::new(),
-            slots: Vec::new(),
-            intercepts: Vec::new(),
-            server_modules: Vec::new(),
-            client_modules: Vec::new(),
-            runtime: ruvyxa_graph::RuntimeTarget::Node,
-            render: Default::default(),
-        }
-    }
-
-    /// A production server never points a document at the dev compile endpoint.
-    ///
-    /// `/__ruvyxa/client?path=…` compiles the route on demand, as a second,
-    /// separately-linked React. Reaching it from a `ruvyxa start` process
-    /// because the manifest was absent, truncated or invalid is invisible — the
-    /// page still renders server-side and answers 200 — and the duplication it
-    /// creates is the one this crate already paid for once.
-    #[test]
-    fn production_never_falls_back_to_the_dev_compile_endpoint() {
-        let temp = tempfile::tempdir().unwrap();
-        let build_dir = temp.path().join(".ruvyxa");
-        std::fs::create_dir_all(build_dir.join("client")).unwrap();
-        // The build report at the build root, which is where a build writes it
-        // and where `prebuilt_client_assets` reads it. Writing it into
-        // `client/` under the name it carried two moves ago is how this suite
-        // stayed green while `ruvyxa start` shipped no client script at all.
-        let manifest = build_dir.join("client-report.json");
-        let config = ServerConfig::production(temp.path(), "localhost", 3000);
-        let route = hydration_test_route(temp.path());
-
-        // (a) no manifest file at all.
-        let script = client_hydration_script(&config, &route, "/", &RouteParams::new());
-        assert!(
-            !script.contains("/__ruvyxa/client?path="),
-            "a missing manifest must not reach the dev endpoint: {script}"
-        );
-        assert!(
-            !script.contains("<script type=\"module\""),
-            "no prebuilt bundle means no module script at all: {script}"
-        );
-
-        // (b) present but not valid JSON.
-        std::fs::write(&manifest, "{\"routes\": [").unwrap();
-        let script = client_hydration_script(&config, &route, "/", &RouteParams::new());
-        assert!(
-            !script.contains("/__ruvyxa/client?path="),
-            "an invalid manifest must not reach the dev endpoint: {script}"
-        );
-
-        // (c) valid, but this route is not in it.
-        std::fs::write(&manifest, "{\"routes\":[]}").unwrap();
-        let script = client_hydration_script(&config, &route, "/", &RouteParams::new());
-        assert!(
-            !script.contains("/__ruvyxa/client?path="),
-            "an unlisted route must not reach the dev endpoint: {script}"
-        );
-
-        // (d) the ordinary case still ships the built bundle.
-        std::fs::write(
-            &manifest,
-            r#"{"routes":[{"path":"/","src":"/__ruvyxa/client/home.a1b2c3.js","sharedChunks":[]}]}"#,
-        )
-        .unwrap();
-        let script = client_hydration_script(&config, &route, "/", &RouteParams::new());
-        assert!(
-            script.contains(r#"<script type="module" src="/__ruvyxa/client/home.a1b2c3.js">"#),
-            "a route present in the manifest must still get its bundle: {script}"
-        );
-    }
-
-    /// The production reader looks where `ruvyxa build` actually writes.
-    ///
-    /// This reader was pointed at `client/manifest.json` — the file the client
-    /// build report used to occupy. The report moved to the build root as
-    /// `client-report.json` (see `CLIENT_BUILD_REPORT_FILE` in the CLI) and only
-    /// the lean public route table stayed behind in `client/`, under a different
-    /// name. The two other readers in this crate were repointed and this one was
-    /// not, so every `ruvyxa start` page answered 200 server-rendered with no
-    /// script element at all: the miss is the same value as "this project ships
-    /// no client bundle".
-    ///
-    /// The layout below is what a real build leaves on disk, which is why both
-    /// files are written. The lean table is deliberately given a *different*
-    /// `src`: it is public by contract, carries no `hydration` keys, and is the
-    /// browser router's manifest — reading it here would silently downgrade
-    /// every deferred route to eager hydration. `loadClientAssets` in
-    /// `packages/ruvyxa/runtime/adapter-runner.mjs` reads the report for exactly
-    /// this, and these two hosts answer the same question.
-    #[test]
-    fn production_reads_the_client_report_the_build_writes() {
-        let temp = tempfile::tempdir().unwrap();
-        let build_dir = temp.path().join(".ruvyxa");
-        let client_dir = build_dir.join("client");
-        std::fs::create_dir_all(&client_dir).unwrap();
-
-        // The lean public table `ruvyxa build` writes for the browser router.
-        std::fs::write(
-            client_dir.join("route-manifest.json"),
-            r#"{"routes":[{"path":"/","src":"/__ruvyxa/client/lean.js","sharedChunks":[],"flight":false,"cache":false}],"styles":[]}"#,
-        )
-        .unwrap();
-        // The build report, at the build root, which is what carries hydration.
-        std::fs::write(
-            build_dir.join("client-report.json"),
-            r#"{"routes":[{"path":"/","src":"/__ruvyxa/client/home.a1b2c3.js","sharedChunks":[{"src":"/__ruvyxa/client/shared.123.js"}],"hydration":"visible","hydrationLoader":"/__ruvyxa/client/hydration.js"}]}"#,
-        )
-        .unwrap();
-
-        let config = ServerConfig::production(temp.path(), "localhost", 3000);
-        let assets = prebuilt_client_assets(&config, "/")
-            .expect("the route's built bundle is on disk and must be found");
-
-        assert_eq!(assets.src, "/__ruvyxa/client/home.a1b2c3.js");
-        assert_eq!(assets.preloads, vec!["/__ruvyxa/client/shared.123.js"]);
-        assert_eq!(assets.hydration, HydrationMode::Visible);
-        assert_eq!(
-            assets.hydration_loader.as_deref(),
-            Some("/__ruvyxa/client/hydration.js"),
-            "the lean table carries no hydration keys; reading it would lose these"
-        );
-
-        // And the document actually carries the element, which is the symptom
-        // that was visible in production and in no test.
-        let route = hydration_test_route(temp.path());
-        let script = client_hydration_script(&config, &route, "/", &RouteParams::new());
-        assert!(
-            script.contains("<script type=\"module\""),
-            "a built route must ship a module script: {script}"
-        );
-        assert!(
-            script.contains("/__ruvyxa/client/hydration.js"),
-            "a deferred route hydrates through its loader: {script}"
-        );
-        assert!(
-            !script.contains("/__ruvyxa/client/lean.js"),
-            "the public route table is not this reader's source: {script}"
-        );
-    }
-
-    /// `ruvyxa dev` is unchanged: on-demand compilation is its whole point.
-    #[test]
-    fn dev_still_serves_the_on_demand_compile_endpoint() {
-        let temp = tempfile::tempdir().unwrap();
-        let config = ServerConfig::dev(temp.path(), "localhost", 3000);
-        let route = hydration_test_route(temp.path());
-
-        let script = client_hydration_script(&config, &route, "/blog/a", &RouteParams::new());
-
-        assert!(
-            script.contains("/__ruvyxa/client?path="),
-            "dev must keep compiling routes on demand: {script}"
-        );
-    }
-
-    /// "No manifest" and "a manifest that cannot be read" are different answers.
-    #[test]
-    fn manifest_load_separates_absence_from_corruption() {
-        let temp = tempfile::tempdir().unwrap();
-        let manifest = temp.path().join("manifest.json");
-
-        assert!(matches!(
-            load_client_manifest(&manifest),
-            ClientManifest::Absent
-        ));
-
-        std::fs::write(&manifest, "not json at all").unwrap();
-        assert!(matches!(
-            load_client_manifest(&manifest),
-            ClientManifest::Unreadable
-        ));
-
-        std::fs::write(
-            &manifest,
-            r#"{"routes":[{"path":"/","src":"/a.js","sharedChunks":[]}]}"#,
-        )
-        .unwrap();
-        let ClientManifest::Loaded(routes) = load_client_manifest(&manifest) else {
-            panic!("a valid manifest must load");
-        };
-        assert_eq!(routes.get("/").unwrap().src, "/a.js");
     }
 }

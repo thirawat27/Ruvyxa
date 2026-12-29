@@ -40,22 +40,18 @@ This table is generated from the adapter release contract; `pnpm release:validat
 | Adapter    | Target     | Runtime | Supported routes             | On-demand images |
 | ---------- | ---------- | ------- | ---------------------------- | ---------------- |
 | AWS        | serverless | node    | SSR, SSG, CSR, ISR, PPR, API | no               |
-| Bun        | node       | bun     | SSR, SSG, CSR, ISR, PPR, API | no               |
+| Bun        | node       | bun     | SSR, SSG, CSR, ISR, PPR, API | yes              |
 | Cloudflare | edge       | edge    | SSR, SSG, CSR, API           | yes              |
-| Deno       | node       | deno    | SSR, SSG, CSR, ISR, PPR, API | no               |
+| Deno       | node       | deno    | SSR, SSG, CSR, ISR, PPR, API | yes              |
 | Firebase   | serverless | node    | SSR, SSG, CSR, ISR, PPR, API | no               |
 | Netlify    | serverless | node    | SSR, SSG, CSR, ISR, PPR, API | no               |
-| Node       | node       | node    | SSR, SSG, CSR, ISR, PPR, API | no               |
-| Railway    | node       | node    | SSR, SSG, CSR, ISR, PPR, API | no               |
-| Render     | node       | node    | SSR, SSG, CSR, ISR, PPR, API | no               |
+| Node       | node       | node    | SSR, SSG, CSR, ISR, PPR, API | yes              |
+| Railway    | node       | node    | SSR, SSG, CSR, ISR, PPR, API | yes              |
+| Render     | node       | node    | SSR, SSG, CSR, ISR, PPR, API | yes              |
 | Static     | static     | static  | SSG, CSR                     | no               |
 | Vercel     | serverless | node    | SSR, SSG, CSR, ISR, PPR, API | yes              |
 
 <!-- adapter-matrix:end -->
-
-Native realtime requires long-lived Node/Bun output. It permits Node, Bun, Railway, and Render but
-rejects Deno, AWS, Cloudflare, Firebase, Netlify, static, and Vercel. See
-[Integrations](09-integrations-auth-data-and-realtime.md).
 
 ## Node, Bun, and Deno: copy a standalone app
 
@@ -115,9 +111,9 @@ Bun's `idleTimeout` (in seconds, capped at 255). Bun is left at its own default 
 never retires an idle connection and never cuts a long streamed response short.
 
 **Deadlines.** A render that never settles is given up on after `RUVYXA_RENDER_TIMEOUT`
-milliseconds, default 30000 — the same window `ruvyxa start` gives a worker round-trip, so one
-project is bounded the same way under the development command and under its own build. The answer is
-`503` with `Retry-After`, because the render did not fail: this server stopped waiting for it, and a
+milliseconds, default 30000 — the same window `ruvyxa dev` gives a worker round-trip, so one project
+is bounded the same way under the development command and under its own build. The answer is `503`
+with `Retry-After`, because the render did not fail: this server stopped waiting for it, and a
 caller that retries may well be served. Only the wait for the response is bounded, never the body
 behind it, so a streamed document and a server-sent-event stream both run as long as they like once
 their headers are out. `RUVYXA_RENDER_TIMEOUT=0` turns it off for a deployment that genuinely
@@ -142,11 +138,10 @@ shutdown signal has arrived — so an orchestrator stops routing to a process th
 down rather than sending it work it is about to refuse. `HEAD` answers the same status. It is served
 ahead of routing and ahead of admission, because a probe that queues behind the renders it exists to
 report on says "unhealthy" when the server is merely busy, and the orchestrator restarts something
-that was working. `ruvyxa start` answers the same path the same way; the two hosts are held to
-`tests/fixtures/framework-endpoint-conformance.json`. A serverless deployment has no such path,
-because a function's liveness belongs to the platform that invokes it. The body carries a status and
-the runtime name and nothing else: it is a public path on a deployed server, and in-flight counts
-and queue depth are a load oracle for anyone willing to ask often enough.
+that was working. `ruvyxa dev` answers the same path the same way. A serverless deployment has no
+such path, because a function's liveness belongs to the platform that invokes it. The body carries a
+status and the runtime name and nothing else: it is a public path on a deployed server, and
+in-flight counts and queue depth are a load oracle for anyone willing to ask often enough.
 
 **Draining.** That answer is only worth writing if something can still reach it, so a shutdown
 signal does not close the socket. The process keeps listening, and keeps serving normally, for
@@ -176,7 +171,7 @@ on should not advertise that the endpoint is there. With it, a scrape must send
 `Authorization: Bearer <token>`; the token is compared in constant time, so the time a refusal takes
 does not say how long a guessed prefix was. These are exactly the numbers `/__ruvyxa/health`
 withholds, which is why they sit behind a token instead of beside the public probe. Standalone only:
-`ruvyxa start` admits and sheds the same way, but does not serve this endpoint.
+`ruvyxa start` runs the same server, so it answers here too.
 
 **Capacity.** More renders than the machine can run are refused rather than started.
 `RUVYXA_MAX_CONCURRENCY` is how many run at once — by default the container's share of the cores,
@@ -185,17 +180,16 @@ slows down the ones already going — and `RUVYXA_MAX_QUEUE` is how many may wai
 default. Past that a caller gets the same `503` with `Retry-After` rather than being parked on
 memory this process would have to keep. Unbounded, a burst larger than the machine becomes a heap
 holding every in-flight render at once, and the failure is not a slow server but an out-of-memory
-kill that takes the nearly-finished requests down with the ones that caused it. `ruvyxa start` reads
-the same two variables and refuses the same way, so one project sheds load identically under it and
-under its own build; `ruvyxa dev` defaults to off, because one developer with a browser is not a
-load event.
+kill that takes the nearly-finished requests down with the ones that caused it. `ruvyxa dev` reads
+the same two variables and defaults to off, because one developer with a browser is not a load
+event.
 
 A slot is held until the **response** exists, not until its body has finished, so a streamed
 document and a server-sent-event stream cost a slot for milliseconds rather than for their lifetime
-— a hundred concurrent streams against the default limits are all served. Static files never enter
-admission at all, so a page that is failing does not take its own stylesheet down with it.
-`RUVYXA_MAX_CONCURRENCY=0` turns admission off for a deployment that has something else in front of
-it doing this.
+— a hundred concurrent streams against the default limits are all served. Only a request that
+renders or runs an API handler takes one: a stored page, a published file, and a resized image are
+answered however many renders are running. `RUVYXA_MAX_CONCURRENCY=0` turns admission off for a
+deployment that has something else in front of it doing this.
 
 **Compression.** All three compress text-shaped responses — documents, JSON, JavaScript, CSS, SVG —
 with gzip when the client accepts it, and declare `Vary: Accept-Encoding` on every response that
@@ -203,7 +197,7 @@ could have been compressed so a shared cache keys them apart. Already-compressed
 video, fonts) are left alone, as are byte ranges, whose offsets describe the unencoded bytes. Set
 `RUVYXA_COMPRESSION=0` where a proxy or CDN in front already compresses; doing it twice only spends
 CPU on the smaller machine. The encoding is negotiated with `q=0` treated as a refusal, matching
-`ruvyxa start`. Brotli is deliberately not offered here: it has no `CompressionStream` format, so
+`ruvyxa dev`. Brotli is deliberately not offered here: it has no `CompressionStream` format, so
 supporting it would mean one runtime compressing better than the other two for the same build.
 
 ## Static hosting: publish only static output

@@ -10,22 +10,16 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, OnceLock, RwLock as StdRwLock};
-use std::task::{Context, Poll};
+use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 
 use crate::worker_protocol::{
-    StaticParamSegment, StaticParamsRoute, WarmupRoute, WorkerRequest, WorkerResponse,
-    base64_encode, next_request_id,
+    StaticParamSegment, StaticParamsRoute, WorkerRequest, WorkerResponse, next_request_id,
 };
-use axum::body::{Body, Bytes};
-use base64::Engine;
-use futures_core::Stream;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::{Mutex, Notify, mpsc};
+use tokio::sync::{Mutex, Notify, mpsc, oneshot};
 use tracing::{debug, error, info, warn};
 
 use ruvyxa_diagnostics::{Diagnostic, Result, RuvyxaError};
@@ -33,9 +27,9 @@ use ruvyxa_graph::RouteParams;
 
 use crate::JavaScriptRuntime;
 
-/// Number of worker processes to maintain in the pool.
-/// Defaults to the number of available CPU cores (clamped to 2..8) for optimal
-/// concurrency without over-subscribing memory.
+/// Most workers `ruvyxa dev` starts unless it is told otherwise. They compile
+/// browser modules and are idle for most of its life, so more of them costs
+/// memory and answers nothing sooner.
 const DEFAULT_POOL_SIZE: usize = 4;
 
 /// Minimum pool size regardless of configuration.
@@ -137,35 +131,6 @@ const DEFAULT_RETAINED_MODULE_URLS_PER_DEV_WORKER: usize = 64;
 
 const ISOLATED_RENDER_RECYCLE_ENV: &str = "RUVYXA_PRERENDER_RECYCLE_AFTER";
 
-/// Maximum number of decoded response frames waiting for one HTTP consumer.
-/// At 64 KiB per frame this bounds queued raw body data to roughly 1 MiB.
-/// A full channel is given [`STALLED_CONSUMER_BUDGET`] to drain one frame; a
-/// consumer that cannot is failed alone rather than holding the shared stdout
-/// reader, and with it every other request on the worker.
-const MAX_PENDING_RESPONSE_FRAMES: usize = 16;
-
-/// How long the shared stdout reader waits on one consumer whose channel is
-/// full before giving up on that consumer.
-///
-/// The reader serves every request on a process, so this is also the longest a
-/// single unread stream can delay every other response on the same worker —
-/// once, because the stream is failed and cancelled when it elapses. A client
-/// that is merely slow drains at least one frame in this time; one that has
-/// stopped reading does not.
-const STALLED_CONSUMER_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// How long a stream abandoned for stalling keeps its pending entry while the
-/// worker answers the cancel. Bounds the entry for a worker that never ends it.
-const STALLED_STREAM_DRAIN_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
-
-#[derive(Clone)]
-struct PendingResponse {
-    sender: mpsc::Sender<WorkerResponse>,
-    /// Set after an API response has started streaming. A worker exit must be
-    /// delivered to these consumers as a body error rather than a clean EOF.
-    streaming: Arc<AtomicBool>,
-}
-
 #[derive(Default)]
 struct PendingResponseSet {
     entries: Mutex<BTreeMap<String, PendingResponse>>,
@@ -228,33 +193,6 @@ impl PendingResponseSet {
         }
     }
 
-    /// Point `id`'s entry at a new sender, leaving the entry (and so the
-    /// in-flight count) in place. `false` when the entry is already gone.
-    async fn redirect(&self, id: &str, sender: mpsc::Sender<WorkerResponse>) -> bool {
-        match self.entries.lock().await.get_mut(id) {
-            Some(entry) => {
-                entry.sender = sender;
-                true
-            }
-            None => false,
-        }
-    }
-
-    async fn response(&self, id: &str, terminal: bool) -> Option<PendingResponse> {
-        if terminal {
-            return self.remove(id).await;
-        }
-        self.entries.lock().await.get(id).cloned()
-    }
-
-    async fn take_all(&self) -> BTreeMap<String, PendingResponse> {
-        let mut entries = self.entries.lock().await;
-        let pending = std::mem::take(&mut *entries);
-        self.count.store(0, Ordering::Release);
-        self.idle.notify_waiters();
-        pending
-    }
-
     async fn clear(&self) {
         let mut entries = self.entries.lock().await;
         entries.clear();
@@ -278,6 +216,7 @@ impl PendingResponseSet {
 }
 
 type PendingResponses = Arc<PendingResponseSet>;
+type PendingResponse = oneshot::Sender<WorkerResponse>;
 
 /// Owns one pending entry from the moment it is registered.
 ///
@@ -290,10 +229,6 @@ type PendingResponses = Arc<PendingResponseSet>;
 /// worker owes none for a request withdrawn before it was admitted, so such an
 /// entry stayed for the life of the process. Holding it in a guard makes every
 /// exit path, including the ones nobody writes, release it.
-///
-/// [`Self::hand_off`] is the one exception: a streamed body takes the entry
-/// over, because it must outlive the request's first frame until the worker
-/// ends the stream (see `WorkerBodyStream::cancel_abandoned_stream`).
 struct PendingEntry {
     pending: PendingResponses,
     id: String,
@@ -314,11 +249,6 @@ impl PendingEntry {
         self.armed = false;
         self.pending.remove(&self.id).await;
     }
-
-    /// A body stream now owns the entry's lifetime.
-    fn hand_off(mut self) {
-        self.armed = false;
-    }
 }
 
 impl Drop for PendingEntry {
@@ -328,26 +258,6 @@ impl Drop for PendingEntry {
         }
     }
 }
-
-struct ResponseChannel {
-    id: String,
-    receiver: mpsc::Receiver<WorkerResponse>,
-    streaming: Arc<AtomicBool>,
-}
-
-pub(crate) struct WorkerApiResponse {
-    pub response: WorkerResponse,
-    pub body: Option<Body>,
-    /// The terminal frame's fields, readable once the body has finished.
-    ///
-    /// A streamed server-components document carries its Flight payload here:
-    /// the payload is complete only when the render is, by which time the first
-    /// frame is long gone. Empty for every other streamed response.
-    pub trailer: WorkerStreamTrailer,
-}
-
-/// Shared slot the body stream fills from the frame that ends it.
-pub(crate) type WorkerStreamTrailer = Arc<OnceLock<WorkerResponse>>;
 
 /// A cloned handle to one worker's stdin queue, used to withdraw a request.
 ///
@@ -415,285 +325,6 @@ impl Drop for CancelOnDrop {
             handle.withdraw(&self.id);
         }
     }
-}
-
-struct WorkerBodyStream {
-    id: String,
-    receiver: mpsc::Receiver<WorkerResponse>,
-    pending: PendingResponses,
-    idle_timeout: std::time::Duration,
-    deadline: Pin<Box<tokio::time::Sleep>>,
-    finished: bool,
-    trailer: WorkerStreamTrailer,
-    /// How this stream tells the worker its reader has gone. `None` only when
-    /// the worker is already shutting down, which answers the same question.
-    cancel: Option<WorkerCancelHandle>,
-}
-
-impl WorkerBodyStream {
-    fn new(
-        channel: ResponseChannel,
-        pending: PendingResponses,
-        idle_timeout: std::time::Duration,
-        trailer: WorkerStreamTrailer,
-        cancel: Option<WorkerCancelHandle>,
-    ) -> Self {
-        Self {
-            id: channel.id,
-            receiver: channel.receiver,
-            pending,
-            idle_timeout,
-            deadline: Box::pin(tokio::time::sleep(idle_timeout)),
-            finished: false,
-            trailer,
-            cancel,
-        }
-    }
-
-    fn remove_pending(&self) {
-        let pending = Arc::clone(&self.pending);
-        let id = self.id.clone();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                pending.remove(&id).await;
-            });
-        }
-    }
-
-    /// A consumer walked away mid-stream.
-    ///
-    /// Two things have to happen here, and dropping the stream used to do
-    /// neither. The worker has to be told, because its stream loop is bounded
-    /// only by *idle* time between chunks and an actively producing response —
-    /// SSE, a long poll, a streamed document — is never idle. And the pending
-    /// entry has to stay until the worker's terminal frame, because `in_flight`
-    /// is that map's length: removing it here reported the busiest process in
-    /// the pool as the idlest, so `select_worker` sent it more work and
-    /// `drain_then_shutdown` believed it was done.
-    ///
-    /// The receiver moves into the drain task rather than being dropped with the
-    /// stream. The stdout reader `await`s on this bounded channel, so a full
-    /// queue nobody reads would stall every other request on the same worker;
-    /// and a send that fails makes the reader remove the entry, which is exactly
-    /// the bookkeeping this is trying to keep. The drain discards frames until
-    /// the worker ends the request, and gives up after the same idle budget a
-    /// live stream gets, so a worker that does not understand `cancel` cannot
-    /// strand the entry.
-    fn cancel_abandoned_stream(&mut self) {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        if let Some(cancel) = &self.cancel {
-            cancel.withdraw(&self.id);
-        }
-
-        let (_closed, placeholder) = mpsc::channel(1);
-        let mut receiver = std::mem::replace(&mut self.receiver, placeholder);
-        let pending = Arc::clone(&self.pending);
-        let id = self.id.clone();
-        let grace = self.idle_timeout;
-        runtime.spawn(async move {
-            let ended =
-                tokio::time::timeout(grace, async { while receiver.recv().await.is_some() {} })
-                    .await;
-            if ended.is_err() {
-                warn!(
-                    id,
-                    "worker did not end a cancelled response stream within its idle budget"
-                );
-            }
-            pending.remove(&id).await;
-        });
-    }
-}
-
-impl Stream for WorkerBodyStream {
-    type Item = std::result::Result<Bytes, io::Error>;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        match self.receiver.poll_recv(cx) {
-            Poll::Ready(Some(response)) => {
-                let idle_timeout = self.idle_timeout;
-                self.deadline
-                    .as_mut()
-                    .reset(tokio::time::Instant::now() + idle_timeout);
-
-                match response.frame.as_deref() {
-                    Some("api-chunk") => {
-                        let encoded = response.body_base64.ok_or_else(|| {
-                            io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "API stream chunk did not include bodyBase64",
-                            )
-                        });
-                        Poll::Ready(Some(encoded.and_then(|encoded| {
-                            base64::engine::general_purpose::STANDARD
-                                .decode(encoded)
-                                .map(Bytes::from)
-                                .map_err(|error| {
-                                    io::Error::new(
-                                        io::ErrorKind::InvalidData,
-                                        format!("API stream chunk was not valid base64: {error}"),
-                                    )
-                                })
-                        })))
-                    }
-                    Some("api-error") => {
-                        self.finished = true;
-                        Poll::Ready(Some(Err(io::Error::other(
-                            response
-                                .message
-                                .unwrap_or_else(|| "Node worker API stream failed".to_string()),
-                        ))))
-                    }
-                    Some("api-end") => {
-                        self.finished = true;
-                        // Before the stream closes, so a consumer that reads the
-                        // slot after its last item cannot race the write.
-                        let _ = self.trailer.set(response);
-                        Poll::Ready(None)
-                    }
-                    frame => {
-                        self.finished = true;
-                        // `finished` means "this stream is over", not "the entry
-                        // is gone": the stdout reader only removes an entry it
-                        // saw a terminal frame for, and `api-start` is not one.
-                        // A worker that repeats `api-start` mid-stream ends up
-                        // here, and without this the entry outlives every
-                        // consumer — `in_flight` never returns to zero, so the
-                        // worker is permanently avoided by `select_worker` and
-                        // retiring it waits out `WORKER_DRAIN_TIMEOUT`.
-                        // Removing an entry the reader already took is a no-op.
-                        self.remove_pending();
-                        Poll::Ready(Some(Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            format!("Unexpected worker API stream frame: {frame:?}"),
-                        ))))
-                    }
-                }
-            }
-            Poll::Ready(None) => {
-                self.finished = true;
-                Poll::Ready(Some(Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "Node worker API stream ended before api-end",
-                ))))
-            }
-            Poll::Pending => {
-                if self.deadline.as_mut().poll(cx).is_ready() {
-                    self.finished = true;
-                    self.remove_pending();
-                    Poll::Ready(Some(Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        format!(
-                            "Worker API response stream was idle for {}ms",
-                            self.idle_timeout.as_millis()
-                        ),
-                    ))))
-                } else {
-                    Poll::Pending
-                }
-            }
-        }
-    }
-}
-
-impl Drop for WorkerBodyStream {
-    fn drop(&mut self) {
-        if !self.finished {
-            self.cancel_abandoned_stream();
-        }
-    }
-}
-
-/// Hand one frame from the shared stdout reader to the request it belongs to.
-///
-/// The reader serves every request on the process, so it must never wait on
-/// one consumer for long: it used to `send(..).await` into the consumer's
-/// bounded channel, and a client that stopped reading an SSE body parked the
-/// reader — and with it every other response on the worker — for as long as
-/// the connection stayed open. A full channel now gets
-/// [`STALLED_CONSUMER_BUDGET`]; past that, this stream alone is failed.
-async fn deliver_frame(
-    pending: &PendingResponses,
-    id: &str,
-    entry: PendingResponse,
-    response: WorkerResponse,
-    cancel: &mpsc::WeakSender<String>,
-) {
-    use tokio::sync::mpsc::error::{SendTimeoutError, TrySendError};
-
-    let terminal = response.is_terminal();
-    let response = match entry.sender.try_send(response) {
-        Ok(()) => return,
-        Err(TrySendError::Closed(_)) => {
-            pending.remove(id).await;
-            return;
-        }
-        Err(TrySendError::Full(response)) => response,
-    };
-    match entry
-        .sender
-        .send_timeout(response, STALLED_CONSUMER_BUDGET)
-        .await
-    {
-        Ok(()) => {}
-        Err(SendTimeoutError::Closed(_)) => {
-            pending.remove(id).await;
-        }
-        Err(SendTimeoutError::Timeout(_)) => {
-            warn!(
-                id,
-                budget_ms = STALLED_CONSUMER_BUDGET.as_millis() as u64,
-                "response stream consumer stopped reading; failing that stream"
-            );
-            drop(entry);
-            abandon_stalled_stream(pending, id, terminal, cancel).await;
-        }
-    }
-}
-
-/// Fail a stream whose consumer stopped reading, without losing its entry.
-///
-/// The consumer's channel closes once its sender is gone, so its body ends in
-/// an error after the frames already queued — never a silently truncated
-/// response. The entry stays until the worker's terminal frame, because
-/// `in_flight` is that map's length and the worker is still producing; its
-/// frames go to a drain that discards them, bounded by
-/// [`STALLED_STREAM_DRAIN_GRACE`] for a worker that never answers `cancel`.
-async fn abandon_stalled_stream(
-    pending: &PendingResponses,
-    id: &str,
-    terminal: bool,
-    cancel: &mpsc::WeakSender<String>,
-) {
-    if terminal {
-        // The reader already removed the entry for this frame; dropping the
-        // last sender is all that is left to do.
-        return;
-    }
-    if let Some(stdin_tx) = cancel.upgrade() {
-        WorkerCancelHandle { stdin_tx }.withdraw(id);
-    }
-    let (drain_tx, mut drain_rx) = mpsc::channel(MAX_PENDING_RESPONSE_FRAMES);
-    if !pending.redirect(id, drain_tx).await {
-        return;
-    }
-    let pending = Arc::clone(pending);
-    let id = id.to_string();
-    tokio::spawn(async move {
-        let ended = tokio::time::timeout(STALLED_STREAM_DRAIN_GRACE, async {
-            while drain_rx.recv().await.is_some() {}
-        })
-        .await;
-        if ended.is_err() {
-            warn!(
-                id,
-                "worker did not end a stalled response stream within its grace"
-            );
-        }
-        pending.remove(&id).await;
-    });
 }
 
 // --- Worker Process ---
@@ -842,21 +473,9 @@ impl Worker {
             while let Some(line) = stdin_rx.recv().await {
                 if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
                     writer_alive.store(false, Ordering::Release);
-                    let pending = writer_pending.take_all().await;
-                    for (id, pending_response) in pending {
-                        if !pending_response.streaming.load(Ordering::Acquire) {
-                            // Dropping the sender makes the request receiver
-                            // fail immediately instead of waiting for a
-                            // response timeout. Stream consumers are handled
-                            // by the explicit api-error path below.
-                            continue;
-                        }
-                        let error = WorkerResponse::stream_error(
-                            id,
-                            "Node worker stdin closed before completing API response stream",
-                        );
-                        let _ = pending_response.sender.try_send(error);
-                    }
+                    // Dropping the senders makes every waiter fail now instead
+                    // of at its response timeout.
+                    writer_pending.clear().await;
                     break;
                 }
             }
@@ -894,9 +513,6 @@ impl Worker {
         // Spawn stdout reader task
         let reader_pending = pending.clone();
         let reader_alive = alive.clone();
-        // Weak, so the reader never keeps stdin open after `shutdown` drops
-        // the last strong sender to tell the worker to exit.
-        let reader_cancel = stdin_tx.downgrade();
         tokio::spawn(async move {
             let limit = max_worker_line_bytes();
             let mut reader = BufReader::new(stdout);
@@ -928,48 +544,13 @@ impl Worker {
                         continue;
                     }
                 };
-                let id = response.id.clone();
-                let terminal = response.is_terminal();
-                let starts_stream = response.frame.as_deref() == Some("api-start");
-                let pending_response = reader_pending.response(&id, terminal).await;
-                let Some(pending_response) = pending_response else {
-                    continue;
-                };
-
-                // A request becomes a stream the moment `api-start` is read,
-                // not when the HTTP consumer observes it. Marking it here keeps
-                // the transport-failure paths below correct even when the
-                // worker exits before the consumer task is scheduled.
-                if starts_stream {
-                    pending_response.streaming.store(true, Ordering::Release);
+                if let Some(waiter) = reader_pending.remove(&response.id).await {
+                    // The waiter may have given up in between.
+                    let _ = waiter.send(response);
                 }
-
-                deliver_frame(
-                    &reader_pending,
-                    &id,
-                    pending_response,
-                    response,
-                    &reader_cancel,
-                )
-                .await;
             }
-            // Requests that have not started streaming still observe their
-            // channel closing and let the pool replace the failed worker.
-            // Streams must instead receive an explicit error: a clean EOF is
-            // only valid after the worker has sent `api-end`.
             reader_alive.store(false, Ordering::Release);
-            let pending = reader_pending.take_all().await;
-            for (id, pending_response) in pending {
-                if !pending_response.streaming.load(Ordering::Acquire) {
-                    continue;
-                }
-
-                let error = WorkerResponse::stream_error(
-                    id,
-                    "Node worker exited before completing API response stream",
-                );
-                let _ = pending_response.sender.try_send(error);
-            }
+            reader_pending.clear().await;
             debug!("worker stdout reader exited");
         });
 
@@ -1062,7 +643,7 @@ impl Worker {
         // a poisoned lock and a request that will not serialize — are neither,
         // but both are unreachable in practice and replacing the process is a
         // safe answer to them.
-        let (mut channel, entry) = self
+        let (id, receiver, entry) = self
             .open_response(request, response_timeout)
             .await
             .map_err(WorkerSendFailure::Transport)?;
@@ -1071,27 +652,19 @@ impl Worker {
         // expires and when this future is dropped because the client
         // disconnected. Without it a request the host had given up on kept
         // rendering to completion with its response discarded on arrival.
-        let cancel = CancelOnDrop::new(&channel.id, self.cancel_handle());
-        let received = tokio::time::timeout(response_timeout, channel.receiver.recv()).await;
-        // Unconditionally, on every path. This request has exactly one frame,
-        // so the entry is the stdout reader's to remove when that frame is
-        // terminal — and nobody's when it is not. A non-terminal frame here
-        // would leave an entry whose receiver has just been dropped, which
-        // `wait_until_idle` can never observe as idle: retiring that worker
-        // would then hang until `WORKER_DRAIN_TIMEOUT`. Removing an entry the
-        // reader already took is a no-op, so this costs one lock. If this
-        // future is dropped during the wait above, `entry`'s own `Drop` does
-        // the same — the worker owes no frame for a request it withdrew before
-        // admitting it, so nothing else ever would.
+        let cancel = CancelOnDrop::new(&id, self.cancel_handle());
+        let received = tokio::time::timeout(response_timeout, receiver).await;
+        // A no-op when the reader took the entry with its answer. If this future
+        // is dropped during the wait above, `entry`'s own `Drop` does the same.
         entry.release().await;
 
         match received {
-            Ok(Some(response)) => {
+            Ok(Ok(response)) => {
                 self.consecutive_timeouts.store(0, Ordering::Release);
                 cancel.answered();
                 Ok(response)
             }
-            Ok(None) => {
+            Ok(Err(_)) => {
                 // The channel is gone with the process behind it; there is no
                 // longer any work to withdraw.
                 cancel.answered();
@@ -1100,80 +673,6 @@ impl Worker {
                 )))
             }
             Err(_) => Err(self.record_timeout(response_timeout)),
-        }
-    }
-
-    async fn start_api_response(
-        &self,
-        request: &WorkerRequest,
-        response_timeout: std::time::Duration,
-    ) -> std::result::Result<WorkerApiResponse, WorkerSendFailure> {
-        let (mut channel, entry) = self
-            .open_response(request, response_timeout)
-            .await
-            .map_err(WorkerSendFailure::Transport)?;
-        // Covers the wait for the *first* frame only. Once the body exists,
-        // `WorkerBodyStream` owns cancellation — and the pending entry — for
-        // the rest of the response. Until then `entry` releases it on every
-        // early exit, including this future being dropped.
-        let cancel = CancelOnDrop::new(&channel.id, self.cancel_handle());
-        let response = match tokio::time::timeout(response_timeout, channel.receiver.recv()).await {
-            Ok(Some(response)) => {
-                self.consecutive_timeouts.store(0, Ordering::Release);
-                response
-            }
-            Ok(None) => {
-                cancel.answered();
-                return Err(WorkerSendFailure::Transport(RuvyxaError::Message(
-                    "Worker response channel closed unexpectedly".to_string(),
-                )));
-            }
-            Err(_) => {
-                entry.release().await;
-                return Err(self.record_timeout(response_timeout));
-            }
-        };
-
-        match response.frame.as_deref() {
-            Some("api-start") => {
-                cancel.answered();
-                entry.hand_off();
-                // The stdout reader already flagged this request as streaming;
-                // repeat it here so the flag holds for any caller that builds a
-                // body stream without going through that reader.
-                channel.streaming.store(true, Ordering::Release);
-                let trailer: WorkerStreamTrailer = Arc::new(OnceLock::new());
-                Ok(WorkerApiResponse {
-                    response,
-                    body: Some(Body::from_stream(WorkerBodyStream::new(
-                        channel,
-                        Arc::clone(&self.pending),
-                        response_timeout,
-                        Arc::clone(&trailer),
-                        self.cancel_handle(),
-                    ))),
-                    trailer,
-                })
-            }
-            None => {
-                // A legacy one-message response: complete on arrival, so there
-                // is nothing left for the guard to withdraw.
-                cancel.answered();
-                Ok(WorkerApiResponse {
-                    response,
-                    body: None,
-                    trailer: Arc::new(OnceLock::new()),
-                })
-            }
-            frame => {
-                entry.release().await;
-                // A live worker that opens with a frame this side cannot
-                // interpret has lost the protocol, not merely this request:
-                // treat it the way a broken pipe is treated.
-                Err(WorkerSendFailure::Transport(RuvyxaError::Message(format!(
-                    "Worker returned an unexpected first API response frame: {frame:?}"
-                ))))
-            }
         }
     }
 
@@ -1221,7 +720,7 @@ impl Worker {
         &self,
         request: &WorkerRequest,
         response_timeout: std::time::Duration,
-    ) -> Result<(ResponseChannel, PendingEntry)> {
+    ) -> Result<(String, oneshot::Receiver<WorkerResponse>, PendingEntry)> {
         if !self.alive.load(Ordering::Acquire) {
             return Err(RuvyxaError::Message(
                 "Worker process has exited".to_string(),
@@ -1239,17 +738,8 @@ impl Worker {
             .ok_or_else(|| RuvyxaError::Message("Worker process is shutting down".to_string()))?;
 
         let id = request.id().to_string();
-        let (sender, receiver) = mpsc::channel(MAX_PENDING_RESPONSE_FRAMES);
-        let streaming = Arc::new(AtomicBool::new(false));
-        self.pending
-            .insert(
-                id.clone(),
-                PendingResponse {
-                    sender,
-                    streaming: Arc::clone(&streaming),
-                },
-            )
-            .await;
+        let (sender, receiver) = oneshot::channel();
+        self.pending.insert(id.clone(), sender).await;
         // Created before the first `.await` that follows the insert: a caller
         // dropped while its line waits for a full stdin queue has sent the
         // worker nothing, so no cancel is owed, but the entry still has to go.
@@ -1278,14 +768,7 @@ impl Worker {
             }
         }
 
-        Ok((
-            ResponseChannel {
-                id,
-                receiver,
-                streaming,
-            },
-            entry,
-        ))
+        Ok((id, receiver, entry))
     }
 }
 
@@ -1322,43 +805,6 @@ pub struct NodeWorkerPool {
     recycle_generation: AtomicU64,
 }
 
-/// One server-side page render.
-///
-/// Grouped into a struct rather than passed as seven positional arguments
-/// because `request_path`, `route_path`, and `method` are all `&str` and
-/// transposing two of them compiles.
-pub struct RenderSsrRequest<'a> {
-    pub project_root: &'a Path,
-    pub app_dir: &'a Path,
-    pub page_file: &'a Path,
-    pub request_path: &'a str,
-    /// Original path and query. Kept separate so query data reaches the
-    /// request context without changing route or render-path semantics.
-    pub request_target: &'a str,
-    /// Route pattern, not the concrete URL.
-    pub route_path: &'a str,
-    pub params: &'a RouteParams,
-    /// Ordered request headers, for `cookies()` and `headers()`.
-    pub headers: &'a [(String, String)],
-    pub method: &'a str,
-    /// Whether this route opted into the React Server Components pipeline.
-    pub server_components: bool,
-    /// A `<form action={fn}>` this request is the submission of.
-    pub form_action: Option<PostedForm<'a>>,
-}
-
-/// A form submitted to a page by a browser that is running no JavaScript.
-///
-/// The hydrated page posts to `/__ruvyxa/rsc` and patches itself from the
-/// reply. A page whose bundle has not loaded — or never will — submits the form
-/// the way HTML always has: to the URL it is on, with the reference id in a
-/// hidden field React wrote while rendering it.
-#[derive(Debug, Clone, Copy)]
-pub struct PostedForm<'a> {
-    pub content_type: &'a str,
-    pub body: &'a [u8],
-}
-
 /// One pre-render, whether at build time or on an ISR revalidation.
 ///
 /// A struct rather than eight positional arguments: the two `&str` route
@@ -1376,39 +822,6 @@ pub struct RenderSsgRequest<'a> {
     pub mode: &'a str,
     /// Whether this route opted into the React Server Components pipeline.
     pub server_components: bool,
-}
-
-/// One public Flight render, bound to the client artifact requesting it.
-pub(crate) struct RenderFlightRequest<'a> {
-    pub project_root: &'a Path,
-    pub app_dir: &'a Path,
-    pub page_file: &'a Path,
-    pub request_path: &'a str,
-    pub route_path: &'a str,
-    pub params: &'a RouteParams,
-    pub artifact_version: &'a str,
-}
-
-pub(crate) struct RenderApiRequest<'a> {
-    pub project_root: &'a Path,
-    pub route_file: &'a Path,
-    pub method: &'a str,
-    pub request_path: &'a str,
-    pub headers: &'a [(String, String)],
-    pub body: Option<&'a [u8]>,
-    pub params: &'a RouteParams,
-    pub known_inputs_version: Option<&'a str>,
-}
-
-pub(crate) struct RenderActionRequest<'a> {
-    pub project_root: &'a Path,
-    pub action_file: &'a Path,
-    pub action_name: &'a str,
-    pub payload_json: &'a str,
-    pub content_type: &'a str,
-    pub request_path: &'a str,
-    pub headers: &'a [(String, String)],
-    pub known_inputs_version: Option<&'a str>,
 }
 
 impl NodeWorkerPool {
@@ -1491,8 +904,8 @@ impl NodeWorkerPool {
                 .and_then(|value| value.parse::<usize>().ok())
                 .unwrap_or_else(|| {
                     std::thread::available_parallelism()
-                        .map(usize::from)
-                        .unwrap_or(DEFAULT_POOL_SIZE)
+                        .map_or(DEFAULT_POOL_SIZE, usize::from)
+                        .min(DEFAULT_POOL_SIZE)
                 })
                 .clamp(MIN_POOL_SIZE, MAX_POOL_SIZE),
         };
@@ -1640,13 +1053,10 @@ impl NodeWorkerPool {
             .as_ref()
             .err()
             .is_some_and(WorkerSendFailure::warrants_replacement);
-        if replace
-            && let Some(replacement) = self.replace_failed_worker(index, &worker).await
-            && request.is_idempotent()
-        {
+        if replace && let Some(replacement) = self.replace_failed_worker(index, &worker).await {
             warn!(
                 failed_worker = index,
-                "retrying idempotent request on replacement worker"
+                "retrying the request on a replacement worker"
             );
             active_worker = replacement;
             response = active_worker.send(&request, self.response_timeout).await;
@@ -1984,43 +1394,6 @@ impl NodeWorkerPool {
         active
     }
 
-    /// Invalidate bundle caches in all workers concurrently (called on file change).
-    ///
-    /// Sends the invalidation request to all workers in parallel rather than
-    /// sequentially, reducing latency from `n * RTT` to `max(RTT)`.
-    pub async fn invalidate(&self, paths: Vec<String>) {
-        let Ok(workers) = self.workers.read().map(|workers| workers.clone()) else {
-            warn!("worker pool lock poisoned during invalidation");
-            return;
-        };
-        // Build one request per worker (each needs its own unique id).
-        let requests: Vec<WorkerRequest> = (0..workers.len())
-            .map(|_| WorkerRequest::Invalidate {
-                id: next_request_id(),
-                paths: paths.clone(),
-                trace_id: None,
-            })
-            .collect();
-
-        // Send all concurrently — tokio::join! doesn't work for dynamic counts,
-        // so we collect futures and poll them all.
-        let mut set = tokio::task::JoinSet::new();
-        for (i, request) in requests.into_iter().enumerate() {
-            let Ok(stdin_tx) = workers[i].stdin_tx.lock().map(|guard| guard.clone()) else {
-                warn!(worker = i, "worker stdin lock poisoned during invalidation");
-                continue;
-            };
-            set.spawn(async move {
-                let line = serde_json::to_string(&request).unwrap_or_default() + "\n";
-                if let Some(stdin_tx) = stdin_tx {
-                    let _ = stdin_tx.send(line).await;
-                }
-            });
-        }
-        // Wait for all to complete.
-        while set.join_next().await.is_some() {}
-    }
-
     /// Queue cache invalidation from a synchronous file-watcher callback.
     ///
     /// `notify` invokes callbacks on its own OS thread, where no Tokio runtime
@@ -2061,218 +1434,7 @@ impl NodeWorkerPool {
         }
     }
 
-    /// Pre-warm module caches in a worker by importing route bundles during idle time.
-    ///
-    /// This eliminates the cold-start penalty for the first request to each route.
-    /// Warm every worker because Node's ESM cache is process-local.
-    pub async fn warmup(&self, project_root: &str, routes: Vec<WarmupRoute>) -> usize {
-        let Ok(workers) = self.workers.read().map(|workers| workers.clone()) else {
-            warn!("worker pool lock poisoned during warmup");
-            return 0;
-        };
-        if routes.is_empty() || workers.is_empty() {
-            return 0;
-        }
-
-        let mut pending = tokio::task::JoinSet::new();
-        for (index, worker) in workers.iter().enumerate() {
-            let worker = worker.clone();
-            let project_root = project_root.to_string();
-            let routes = routes.clone();
-            let response_timeout = self.response_timeout;
-            pending.spawn(async move {
-                let request = WorkerRequest::Warmup {
-                    id: next_request_id(),
-                    project_root,
-                    routes,
-                };
-                let response = worker.send(&request, response_timeout).await;
-                (index, worker, response)
-            });
-        }
-
-        let mut warmed = 0;
-        while let Some(result) = pending.join_next().await {
-            match result {
-                Ok((index, worker, Ok(response))) if response.ok => {
-                    warmed += response.warmed.unwrap_or_default();
-                    self.retire_worker_if_saturated(
-                        index,
-                        &worker,
-                        response.retained_module_urls,
-                        false,
-                    )
-                    .await;
-                }
-                Ok((index, worker, Ok(response))) => {
-                    debug!(message = ?response.message, "worker warmup returned non-ok");
-                    self.retire_worker_if_saturated(
-                        index,
-                        &worker,
-                        response.retained_module_urls,
-                        false,
-                    )
-                    .await;
-                }
-                Ok((_, _, Err(_))) | Err(_) => {
-                    // Non-fatal: warmup is an optimization, not a requirement.
-                }
-            }
-        }
-        debug!(warmed, workers = workers.len(), "worker warmup completed");
-        warmed
-    }
-
     // --- Convenience methods for each render type ---
-
-    pub async fn render_ssr(&self, page: RenderSsrRequest<'_>) -> Result<WorkerResponse> {
-        let request = WorkerRequest::Ssr {
-            id: next_request_id(),
-            project_root: page.project_root.display().to_string(),
-            app_dir: page.app_dir.display().to_string(),
-            page_file: page.page_file.display().to_string(),
-            request_path: page.request_path.to_string(),
-            request_target: page.request_target.to_string(),
-            route_path: page.route_path.to_string(),
-            params: page.params.clone(),
-            header_pairs: page.headers.to_vec(),
-            method: page.method.to_ascii_uppercase(),
-            server_components: page.server_components,
-            form_content_type: page.form_action.map(|form| form.content_type.to_string()),
-            form_body: page.form_action.map(|form| base64_encode(form.body)),
-        };
-        self.send(request).await
-    }
-
-    pub(crate) async fn render_flight(
-        &self,
-        page: RenderFlightRequest<'_>,
-    ) -> Result<WorkerResponse> {
-        self.send(WorkerRequest::Flight {
-            id: next_request_id(),
-            project_root: page.project_root.display().to_string(),
-            app_dir: page.app_dir.display().to_string(),
-            page_file: page.page_file.display().to_string(),
-            request_path: page.request_path.to_string(),
-            route_path: page.route_path.to_string(),
-            params: page.params.clone(),
-            artifact_version: page.artifact_version.to_string(),
-        })
-        .await
-    }
-
-    pub(crate) async fn render_api(&self, api: RenderApiRequest<'_>) -> Result<WorkerApiResponse> {
-        let headers = api.headers.iter().cloned().collect::<BTreeMap<_, _>>();
-        let body_base64 = api.body.map(base64_encode);
-        let request = WorkerRequest::Api {
-            id: next_request_id(),
-            project_root: api.project_root.display().to_string(),
-            route_file: api.route_file.display().to_string(),
-            method: api.method.to_string(),
-            request_path: api.request_path.to_string(),
-            headers,
-            header_pairs: api.headers.to_vec(),
-            // Keep the legacy field for text-only workers. Binary data is sent
-            // exclusively through the explicitly tagged base64 field.
-            body: api
-                .body
-                .and_then(|body| std::str::from_utf8(body).ok().map(str::to_string)),
-            body_base64,
-            stream_response: true,
-            params: api.params.clone(),
-            known_inputs_version: api.known_inputs_version.map(str::to_string),
-        };
-        let (index, worker) = self.select_worker().await?;
-        let response = worker
-            .start_api_response(&request, self.response_timeout)
-            .await;
-        match &response {
-            // A timed-out route handler is not a dead process; killing it here
-            // would take every concurrent request on this worker with it.
-            Err(failure) if failure.warrants_replacement() => {
-                self.replace_failed_worker(index, &worker).await;
-            }
-            Err(_) => {}
-            Ok(api_response) => {
-                // Importing the route module is complete before `api-start`, so
-                // its retention telemetry is final for this request. Remove a
-                // saturated worker from selection now; the retirement path keeps
-                // it alive until the framed body reaches api-end or is dropped.
-                self.retire_worker_if_saturated(
-                    index,
-                    &worker,
-                    api_response.response.retained_module_urls,
-                    false,
-                )
-                .await;
-            }
-        }
-        response.map_err(RuvyxaError::from)
-    }
-
-    /// Render a server-components document as a stream.
-    ///
-    /// Framed like an API response because it is the same shape: a body the
-    /// host forwards as it arrives rather than a value it waits for. The Flight
-    /// payload comes back in the trailer, after the last chunk, because it is
-    /// only complete once the render is.
-    pub(crate) async fn render_rsc_document(
-        &self,
-        page: RenderSsrRequest<'_>,
-    ) -> Result<WorkerApiResponse> {
-        let request = WorkerRequest::RscDocument {
-            id: next_request_id(),
-            project_root: page.project_root.display().to_string(),
-            app_dir: page.app_dir.display().to_string(),
-            page_file: page.page_file.display().to_string(),
-            request_path: page.request_path.to_string(),
-            request_target: page.request_target.to_string(),
-            route_path: page.route_path.to_string(),
-            params: page.params.clone(),
-            header_pairs: page.headers.to_vec(),
-            method: page.method.to_ascii_uppercase(),
-            form_content_type: page.form_action.map(|form| form.content_type.to_string()),
-            form_body: page.form_action.map(|form| base64_encode(form.body)),
-        };
-        let (index, worker) = self.select_worker().await?;
-        let response = worker
-            .start_api_response(&request, self.response_timeout)
-            .await;
-        match &response {
-            Err(failure) if failure.warrants_replacement() => {
-                self.replace_failed_worker(index, &worker).await;
-            }
-            Err(_) => {}
-            Ok(streamed) => {
-                self.retire_worker_if_saturated(
-                    index,
-                    &worker,
-                    streamed.response.retained_module_urls,
-                    false,
-                )
-                .await;
-            }
-        }
-        response.map_err(RuvyxaError::from)
-    }
-
-    pub(crate) async fn render_action(
-        &self,
-        action: RenderActionRequest<'_>,
-    ) -> Result<WorkerResponse> {
-        let request = WorkerRequest::Action {
-            id: next_request_id(),
-            project_root: action.project_root.display().to_string(),
-            action_file: action.action_file.display().to_string(),
-            action_name: action.action_name.to_string(),
-            payload_json: action.payload_json.to_string(),
-            content_type: action.content_type.to_string(),
-            request_path: action.request_path.to_string(),
-            header_pairs: action.headers.to_vec(),
-            known_inputs_version: action.known_inputs_version.map(str::to_string),
-        };
-        self.send(request).await
-    }
 
     #[allow(clippy::too_many_arguments)]
     pub async fn render_client(
@@ -2308,56 +1470,6 @@ impl NodeWorkerPool {
             id: next_request_id(),
             project_root: project_root.display().to_string(),
             name: name.to_string(),
-        })
-        .await
-    }
-
-    /// Render a server-components route's Flight payload for a soft navigation.
-    pub(crate) async fn render_rsc_payload(
-        &self,
-        page: RenderSsrRequest<'_>,
-    ) -> Result<WorkerResponse> {
-        self.send(WorkerRequest::RscPayload {
-            id: next_request_id(),
-            project_root: page.project_root.display().to_string(),
-            app_dir: page.app_dir.display().to_string(),
-            page_file: page.page_file.display().to_string(),
-            request_path: page.request_path.to_string(),
-            request_target: page.request_target.to_string(),
-            route_path: page.route_path.to_string(),
-            params: page.params.clone(),
-            header_pairs: page.headers.to_vec(),
-            method: page.method.to_ascii_uppercase(),
-        })
-        .await
-    }
-
-    /// Run one of a server-components route's server functions.
-    ///
-    /// `body` is handed over base64-encoded because React's encoder produces
-    /// UTF-8 text for plain arguments and multipart bytes when one of them is a
-    /// file, and the worker protocol is line-delimited JSON.
-    pub(crate) async fn render_rsc_action(
-        &self,
-        page: RenderSsrRequest<'_>,
-        reference: &str,
-        content_type: &str,
-        body: &[u8],
-    ) -> Result<WorkerResponse> {
-        self.send(WorkerRequest::RscAction {
-            id: next_request_id(),
-            project_root: page.project_root.display().to_string(),
-            app_dir: page.app_dir.display().to_string(),
-            page_file: page.page_file.display().to_string(),
-            request_path: page.request_path.to_string(),
-            request_target: page.request_target.to_string(),
-            route_path: page.route_path.to_string(),
-            params: page.params.clone(),
-            header_pairs: page.headers.to_vec(),
-            method: page.method.to_ascii_uppercase(),
-            reference: reference.to_string(),
-            content_type: content_type.to_string(),
-            body: base64_encode(body),
         })
         .await
     }
@@ -2958,17 +2070,8 @@ mod tests {
         pool.retained_module_urls_per_worker = Some(2);
 
         // Register an in-flight sibling request on the same worker.
-        let (sender, _receiver) = mpsc::channel(1);
-        worker
-            .pending
-            .insert(
-                "sibling".to_string(),
-                PendingResponse {
-                    sender,
-                    streaming: Arc::new(AtomicBool::new(false)),
-                },
-            )
-            .await;
+        let (sender, _receiver) = oneshot::channel();
+        worker.pending.insert("sibling".to_string(), sender).await;
         assert_eq!(worker.in_flight(), 1);
 
         pool.retire_worker_if_saturated(0, &worker, Some(2), false)
@@ -3110,7 +2213,7 @@ mod tests {
             })
             .await
             .expect("replacement worker must accept requests");
-        assert_eq!(response.pong, Some(true));
+        assert!(response.ok);
 
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
@@ -3509,306 +2612,6 @@ mod tests {
         pool.shutdown().await;
     }
 
-    #[tokio::test]
-    async fn api_body_stream_decodes_binary_frames_without_text_conversion() {
-        let (sender, receiver) = mpsc::channel(2);
-        sender
-            .send(WorkerResponse {
-                id: "stream".to_string(),
-                ok: true,
-                frame: Some("api-chunk".to_string()),
-                body_base64: Some("AP+ADQo=".to_string()),
-                ..WorkerResponse::default()
-            })
-            .await
-            .unwrap();
-        sender
-            .send(WorkerResponse {
-                id: "stream".to_string(),
-                ok: true,
-                frame: Some("api-end".to_string()),
-                ..WorkerResponse::default()
-            })
-            .await
-            .unwrap();
-        drop(sender);
-
-        let body = Body::from_stream(WorkerBodyStream::new(
-            ResponseChannel {
-                id: "stream".to_string(),
-                receiver,
-                streaming: Arc::new(AtomicBool::new(true)),
-            },
-            Arc::new(PendingResponseSet::default()),
-            std::time::Duration::from_secs(1),
-            Arc::new(OnceLock::new()),
-            None,
-        ));
-        let bytes = axum::body::to_bytes(body, 1024).await.unwrap();
-
-        assert_eq!(bytes.as_ref(), &[0, 255, 128, 13, 10]);
-    }
-
-    /// A frame the stream rejects still releases the worker's pending entry.
-    ///
-    /// Ending the stream and releasing the entry are two different things. The
-    /// stdout reader only removes an entry it has seen a terminal frame for,
-    /// and `api-start` is not terminal — so a worker that repeats it mid-stream
-    /// ends the body here while leaving the entry behind, and nothing else ever
-    /// removes it. `in_flight` then never returns to zero: `select_worker`
-    /// permanently avoids the worker as its busiest, and retiring it sits out
-    /// the full `WORKER_DRAIN_TIMEOUT` before the process is closed.
-    #[tokio::test]
-    async fn a_rejected_stream_frame_releases_the_pending_entry() {
-        let pending: PendingResponses = Arc::new(PendingResponseSet::default());
-        let (sender, receiver) = mpsc::channel(2);
-        let streaming = Arc::new(AtomicBool::new(true));
-        pending
-            .insert(
-                "stream".to_string(),
-                PendingResponse {
-                    sender: sender.clone(),
-                    streaming: Arc::clone(&streaming),
-                },
-            )
-            .await;
-        // A second `api-start`: not a chunk, not an end, and not terminal, so
-        // the reader that delivered it kept the entry.
-        sender
-            .send(WorkerResponse {
-                id: "stream".to_string(),
-                ok: true,
-                frame: Some("api-start".to_string()),
-                ..WorkerResponse::default()
-            })
-            .await
-            .unwrap();
-        drop(sender);
-        assert_eq!(pending.len(), 1);
-
-        let body = Body::from_stream(WorkerBodyStream::new(
-            ResponseChannel {
-                id: "stream".to_string(),
-                receiver,
-                streaming,
-            },
-            Arc::clone(&pending),
-            std::time::Duration::from_secs(1),
-            Arc::new(OnceLock::new()),
-            None,
-        ));
-        let error = axum::body::to_bytes(body, 1024).await.unwrap_err();
-        assert!(error.to_string().contains("Unexpected worker API stream"));
-
-        // Removal is spawned, so give that task a turn rather than asserting on
-        // scheduling order.
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            while pending.len() != 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the rejected stream never released its pending entry");
-    }
-
-    #[tokio::test]
-    async fn api_body_stream_rejects_eof_before_api_end() {
-        let (sender, receiver) = mpsc::channel(1);
-        sender
-            .send(WorkerResponse {
-                id: "stream".to_string(),
-                ok: true,
-                frame: Some("api-chunk".to_string()),
-                body_base64: Some("AA==".to_string()),
-                ..WorkerResponse::default()
-            })
-            .await
-            .unwrap();
-        drop(sender);
-
-        let body = Body::from_stream(WorkerBodyStream::new(
-            ResponseChannel {
-                id: "stream".to_string(),
-                receiver,
-                streaming: Arc::new(AtomicBool::new(true)),
-            },
-            Arc::new(PendingResponseSet::default()),
-            std::time::Duration::from_secs(1),
-            Arc::new(OnceLock::new()),
-            None,
-        ));
-        let error = axum::body::to_bytes(body, 1024).await.unwrap_err();
-
-        assert!(error.to_string().contains("before api-end"));
-    }
-
-    #[tokio::test]
-    async fn api_body_stream_propagates_worker_errors() {
-        let (sender, receiver) = mpsc::channel(1);
-        sender
-            .send(WorkerResponse::stream_error(
-                "stream".to_string(),
-                "route stream failed",
-            ))
-            .await
-            .unwrap();
-        drop(sender);
-
-        let body = Body::from_stream(WorkerBodyStream::new(
-            ResponseChannel {
-                id: "stream".to_string(),
-                receiver,
-                streaming: Arc::new(AtomicBool::new(true)),
-            },
-            Arc::new(PendingResponseSet::default()),
-            std::time::Duration::from_secs(1),
-            Arc::new(OnceLock::new()),
-            None,
-        ));
-        let error = axum::body::to_bytes(body, 1024).await.unwrap_err();
-
-        assert!(error.to_string().contains("route stream failed"));
-    }
-
-    #[tokio::test]
-    async fn api_body_stream_times_out_when_worker_stalls() {
-        let (_sender, receiver) = mpsc::channel::<WorkerResponse>(1);
-        let body = Body::from_stream(WorkerBodyStream::new(
-            ResponseChannel {
-                id: "stream".to_string(),
-                receiver,
-                streaming: Arc::new(AtomicBool::new(true)),
-            },
-            Arc::new(PendingResponseSet::default()),
-            std::time::Duration::from_millis(20),
-            Arc::new(OnceLock::new()),
-            None,
-        ));
-        let error = axum::body::to_bytes(body, 1024).await.unwrap_err();
-
-        assert!(error.to_string().contains("idle for 20ms"));
-    }
-
-    #[tokio::test]
-    async fn api_response_accepts_legacy_single_message_workers() {
-        let temp = tempfile::tempdir().unwrap();
-        let worker_script = temp.path().join("worker.mjs");
-        std::fs::write(
-            &worker_script,
-            "import { createInterface } from 'node:readline'; createInterface({ input: process.stdin }).on('line', (line) => { const { id } = JSON.parse(line); process.stdout.write(JSON.stringify({ id, ok: true, status: 200, body: 'legacy' }) + '\\n'); });",
-        )
-        .unwrap();
-        let worker = Worker::spawn(&worker_script, &BTreeMap::new(), JavaScriptRuntime::Node)
-            .await
-            .unwrap();
-        let request = WorkerRequest::Api {
-            id: next_request_id(),
-            project_root: temp.path().display().to_string(),
-            route_file: temp.path().join("route.mjs").display().to_string(),
-            method: "GET".to_string(),
-            request_path: "/api/legacy".to_string(),
-            headers: BTreeMap::new(),
-            header_pairs: Vec::new(),
-            body: None,
-            body_base64: None,
-            stream_response: true,
-            params: BTreeMap::new(),
-            known_inputs_version: None,
-        };
-
-        let response = worker
-            .start_api_response(&request, std::time::Duration::from_secs(2))
-            .await
-            .unwrap();
-
-        assert!(response.body.is_none());
-        assert_eq!(response.response.body.as_deref(), Some("legacy"));
-        worker.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn api_response_queue_applies_backpressure_without_truncating_body() {
-        let temp = tempfile::tempdir().unwrap();
-        let worker_script = temp.path().join("worker.mjs");
-        std::fs::write(
-            &worker_script,
-            "import { createInterface } from 'node:readline'; createInterface({ input: process.stdin }).on('line', (line) => { const { id } = JSON.parse(line); const write = (value) => process.stdout.write(JSON.stringify({ id, ...value }) + '\\n'); write({ frame: 'api-start', ok: true, status: 200 }); for (let index = 0; index < 17; index++) write({ frame: 'api-chunk', ok: true, bodyBase64: 'AA==' }); write({ frame: 'api-end', ok: true }); });",
-        )
-        .unwrap();
-        let worker = Worker::spawn(&worker_script, &BTreeMap::new(), JavaScriptRuntime::Node)
-            .await
-            .unwrap();
-        let request = WorkerRequest::Api {
-            id: next_request_id(),
-            project_root: temp.path().display().to_string(),
-            route_file: temp.path().join("route.mjs").display().to_string(),
-            method: "GET".to_string(),
-            request_path: "/api/overflow".to_string(),
-            headers: BTreeMap::new(),
-            header_pairs: Vec::new(),
-            body: None,
-            body_base64: None,
-            stream_response: true,
-            params: BTreeMap::new(),
-            known_inputs_version: None,
-        };
-        let response = worker
-            .start_api_response(&request, std::time::Duration::from_secs(2))
-            .await
-            .unwrap();
-
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let body = axum::body::to_bytes(response.body.unwrap(), 1024)
-            .await
-            .unwrap();
-
-        assert_eq!(body.len(), 17);
-        worker.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn api_response_stream_reports_worker_exit_before_api_end() {
-        let temp = tempfile::tempdir().unwrap();
-        let worker_script = temp.path().join("worker.mjs");
-        std::fs::write(
-            &worker_script,
-            "import { createInterface } from 'node:readline'; createInterface({ input: process.stdin }).on('line', (line) => { const { id } = JSON.parse(line); const write = (value, done) => process.stdout.write(JSON.stringify({ id, ...value }) + '\\n', done); write({ frame: 'api-start', ok: true, status: 200 }); write({ frame: 'api-chunk', ok: true, bodyBase64: 'AA==' }, () => process.exit(0)); });",
-        )
-        .unwrap();
-        let worker = Worker::spawn(&worker_script, &BTreeMap::new(), JavaScriptRuntime::Node)
-            .await
-            .unwrap();
-        let request = WorkerRequest::Api {
-            id: next_request_id(),
-            project_root: temp.path().display().to_string(),
-            route_file: temp.path().join("route.mjs").display().to_string(),
-            method: "GET".to_string(),
-            request_path: "/api/interrupted".to_string(),
-            headers: BTreeMap::new(),
-            header_pairs: Vec::new(),
-            body: None,
-            body_base64: None,
-            stream_response: true,
-            params: BTreeMap::new(),
-            known_inputs_version: None,
-        };
-
-        let response = worker
-            .start_api_response(&request, std::time::Duration::from_secs(2))
-            .await
-            .unwrap();
-        let error = axum::body::to_bytes(response.body.unwrap(), 1024)
-            .await
-            .unwrap_err();
-
-        assert!(
-            error
-                .to_string()
-                .contains("exited before completing API response stream")
-        );
-        worker.shutdown().await;
-    }
-
     /// Shutdown reaches a worker that was retired and is still draining.
     ///
     /// A retired worker leaves `self.workers`, so the only thing that used to
@@ -3846,16 +2649,10 @@ mod tests {
 
         // Held for the rest of the test: dropping the receiver would let the
         // entry be reaped and the worker would drain on its own.
-        let (sender, _receiver) = mpsc::channel::<WorkerResponse>(MAX_PENDING_RESPONSE_FRAMES);
+        let (sender, _receiver) = oneshot::channel();
         retired
             .pending
-            .insert(
-                "in-flight".to_string(),
-                PendingResponse {
-                    sender,
-                    streaming: Arc::new(AtomicBool::new(false)),
-                },
-            )
+            .insert("in-flight".to_string(), sender)
             .await;
 
         assert_eq!(pool.recycle().await.unwrap(), 1);
@@ -3962,90 +2759,6 @@ process.stdin.resume()
         );
         assert_eq!(pids[3], pids[4], "{pids:?}");
         assert_eq!(pids[4], pids[5], "{pids:?}");
-        pool.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn api_only_retention_retires_after_the_stream_drains() {
-        let temp = tempfile::tempdir().unwrap();
-        let worker_script = temp.path().join("worker.mjs");
-        std::fs::write(
-            &worker_script,
-            r#"
-import { createInterface } from 'node:readline'
-createInterface({ input: process.stdin }).on('line', (line) => {
-  const { id } = JSON.parse(line)
-  process.stdout.write(JSON.stringify({
-    id,
-    frame: 'api-start',
-    ok: true,
-    status: 200,
-    headers: {},
-    headerPairs: [],
-    retainedModuleUrls: 2,
-  }) + '\n')
-  setTimeout(() => process.stdout.write(JSON.stringify({
-    id,
-    frame: 'api-end',
-    ok: true,
-    retainedModuleUrls: 2,
-  }) + '\n'), 500)
-})
-process.stdin.resume()
-"#,
-        )
-        .unwrap();
-
-        let worker = Arc::new(
-            Worker::spawn(&worker_script, &BTreeMap::new(), JavaScriptRuntime::Node)
-                .await
-                .unwrap(),
-        );
-        let pool = pool_over(
-            vec![Arc::clone(&worker)],
-            worker_script,
-            std::time::Duration::from_secs(2),
-            Some(2),
-        );
-        let params = BTreeMap::new();
-        let route_file = temp.path().join("route.ts");
-
-        let response = pool
-            .render_api(RenderApiRequest {
-                project_root: temp.path(),
-                route_file: &route_file,
-                method: "GET",
-                request_path: "/api/only",
-                headers: &[],
-                body: None,
-                params: &params,
-                known_inputs_version: None,
-            })
-            .await
-            .unwrap();
-
-        assert!(
-            !Arc::ptr_eq(&pool.workers.read().unwrap()[0], &worker),
-            "api-start telemetry must remove the saturated worker from selection"
-        );
-        assert!(
-            worker.child.lock().await.is_some(),
-            "the old process must remain alive until api-end"
-        );
-        let body = axum::body::to_bytes(response.body.unwrap(), 1024)
-            .await
-            .unwrap();
-        assert!(body.is_empty());
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            loop {
-                if worker.child.lock().await.is_none() {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the streamed API worker was not shut down after api-end");
         pool.shutdown().await;
     }
 
@@ -4197,7 +2910,6 @@ process.stdin.resume()
         .expect("worker replacement failed");
 
         assert!(response.ok);
-        assert_eq!(response.pong, Some(true));
         assert!(!Arc::ptr_eq(
             &failed_worker,
             &pool.workers.read().expect("worker pool lock poisoned")[0]
@@ -4229,16 +2941,8 @@ process.stdin.resume()
         // Register three in-flight requests on the first worker without touching
         // the second, so a load-aware selector must route away from it.
         for _ in 0..3 {
-            let (sender, _receiver) = mpsc::channel(1);
-            busy.pending
-                .insert(
-                    next_request_id(),
-                    PendingResponse {
-                        sender,
-                        streaming: Arc::new(AtomicBool::new(false)),
-                    },
-                )
-                .await;
+            let (sender, _receiver) = oneshot::channel();
+            busy.pending.insert(next_request_id(), sender).await;
         }
 
         let pool = pool_over(
@@ -4303,25 +3007,19 @@ process.stdin.resume()
     #[tokio::test]
     async fn pending_response_count_tracks_the_map_lifecycle() {
         let pending = PendingResponseSet::default();
-        let response = || {
-            let (sender, _receiver) = mpsc::channel(1);
-            PendingResponse {
-                sender,
-                streaming: Arc::new(AtomicBool::new(false)),
-            }
-        };
+        let response = || oneshot::channel().0;
 
         pending.insert("first".to_string(), response()).await;
         assert_eq!(pending.len(), 1);
-        assert!(pending.response("first", false).await.is_some());
-        assert_eq!(pending.len(), 1);
-        assert!(pending.response("first", true).await.is_some());
+        assert!(pending.remove("first").await.is_some());
+        assert_eq!(pending.len(), 0);
+        assert!(pending.remove("first").await.is_none());
         assert_eq!(pending.len(), 0);
 
         pending.insert("second".to_string(), response()).await;
         pending.insert("third".to_string(), response()).await;
         assert_eq!(pending.len(), 2);
-        assert_eq!(pending.take_all().await.len(), 2);
+        pending.clear().await;
         assert_eq!(pending.len(), 0);
     }
 
@@ -4362,181 +3060,8 @@ process.stdin.resume()
         pool.shutdown().await;
     }
 
-    /// A single-frame request leaves nothing behind, whatever frame arrives.
-    ///
-    /// `send` is used for the requests that answer in one frame, so the stdout
-    /// reader removes the entry only when it sees a terminal one. A worker that
-    /// replied with a non-terminal frame instead used to leave an entry whose
-    /// receiver had just been dropped — a pending count that never returns to
-    /// zero, so retiring that worker waited out the full drain timeout on every
-    /// recycle. Nothing in the protocol should produce that frame; the point is
-    /// that a worker which does cannot strand the pool.
-    #[tokio::test]
-    async fn a_single_frame_request_never_strands_its_pending_entry() {
-        for frame in [None, Some("api-start")] {
-            let (stdin_tx, mut stdin_rx) = mpsc::channel::<String>(4);
-            let worker = stub_worker(Some(stdin_tx));
-            let request = ssg_request(true);
-
-            let responder = {
-                let worker = Arc::clone(&worker);
-                tokio::spawn(async move {
-                    let line = stdin_rx.recv().await.expect("the request reaches stdin");
-                    let id = request_id_of(&line);
-                    // Exactly what the stdout reader does: a non-terminal frame
-                    // keeps the entry, a terminal one takes it.
-                    let terminal = frame.is_none();
-                    let pending = worker
-                        .pending
-                        .response(&id, terminal)
-                        .await
-                        .expect("the request registered a pending response");
-                    let _ = pending
-                        .sender
-                        .send(WorkerResponse {
-                            id,
-                            frame: frame.map(str::to_string),
-                            ..Default::default()
-                        })
-                        .await;
-                })
-            };
-
-            let sent = worker
-                .send(&request, std::time::Duration::from_secs(5))
-                .await;
-            responder.await.unwrap();
-
-            assert!(sent.is_ok(), "frame {frame:?} should answer the request");
-            assert_eq!(
-                worker.pending.len(),
-                0,
-                "frame {frame:?} left a pending entry behind"
-            );
-            // The property that actually matters: the worker can be retired
-            // without waiting out the drain ceiling.
-            tokio::time::timeout(
-                std::time::Duration::from_secs(1),
-                worker.pending.wait_until_idle(),
-            )
-            .await
-            .unwrap_or_else(|_| panic!("frame {frame:?} left the worker undrainable"));
-        }
-    }
-
-    /// Register one streamed request on a worker the way `open_response` does,
-    /// and hand back the body the host would serve plus the sender the stdout
-    /// reader would write frames to.
-    async fn streamed_body(
-        worker: &Arc<Worker>,
-        id: &str,
-        idle_timeout: std::time::Duration,
-    ) -> (Body, mpsc::Sender<WorkerResponse>) {
-        let (sender, receiver) = mpsc::channel(MAX_PENDING_RESPONSE_FRAMES);
-        let streaming = Arc::new(AtomicBool::new(true));
-        worker
-            .pending
-            .insert(
-                id.to_string(),
-                PendingResponse {
-                    sender: sender.clone(),
-                    streaming: Arc::clone(&streaming),
-                },
-            )
-            .await;
-        let body = Body::from_stream(WorkerBodyStream::new(
-            ResponseChannel {
-                id: id.to_string(),
-                receiver,
-                streaming,
-            },
-            Arc::clone(&worker.pending),
-            idle_timeout,
-            Arc::new(OnceLock::new()),
-            worker.cancel_handle(),
-        ));
-        (body, sender)
-    }
-
-    fn stream_chunk(id: &str) -> WorkerResponse {
-        WorkerResponse {
-            id: id.to_string(),
-            ok: true,
-            frame: Some("api-chunk".to_string()),
-            body_base64: Some("AA==".to_string()),
-            ..WorkerResponse::default()
-        }
-    }
-
     fn parse_frame(line: &str) -> serde_json::Value {
         serde_json::from_str(line.trim()).expect("worker frames are JSON")
-    }
-
-    /// A reader that walked away has to reach the worker, and until the worker
-    /// says the request is over it is still work in flight.
-    ///
-    /// Dropping the body used to remove the host's pending entry and do nothing
-    /// else. The worker's stream loop is bounded only by *idle* time between
-    /// chunks, so an SSE route kept producing forever — and because
-    /// `in_flight` is that same map's length, `select_worker` saw the busiest
-    /// process in the pool as the idlest and routed more work onto it.
-    #[tokio::test]
-    async fn an_abandoned_stream_is_cancelled_and_stays_in_flight_until_the_worker_ends_it() {
-        let (stdin_tx, mut stdin_rx) = mpsc::channel::<String>(8);
-        let worker = stub_worker(Some(stdin_tx));
-        let (body, sender) =
-            streamed_body(&worker, "stream", std::time::Duration::from_secs(30)).await;
-
-        // A worker mid-produce: a chunk is already queued and unread, which is
-        // exactly the state a disconnect leaves an SSE response in.
-        sender.send(stream_chunk("stream")).await.unwrap();
-        drop(body);
-
-        let line = tokio::time::timeout(std::time::Duration::from_secs(2), stdin_rx.recv())
-            .await
-            .expect("the drop must queue a cancel without waiting on the worker")
-            .expect("the cancel reaches the worker's stdin");
-        let cancel = parse_frame(&line);
-        assert_eq!(cancel["type"], "cancel");
-        assert_eq!(cancel["id"], "stream");
-
-        assert_eq!(
-            worker.in_flight(),
-            1,
-            "an abandoned stream is still work until the worker ends it"
-        );
-
-        // The stdout reader's terminal frame is what releases it.
-        let pending = worker
-            .pending
-            .response("stream", true)
-            .await
-            .expect("the entry survives the drop");
-        drop(pending);
-        assert_eq!(worker.in_flight(), 0);
-    }
-
-    /// The retained entry is bounded: a worker that does not understand
-    /// `cancel` — an older `packages/ruvyxa` beside a newer CLI — must not be
-    /// able to strand one, because `wait_until_idle` would then sit out the full
-    /// `WORKER_DRAIN_TIMEOUT` and `select_worker` would avoid the process for
-    /// the life of the server.
-    #[tokio::test]
-    async fn a_cancelled_stream_the_worker_never_ends_is_released_after_its_idle_budget() {
-        let (stdin_tx, _stdin_rx) = mpsc::channel::<String>(8);
-        let worker = stub_worker(Some(stdin_tx));
-        // `_sender` is held: the channel staying open is what makes this the
-        // silent-worker case rather than the closed-channel one.
-        let (body, _sender) =
-            streamed_body(&worker, "stream", std::time::Duration::from_millis(50)).await;
-        drop(body);
-
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            worker.pending.wait_until_idle(),
-        )
-        .await
-        .expect("a silent worker must not strand the cancelled entry");
     }
 
     /// A host deadline that expires leaves the worker rendering a response
@@ -4595,21 +3120,6 @@ process.stdin.resume()
         .expect("a worker whose only waiter was dropped must be idle");
     }
 
-    /// The same drop on the streamed path, before the first frame arrives.
-    #[tokio::test]
-    async fn abandoning_a_stream_before_its_first_frame_releases_its_entry() {
-        let (stdin_tx, _stdin_rx) = mpsc::channel::<String>(8);
-        let worker = stub_worker(Some(stdin_tx));
-
-        let abandoned = tokio::time::timeout(
-            std::time::Duration::from_millis(50),
-            worker.start_api_response(&api_stream_request(), std::time::Duration::from_secs(30)),
-        )
-        .await;
-        assert!(abandoned.is_err(), "the first frame never arrives");
-        assert_eq!(worker.in_flight(), 0);
-    }
-
     /// A caller dropped while its line waits for room in a full stdin queue.
     ///
     /// The entry is registered before the enqueue, and the enqueue is an
@@ -4643,150 +3153,6 @@ process.stdin.resume()
         assert_eq!(worker.in_flight(), 0);
     }
 
-    /// A worker script whose API responses stream until they are cancelled.
-    ///
-    /// The shape of the finding: chunks arrive faster than any idle timeout, so
-    /// nothing but an explicit `cancel` can end the response. It reads the frame
-    /// the way `packages/ruvyxa/runtime/worker-pool.mjs` does — by `type` and
-    /// the `id` of the request being withdrawn — so this test fails if the two
-    /// sides ever stop agreeing on that shape.
-    fn write_streaming_worker_script(path: &Path) {
-        std::fs::write(
-            path,
-            "import { createInterface } from 'node:readline';\n\
-             const producing = new Map();\n\
-             const write = (frame) => process.stdout.write(JSON.stringify(frame) + '\\n');\n\
-             const rl = createInterface({ input: process.stdin });\n\
-             rl.on('line', (line) => {\n\
-             const request = JSON.parse(line);\n\
-             if (request.type === 'cancel') {\n\
-             const timer = producing.get(request.id);\n\
-             if (!timer) return;\n\
-             clearInterval(timer);\n\
-             producing.delete(request.id);\n\
-             write({ id: request.id, frame: 'api-error', ok: false, code: 'RUV1704', message: 'cancelled' });\n\
-             return;\n\
-             }\n\
-             write({ id: request.id, frame: 'api-start', ok: true, status: 200, headers: {} });\n\
-             producing.set(request.id, setInterval(() => write({ id: request.id, frame: 'api-chunk', ok: true, bodyBase64: 'AA==' }), 20));\n\
-             });\n\
-             rl.on('close', () => process.exit(0));\n",
-        )
-        .unwrap();
-    }
-
-    fn api_stream_request() -> WorkerRequest {
-        WorkerRequest::Api {
-            id: next_request_id(),
-            project_root: "/project".to_string(),
-            route_file: "/project/app/api/events/route.ts".to_string(),
-            method: "GET".to_string(),
-            request_path: "/api/events".to_string(),
-            headers: BTreeMap::new(),
-            header_pairs: Vec::new(),
-            body: None,
-            body_base64: None,
-            stream_response: true,
-            params: BTreeMap::new(),
-            known_inputs_version: None,
-        }
-    }
-
-    /// The whole path over a real pipe: a reader disconnects, a Node worker
-    /// receives the withdrawal, and the response ends.
-    ///
-    /// The unit tests above stop at the host's stdin queue, which cannot show
-    /// that the frame the host writes is the frame the worker reads. This runs
-    /// against a script that only ever stops when it is told to, so the
-    /// assertion below can only pass if the cancel crossed the pipe and was
-    /// understood.
-    #[tokio::test]
-    async fn a_dropped_stream_body_reaches_a_real_worker_as_a_cancel() {
-        let temp = tempfile::tempdir().unwrap();
-        let worker_script = temp.path().join("worker.mjs");
-        write_streaming_worker_script(&worker_script);
-        let worker = Arc::new(
-            Worker::spawn(&worker_script, &BTreeMap::new(), JavaScriptRuntime::Node)
-                .await
-                .unwrap(),
-        );
-
-        let request = api_stream_request();
-        let started = worker
-            // Generous, so the drain's own grace cannot be what ends this test:
-            // only the worker's terminal frame can.
-            .start_api_response(&request, std::time::Duration::from_secs(30))
-            .await
-            .expect("the worker starts streaming");
-        let body = started.body.expect("a streamed response carries a body");
-        assert_eq!(worker.in_flight(), 1);
-
-        drop(body);
-
-        tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            worker.pending.wait_until_idle(),
-        )
-        .await
-        .expect("the cancelled stream never reached a terminal frame");
-        worker.shutdown().await;
-    }
-
-    /// One consumer that stops reading cannot stall every other request on the
-    /// same worker.
-    ///
-    /// The stdout reader is shared by every request on a process, and it
-    /// `await`ed each frame into its consumer's bounded channel. A connected
-    /// client that never read an SSE body filled that channel, parked the
-    /// reader, and from then on no response from that worker reached anybody.
-    /// The stalled stream is the one that must fail, and the worker is told to
-    /// stop producing it.
-    #[tokio::test]
-    async fn a_stalled_stream_consumer_does_not_block_other_requests_on_the_worker() {
-        let temp = tempfile::tempdir().unwrap();
-        let worker_script = temp.path().join("worker.mjs");
-        write_streaming_worker_script(&worker_script);
-        let worker = Arc::new(
-            Worker::spawn(&worker_script, &BTreeMap::new(), JavaScriptRuntime::Node)
-                .await
-                .unwrap(),
-        );
-
-        let stalled = worker
-            .start_api_response(&api_stream_request(), std::time::Duration::from_secs(30))
-            .await
-            .expect("the first stream starts");
-        let stalled_body = stalled.body.expect("a streamed response carries a body");
-        // Long enough for the 16-frame channel to fill at one chunk per 20ms.
-        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-
-        let second = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            worker.start_api_response(&api_stream_request(), std::time::Duration::from_secs(30)),
-        )
-        .await
-        .expect("a request on the same worker was stalled behind an unread stream")
-        .expect("the second stream starts");
-
-        // The stalled stream ends in an error rather than a silently
-        // truncated body, and the worker stops producing it.
-        let collected = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            axum::body::to_bytes(stalled_body, usize::MAX),
-        )
-        .await
-        .expect("the stalled stream must end");
-        assert!(collected.is_err(), "a dropped frame must fail the body");
-        drop(second);
-        tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            worker.pending.wait_until_idle(),
-        )
-        .await
-        .expect("both streams must reach a terminal frame");
-        worker.shutdown().await;
-    }
-
     /// An answered request is not cancelled: the frame the guard would send
     /// would name an id the worker has already forgotten, and a worker that
     /// reused ids would abort the wrong work.
@@ -4803,17 +3169,14 @@ process.stdin.resume()
                 let id = request_id_of(&line);
                 let pending = worker
                     .pending
-                    .response(&id, true)
+                    .remove(&id)
                     .await
                     .expect("the request registered a pending response");
-                let _ = pending
-                    .sender
-                    .send(WorkerResponse {
-                        id,
-                        ok: true,
-                        ..WorkerResponse::default()
-                    })
-                    .await;
+                let _ = pending.send(WorkerResponse {
+                    id,
+                    ok: true,
+                    ..WorkerResponse::default()
+                });
                 stdin_rx
             })
         };

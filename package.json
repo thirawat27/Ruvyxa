@@ -1,6 +1,6 @@
 {
   "name": "ruvyxa-monorepo",
-  "version": "1.2.0",
+  "version": "2.0.0-next.0",
   "private": true,
   "type": "module",
   "description": "A production-minded web framework built around clarity, speed, control, and predictable application delivery.",
@@ -32,19 +32,18 @@
     "test:full-flow": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/test-full-flow.ps1",
     "publish:dry-run": "pnpm -r --filter '{./packages/**}' --filter '!@ruvyxa/cli-*' publish --access public --dry-run",
     "check:silent-defaults": "node scripts/check-silent-defaults.mjs",
-    "check:cross-language-constants": "node scripts/check-cross-language-constants.mjs",
-    "smoke:redis": "node scripts/smoke-redis-stores.mjs"
+    "check:cross-language-constants": "node scripts/check-cross-language-constants.mjs"
   },
   "devDependencies": {
     "@types/node": "24.19.4",
-    "knip": "6.53.0",
-    "oxlint": "1.96.0",
-    "postcss": "^8.5.34",
-    "prettier": "3.10.2",
+    "knip": "6.59.0",
+    "oxlint": "1.99.0",
+    "postcss": "^8.5.35",
+    "prettier": "3.10.3",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-server-dom-webpack": "19.3.1",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "engines": {
     "node": ">=24.19.0"

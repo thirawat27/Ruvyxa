@@ -107,7 +107,6 @@ describe('client bootstrap contract', () => {
     const globalNamePattern = Object.values(fixture.globals).join('|')
     for (const file of [
       'crates/ruvyxa_dev_server/src/html_document.rs',
-      'crates/ruvyxa_dev_server/src/render_pipeline.rs',
       'crates/ruvyxa_cli/src/prerender.rs',
     ]) {
       // Comments stripped first: these files explain in prose what the old

@@ -4,7 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 
-import { parseByteRange } from '../../../packages/ruvyxa/runtime/serverless-handler.mjs'
+import { parseByteRange } from '../../../packages/ruvyxa/runtime/static-paths.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const fixture = JSON.parse(
@@ -12,15 +12,8 @@ const fixture = JSON.parse(
 )
 
 /**
- * `ruvyxa start` and a standalone/node deployment serve the same `public/`
- * directory from two different programs. A `<video>` that scrubs under one has
- * to scrub under the other, and the arithmetic that decides it — inclusive
- * ends, suffix ranges longer than the file, a start exactly at the length — is
- * written out in Rust and again in JavaScript.
- *
- * `crates/ruvyxa_dev_server/src/static_assets.rs` replays this same file, so a
- * rule changed in one language and not the other fails here rather than after
- * a deploy.
+ * The arithmetic a scrubbed `<video>` depends on: inclusive ends, suffix ranges
+ * longer than the file, a start exactly at the length.
  */
 describe('byte-range conformance', () => {
   it('carries cases', () => {

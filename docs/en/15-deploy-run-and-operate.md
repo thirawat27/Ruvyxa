@@ -19,6 +19,17 @@ accepts Node, Bun, Deno, static, Vercel, Netlify, Cloudflare, Railway, Render, F
 adapter package name. Adapters are build-output contracts; inspect the selected adapter package
 before assuming platform configuration, health checks, or scaling semantics.
 
+## Adapter status
+
+| Adapter                                                         | Status in 2.0 | What was run                                             |
+| --------------------------------------------------------------- | ------------- | -------------------------------------------------------- |
+| Node, Bun, Deno, static                                         | Stable        | The emitted output, on the real runtime or a web server  |
+| Vercel, Netlify, Cloudflare, AWS, Firebase, Railway, and Render | Experimental  | The emitted output, locally, called as the platform does |
+
+An experimental adapter has not been deployed to its platform with 2.0. Start with a preview
+deployment, and check server actions on Firebase and `cache.handler` invalidation on Cloudflare and
+Vercel Edge in particular.
+
 ## Operations sequence
 
 ```mermaid
@@ -57,23 +68,26 @@ health/readiness endpoint.
 
 ## What a deployed build serves
 
-A build artifact runs the same request pipeline as `ruvyxa start`, not a reduced one:
+Every build writes a server to `<outDir>/deploy/<runtime>/`, whatever the target or adapter, and
+`ruvyxa start` and `ruvyxa preview` run that server. A self-hosted deployment is the same program:
+
+- It is one process on one CPU core. Run one instance per core behind a load balancer when a site is
+  limited by CPU, and set `cache.handler` so the instances share revalidated pages.
+- `ruvyxa start` runs the server for the runtime the project was built with. The Node build also
+  runs on Bun and Deno; to use their own servers, build with `--runtime bun` or `--runtime deno`.
+- On Linux and macOS `ruvyxa start` becomes the server process, so signals reach it directly. On
+  Windows it waits beside it, and the server stops when the command does.
 
 | Feature                                                             | `dev` / `start` | Deployed build    |
 | ------------------------------------------------------------------- | --------------- | ----------------- |
 | Page routes and API routes                                          | yes             | yes               |
 | Server actions (`POST /__ruvyxa/action`)                            | yes             | yes               |
 | `headers()`, `redirects()`, `rewrites()`, `proxy.handler`           | yes             | yes               |
-| `@ruvyxa/auth` (mounted through `route.ts`)                         | yes             | yes               |
 | On-demand images (`/__ruvyxa/image`)                                | yes             | adapter-dependent |
-| Native realtime and presence                                        | yes             | no                |
 | `security.apiLimit`, `security.headers`, `security.trustedProxyIps` | yes             | yes               |
 
 Server actions and `proxy.handler` are compiled into the function artifact from `ruvyxa.config`, so
-a project using either needs no extra configuration to deploy. Realtime and presence need a socket
-upgrade that no build artifact can perform; `ruvyxa build` prints `RUV2205` naming the endpoint that
-will be missing, and `ruvyxa check` reports the same under its capability parity rows. Serve those
-projects with `ruvyxa start`.
+a project using either needs no extra configuration to deploy.
 
 Selecting an adapter that cannot serve something the project uses fails the build rather than
 deploying a site that answers 404: a static adapter with a server action or a `proxy.handler`
@@ -204,11 +218,9 @@ notice, not an error, and nothing in the deployment misbehaves because of it.
 
 ## Platform limits
 
-Native realtime requires a long-lived Node/Bun build; Deno supports the full server route set but
-does not host native realtime. A static adapter needs prerendered pages and cannot render arbitrary
-SSR at runtime. Containers, Kubernetes, load balancers, backup/recovery, high availability, and
-provider-specific configuration are not defined by this repository; choose and document them in your
-deployment environment.
+A static adapter needs prerendered pages and cannot render arbitrary SSR at runtime. Containers,
+Kubernetes, load balancers, backup/recovery, high availability, and provider-specific configuration
+are not defined by this repository; choose and document them in your deployment environment.
 
 For the exact artifacts and verified handoff command for every first-party adapter, continue with
 [Platform adapter guide](20-platform-adapter-guide.md). It separates generated provider files from

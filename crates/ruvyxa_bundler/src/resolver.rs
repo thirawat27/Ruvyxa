@@ -3670,27 +3670,27 @@ mod tests {
         let components = app.join("components");
         fs::create_dir_all(&components).unwrap();
 
-        // Build a small dependency tree:
         // page.tsx → Button.tsx, Card.tsx
         // Button.tsx → utils.ts
         // Card.tsx → utils.ts (shared dep)
+        // No JSX: its runtime could resolve above the temporary directory.
         fs::write(
             app.join("page.tsx"),
             r#"import Button from "./components/Button";
 import Card from "./components/Card";
-export default function Page() { return <Button /><Card /> }"#,
+export default function Page() { return [Button(), Card()] }"#,
         )
         .unwrap();
         fs::write(
             components.join("Button.tsx"),
             r#"import { cn } from "./utils";
-export default function Button() { return <button className={cn("btn")} /> }"#,
+export default function Button() { return cn("btn") }"#,
         )
         .unwrap();
         fs::write(
             components.join("Card.tsx"),
             r#"import { cn } from "./utils";
-export default function Card() { return <div className={cn("card")} /> }"#,
+export default function Card() { return cn("card") }"#,
         )
         .unwrap();
         fs::write(
@@ -3712,8 +3712,7 @@ export default function Card() { return <div className={cn("card")} /> }"#,
             resolve_graph_with_cache(&entry_source, "ruvyxa:test-entry.tsx", &root, &app, &cache)
                 .unwrap();
 
-        // Should find: entry + page + Button + Card + utils = 5 modules
-        assert_eq!(result.len(), 5);
+        assert_eq!(result.len(), 5); // entry, page, Button, Card, utils
 
         // utils.ts should appear in deps of both Button and Card
         let utils_path =

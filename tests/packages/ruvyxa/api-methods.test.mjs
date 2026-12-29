@@ -23,7 +23,7 @@ describe('which export answers a route request', () => {
     assert.equal(selected.method, 'GET')
     // The headers GET would send, without the content — RFC 9110 §9.3.2. Every
     // uptime monitor, link checker, and CDN revalidation sends HEAD first, and
-    // all three hosts used to refuse it with a 405.
+    // the server used to refuse it with a 405.
     assert.equal(selected.omitBody, true)
   })
 
@@ -66,27 +66,20 @@ describe('what a refusal says', () => {
   })
 })
 
-describe('the three hosts that dispatch API routes', () => {
-  // Each had its own `mod[method]` and its own bare 405. They agreed, and they
-  // were wrong in the same two ways — which is what a rule copied three times
-  // does. A fourth copy would be invisible until it drifted.
-  const hosts = ['serverless-handler.mjs', 'worker-pool.mjs', 'api-renderer.mjs']
-
-  it('all read the rule from one module', async () => {
-    for (const host of hosts) {
-      const source = await readFile(
-        path.join(workspaceRoot, 'packages/ruvyxa/runtime', host),
-        'utf8',
-      )
-      assert.match(source, /from '\.\/api-methods\.mjs'/, host)
-      assert.doesNotMatch(source, /mod\[method(?:\.toUpperCase\(\))?\]/, host)
-    }
+describe('the host that dispatches API routes', () => {
+  it('reads the rule from the shared module', async () => {
+    const source = await readFile(
+      path.join(workspaceRoot, 'packages/ruvyxa/runtime/serverless-handler.mjs'),
+      'utf8',
+    )
+    assert.match(source, /from '\.\/api-methods\.mjs'/)
+    assert.doesNotMatch(source, /mod\[method(?:\.toUpperCase\(\))?\]/)
   })
 
   it('is registered everywhere a runtime module has to be', async () => {
-    // A new `runtime/*.mjs` that is missing from any of these is absent exactly
-    // where nobody looks: the published tarball, a deployed function directory,
-    // or the hash that decides whether prerendered output is stale.
+    // A new `runtime/*.mjs` that is missing from either of these is absent
+    // exactly where nobody looks: the published tarball or a deployed function
+    // directory.
     const manifest = JSON.parse(
       await readFile(path.join(workspaceRoot, 'packages/ruvyxa/package.json'), 'utf8'),
     )
@@ -94,11 +87,5 @@ describe('the three hosts that dispatch API routes', () => {
 
     const { HANDLER_RUNTIME_FILES } = await import(runtimeUrl('serverless-handler.mjs'))
     assert.ok(HANDLER_RUNTIME_FILES.includes('api-methods.mjs'))
-
-    const artifactCache = await readFile(
-      path.join(workspaceRoot, 'crates/ruvyxa_cli/src/artifact_cache.rs'),
-      'utf8',
-    )
-    assert.match(artifactCache, /"api-methods\.mjs"/)
   })
 })

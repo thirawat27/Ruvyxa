@@ -67,7 +67,6 @@ npm run routes:json                # Machine-readable route tree
 npm run analyze:html               # Interactive self-contained bundle report
 npm run adds -- form              # Scaffold form + validated Server Action
 npm run adds -- data-table        # Scaffold a typed client data table
-npm run adds -- auth              # Scaffold an @ruvyxa/auth flow
 npm run doctor                    # Check project health and environment
 npm run trace -- <path>           # Inspect route matching
 npm run bench                     # Benchmark discovery, validation, builds
@@ -200,12 +199,7 @@ conditions and run in a fixed order ahead of routing. `proxy.handler` runs for t
 Anything that used to generate a file is a `route.ts` under `app/`; startup work is `register()` in
 `instrumentation.ts`. See the Request pipeline guide for the whole pipeline.
 
-## Content engine and state packages
-
-For production stateful features, Ruvyxa also ships `@ruvyxa/database`, `@ruvyxa/auth`, and
-`@ruvyxa/realtime`. Database and auth use explicit durable adapters rather than process-global
-state. Native realtime is action-driven and served by the Axum host; every adapter build reports
-`RUV2205` because no build artifact serves the socket.
+## Content engine
 
 `content: true` turns the content engine on: `/content.json`, the search index, the RSS feed, and
 `/llms.txt` are derived from the same Markdown/MDX graph, served live under `ruvyxa dev` and written
@@ -215,24 +209,23 @@ under `assets/` by `ruvyxa build` so they ship with static and hybrid adapters. 
 
 ## Runtime Architecture
 
-The `ruvyxa` package includes a persistent Node/Bun render worker pool (`runtime/worker-pool.mjs`)
-and the project worker (`runtime/project-worker.mjs`). Each worker loads `ruvyxa.config.ts` once and
-serves validated NDJSON calls: `proxy.handler` and dev content artifacts for the native server, and
-MDX compilation, React-compiler transforms, and content-artifact writes for a production build. The
-native server can use 1–8 processes for `proxy.handler`; module state is shared only inside one
-process. Calls default to a 30-second timeout, and repeated HTTP headers survive the native bridge.
-React-compiler source maps are forwarded into generated client maps.
+Requests are answered by one server program, the same one a deployment runs. `ruvyxa dev` starts it
+through `runtime/dev-server.mjs` and compiles routes as they are asked for; `ruvyxa start` runs the
+built one. The other runtime files compile: `runtime/worker-pool.mjs` pre-renders static pages and
+bundles browser code, and `runtime/project-worker.mjs` loads `ruvyxa.config.ts` once and runs MDX
+compilation, React-compiler transforms, and content-artifact writes for a build. React-compiler
+source maps are forwarded into generated client maps.
 
 The runtime files included in this package:
 
-| File                          | Purpose                                                                          |
-| ----------------------------- | -------------------------------------------------------------------------------- |
-| `runtime/worker-pool.mjs`     | Persistent IPC worker for all rendering (SSR, SSG/ISR/PPR, API, actions, client) |
-| `runtime/ssr-renderer.mjs`    | Standalone SSR fallback used when the worker pool is unavailable                 |
-| `runtime/compiler.mjs`        | Oxc-backed runtime compiler used by all Node/Bun renderers                       |
-| `runtime/api-renderer.mjs`    | Standalone API route fallback used when the worker pool is unavailable           |
-| `runtime/config-renderer.mjs` | Config file loading                                                              |
-| `runtime/project-worker.mjs`  | Persistent project worker: proxy, MDX, React compiler, content engine            |
+| File                             | Purpose                                                                  |
+| -------------------------------- | ------------------------------------------------------------------------ |
+| `runtime/dev-server.mjs`         | The request server behind `ruvyxa dev`                                   |
+| `runtime/serverless-handler.mjs` | Answers requests in `dev`, `start`, and every deployed build             |
+| `runtime/worker-pool.mjs`        | Persistent worker that pre-renders static pages and bundles browser code |
+| `runtime/compiler.mjs`           | Oxc-backed runtime compiler                                              |
+| `runtime/config-renderer.mjs`    | Config file loading                                                      |
+| `runtime/project-worker.mjs`     | Persistent build worker: MDX, React compiler, content engine             |
 
 ## Ruvyxa CLI
 

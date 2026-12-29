@@ -290,7 +290,13 @@ export const ${functionName} = onRequest(
     // Origin plus target, never \`new URL(target, base)\`: a target that begins
     // with \`//\` is scheme-relative to the WHATWG parser, so
     // \`GET //attacker.example/x\` became a \`request.url\` on \`attacker.example\`.
-    const url = requestUrl(req.headers.host, req.originalUrl ?? req.url);
+    //
+    // Hosting calls this function under the function's own host name and puts
+    // the visitor's in \`X-Forwarded-Host\`. The browser's \`Origin\` names the
+    // latter, so comparing it with \`Host\` refused every action as cross-site.
+    // A page on another site cannot set this header without a CORS preflight.
+    const host = req.headers['x-forwarded-host'] || req.headers.host;
+    const url = requestUrl(host, req.originalUrl ?? req.url);
     if (!url) {
       res.status(400);
       res.end('Bad Request');
@@ -300,6 +306,7 @@ export const ${functionName} = onRequest(
     for (const [key, value] of Object.entries(req.headers)) {
       if (value) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
     }
+    if (host) headers.set('host', host);
     const requestInit = { method: req.method, headers };
     if (req.method !== 'GET' && req.method !== 'HEAD') requestInit.body = await requestBody(req);
     const response = await handler(new Request(url.toString(), requestInit));

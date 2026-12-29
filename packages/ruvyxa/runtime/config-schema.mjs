@@ -43,8 +43,6 @@ export const CONFIG_KEY_SCHEMA = Object.freeze({
     'redirects',
     'rewrites',
     'proxy',
-    'realtime',
-    'collab',
     'adapter',
     'adapterOptions',
   ],
@@ -145,7 +143,7 @@ export const CONFIG_KEY_SCHEMA = Object.freeze({
     'llmsPath',
     'language',
   ],
-  'config.middleware': ['builtin', 'workers', 'timeoutMs'],
+  'config.middleware': ['builtin'],
   'config.middleware.builtin': ['cors', 'timing', 'log', 'rate', 'headers'],
   'config.middleware.builtin.cors': ['origins', 'methods', 'headers', 'credentials', 'maxAge'],
   'config.middleware.builtin.rate': ['max', 'window', 'key'],
@@ -176,8 +174,6 @@ export const CONFIG_KEY_SCHEMA = Object.freeze({
   'config.proxy.matcher[]': ['source', 'has', 'missing'],
   'config.proxy.matcher[].has[]': ['type', 'key', 'value'],
   'config.proxy.matcher[].missing[]': ['type', 'key', 'value'],
-  'config.realtime': ['path', 'heartbeatMs', 'capacity'],
-  'config.collab': ['path', 'heartbeatMs'],
 })
 
 /**
@@ -189,3 +185,20 @@ export const CONFIG_KEY_SCHEMA = Object.freeze({
  * this list is what keeps the conformance test honest about the difference.
  */
 export const DEPRECATED_CONFIG_KEYS = Object.freeze(['react', 'typescript'])
+
+/**
+ * Keys an earlier major accepted, and what to do instead.
+ *
+ * Refused like any unknown key, but `unknown config field: realtime` would read
+ * as a typo to somebody upgrading a config that worked.
+ */
+export const REMOVED_CONFIG_KEYS = Object.freeze({
+  'config.realtime':
+    'The native realtime socket was removed in 2.0. Delete the key and connect to a WebSocket service instead.',
+  'config.collab':
+    'The native collaboration socket was removed in 2.0. Delete the key and connect to a WebSocket service instead.',
+  'config.middleware.workers':
+    'proxy.handler has run inside the server since 2.0, so there are no workers to count. Delete the key.',
+  'config.middleware.timeoutMs':
+    'proxy.handler has run inside the server since 2.0. Delete the key, and bound slow work with AbortSignal.timeout() in the handler.',
+})

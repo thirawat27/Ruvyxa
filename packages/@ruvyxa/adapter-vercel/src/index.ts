@@ -277,7 +277,7 @@ async function serve(req, res, context, url) {
 /** Vercel Edge entry point: Request -> Response with no Node.js imports. */
 function vercelEdgeHandlerSource(runtimePolicy: unknown, imageSizes: readonly number[]): string {
   return `import { createHandler } from './serverless-handler.mjs';
-import { projectProxy, loadActionModule, loadRouteModule } from './route-modules.mjs';
+import { projectProxy, documentCacheHandler, loadActionModule, loadRouteModule } from './route-modules.mjs';
 import manifest from './manifest.mjs';
 
 const runtimePolicy = ${JSON.stringify(runtimePolicy ?? {})};
@@ -301,6 +301,10 @@ const handler = createHandler({
   // application actually wrote, on every host.
   notFoundDocument: manifest.notFoundDocument,
   supportedStrategies: ['ssr', 'ssg', 'csr', 'api'],
+  // Only what an Edge Function can honour: it stores no documents of its own,
+  // and none of the strategies above needs it to.
+  revalidateTags: documentCacheHandler?.revalidateTag,
+  deleteData: documentCacheHandler?.deleteData,
   // Vercel writes \`X-Vercel-Forwarded-For\` itself, and overwrites
   // \`X-Forwarded-For\` rather than forwarding an external one — its own docs
   // say that is to prevent IP spoofing — so on this platform the header is the

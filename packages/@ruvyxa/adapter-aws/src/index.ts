@@ -87,6 +87,8 @@ export function aws(options: AwsAdapterOptions = {}): Adapter {
       // bundle was deployed.
       const serverSource = standaloneServerSource({
         isrCache: 'tmp',
+        // Amplify's CDN holds the published files; the compute bundle does not.
+        publicFiles: false,
         buildId: ctx.deployManifest?.buildId,
         runtimePolicy: runtimeBuildPolicy(ctx),
       })

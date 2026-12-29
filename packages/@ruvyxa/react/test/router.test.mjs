@@ -54,6 +54,7 @@ function withGlobals(values, run) {
     'document',
     'CSS',
     '__RUVYXA_ROUTES__',
+    '__RUVYXA_RSC_ROUTES__',
     '__RUVYXA_ROOT__',
     '__RUVYXA_ROUTE_MANIFEST__',
     '__RUVYXA_ROUTE_PARAMS__',
@@ -940,6 +941,159 @@ describe('client router fragments', () => {
         assert.deepEqual(rendered, [])
         assert.equal(requests.length, 0)
       }),
+    )
+  })
+})
+
+/**
+ * A server-components route has no tree factory in `__RUVYXA_ROUTES__`.
+ *
+ * `refresh()` looked there anyway, so it threw on every such page, and
+ * `retry()` — which is what the error boundary's button calls — ended in the
+ * same place.
+ */
+describe('client router refresh on a server-components route', () => {
+  function serverComponentsGlobals(rendered) {
+    return {
+      window: browserWindow('/post'),
+      __RUVYXA_REQUEST_PATH__: '/post',
+      __RUVYXA_ROUTE_PATTERN__: '/post',
+      __RUVYXA_ROUTES__: { '/other': (context) => ({ at: context.pathname }) },
+      __RUVYXA_RSC_ROUTES__: {
+        '/post': (payload, context) => ({ payload, at: context.pathname }),
+      },
+      __RUVYXA_ROOT__: { render: (tree) => rendered.push(tree) },
+      __RUVYXA_ROUTE_MANIFEST__: {
+        routes: [
+          { path: '/post', src: '/post.js', serverComponents: true },
+          { path: '/other', src: '/other.js' },
+        ],
+      },
+    }
+  }
+
+  async function withPayloads(respond, run) {
+    const original = globalThis.fetch
+    globalThis.fetch = (url, init) => respond(new URL(url), init)
+    try {
+      await run()
+    } finally {
+      globalThis.fetch = original
+    }
+  }
+
+  it('renders the payload the server sends now', async () => {
+    const rendered = []
+    await withPayloads(
+      async (url, init) => {
+        assert.equal(url.pathname, '/__ruvyxa/rsc')
+        assert.equal(url.searchParams.get('path'), '/post')
+        assert.equal(init.headers['x-ruvyxa-rsc'], '1')
+        return new Response('fresh')
+      },
+      () =>
+        withGlobals(serverComponentsGlobals(rendered), async () => {
+          const router = getRouterInstance()
+          await router.retry()
+          router.refresh()
+          assert.equal(router.getPending(), true)
+          await new Promise((resolve) => setTimeout(resolve, 10))
+          assert.equal(router.getPending(), false)
+          assert.deepEqual(rendered, [
+            { payload: 'fresh', at: '/post' },
+            { payload: 'fresh', at: '/post' },
+          ])
+        }),
+    )
+  })
+
+  it('rejects a retry the server refuses and stops being pending', async () => {
+    const rendered = []
+    await withPayloads(
+      async () => new Response('no', { status: 503 }),
+      () =>
+        withGlobals(serverComponentsGlobals(rendered), async () => {
+          const router = getRouterInstance()
+          await assert.rejects(router.retry(), /503/)
+          assert.equal(router.getPending(), false)
+          assert.deepEqual(rendered, [])
+        }),
+    )
+  })
+
+  it('drops an answer for a page the visitor already left', async () => {
+    const rendered = []
+    const slow = deferred()
+    await withPayloads(
+      () => slow.promise.then(() => new Response('late')),
+      () =>
+        withGlobals(serverComponentsGlobals(rendered), async () => {
+          const router = getRouterInstance()
+          const retried = router.retry()
+          await router.navigate('/other')
+          slow.resolve()
+          await retried
+          assert.deepEqual(rendered, [{ at: '/other' }])
+          assert.equal(router.getPending(), false)
+        }),
+    )
+  })
+
+  it('keeps the newest of two overlapping refreshes', async () => {
+    const rendered = []
+    const answers = [deferred(), deferred()]
+    let calls = 0
+    await withPayloads(
+      () => {
+        const index = calls++
+        return answers[index].promise.then(() => new Response(`answer ${index}`))
+      },
+      () =>
+        withGlobals(serverComponentsGlobals(rendered), async () => {
+          const router = getRouterInstance()
+          const first = router.retry()
+          const second = router.retry()
+          answers[1].resolve()
+          await second
+          answers[0].resolve()
+          await first
+          assert.deepEqual(rendered, [{ payload: 'answer 1', at: '/post' }])
+        }),
+    )
+  })
+})
+
+describe('client router view transition superseded by a navigation', () => {
+  it('does not paint the older page when the browser calls back late', async () => {
+    const rendered = []
+    let update
+    const globals = flightGlobals(rendered)
+    for (const route of globals.__RUVYXA_ROUTE_MANIFEST__.routes) delete route.flight
+    await withGlobals(
+      {
+        ...globals,
+        document: {
+          startViewTransition(callback) {
+            const done = deferred()
+            update = () => {
+              callback()
+              done.resolve()
+            }
+            return { updateCallbackDone: done.promise }
+          },
+        },
+      },
+      async () => {
+        const router = getRouterInstance()
+        const older = router.navigate('/b', { viewTransition: true })
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        await router.navigate('/p/1')
+        const settled = rendered.length
+        update()
+        await older
+        assert.equal(rendered.length, settled, 'the superseded page was painted')
+        assert.equal(router.getSnapshot().pathname, '/p/1')
+      },
     )
   })
 })

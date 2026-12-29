@@ -198,34 +198,31 @@ import Page from {page_path};
 
 {route_tree}
 ;(globalThis.__RUVYXA_ROUTES__ ||= {{}})[{route_pattern}] = __ruvyxaTree;
-globalThis.__RUVYXA_ROUTE_PATTERN__ = {route_pattern};
+if (!globalThis.__RUVYXA_ROOT__) globalThis.__RUVYXA_ROUTE_PATTERN__ = {route_pattern};
 {intercept_registry}
 {route_shell}
 
 {CLIENT_BOOTSTRAP_PRELUDE}
 {ROOT_OPTIONS_PRELUDE}
 
-const __ruvyxaCtx = {{
-  // The registry is keyed by route pattern, so this bundle has no concrete
-  // request path of its own to fall back to. Reading the browser's location is
-  // correct for every URL the pattern matches; falling back to the pattern
-  // itself used to report `/blog/[slug]` as the pathname.
-  path: globalThis.__RUVYXA_REQUEST_PATH__ ?? (typeof location === "undefined" ? "/" : location.pathname),
-  params: globalThis.__RUVYXA_ROUTE_PARAMS__ ?? {{}},
-}};
-const __ruvyxaTreeElement = __ruvyxaTree(__ruvyxaCtx);
-
-if (globalThis.__RUVYXA_ROOT__) {{
-  globalThis.__RUVYXA_ROOT__.render(__ruvyxaTreeElement);
-}} else if (globalThis.__RUVYXA_CSR__) {{
-  // A client-rendered route is served as a shell the server never rendered
-  // this tree into, so there is no markup to hydrate against and matching one
-  // is a guaranteed mismatch — React discards the document and warns (#418).
-  // Mounting is what the shell is for.
-  globalThis.__RUVYXA_ROOT__ = createRoot(document, __ruvyxaRootOptions);
-  globalThis.__RUVYXA_ROOT__.render(__ruvyxaTreeElement);
-}} else {{
-  globalThis.__RUVYXA_ROOT__ = hydrateRoot(document, __ruvyxaTreeElement, __ruvyxaRootOptions);
+// With a root mounted, a navigation loaded this bundle and the router renders
+// it. Rendering here let a slow, superseded load replace the page that won.
+if (!globalThis.__RUVYXA_ROOT__) {{
+  const __ruvyxaTreeElement = __ruvyxaTree({{
+    // The registry is keyed by route pattern, so this bundle has no concrete
+    // request path to fall back to. The browser's location is correct for
+    // every URL the pattern matches; the pattern itself is not a pathname.
+    path: globalThis.__RUVYXA_REQUEST_PATH__ ?? (typeof location === "undefined" ? "/" : location.pathname),
+    params: globalThis.__RUVYXA_ROUTE_PARAMS__ ?? {{}},
+  }});
+  if (globalThis.__RUVYXA_CSR__) {{
+    // The server never rendered this tree into a client-rendered shell, so
+    // hydrating it is a guaranteed mismatch (#418). Mount instead.
+    globalThis.__RUVYXA_ROOT__ = createRoot(document, __ruvyxaRootOptions);
+    globalThis.__RUVYXA_ROOT__.render(__ruvyxaTreeElement);
+  }} else {{
+    globalThis.__RUVYXA_ROOT__ = hydrateRoot(document, __ruvyxaTreeElement, __ruvyxaRootOptions);
+  }}
 }}
 window.__RUVYXA_HYDRATED = true;
 "#

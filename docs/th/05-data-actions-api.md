@@ -41,11 +41,11 @@ header หรือ draft mode — producer ที่ใช้ร่วมกั
 scope ค่าเริ่มต้นใช้ค่าร่วมกันกับทุก request ที่ **process เดียวกัน** รับผิดชอบ ไม่ได้ใช้ร่วมกันทั้ง deployment
 และความต่างนี้จะมองไม่เห็นเลยจนกว่าคุณจะรันมากกว่าหนึ่ง instance:
 
-| รันที่ไหน                                        | ค่าที่ cache ไว้หนึ่งค่ามีต้นทุนเท่าไร                                                                                |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `ruvyxa start` บนเครื่องเดียว                    | คำนวณหนึ่งครั้ง **ต่อ render worker หนึ่งตัว** เพราะเซิร์ฟเวอร์คือ pool ของ process ที่ปรับขนาดตามเครื่อง ไม่ใช่ process เดียว |
-| สอง instance หลัง load balancer                | เท่ากับ pool ข้างบนคูณสอง                                                                                      |
-| Serverless (Lambda, Cloud Functions, Workers) | คำนวณหนึ่งครั้งต่อ container ที่อุ่นอยู่ คำนวณใหม่ทุก cold start และแยกกันในทุก container ที่ทำงานพร้อมกัน                    |
+| รันที่ไหน                                        | ค่าที่ cache ไว้หนึ่งค่ามีต้นทุนเท่าไร                                                             |
+| --------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `ruvyxa start` บนเครื่องเดียว                    | คำนวณหนึ่งครั้ง เพราะเซิร์ฟเวอร์เป็น process เดียว                                               |
+| สอง instance หลัง load balancer                | คำนวณหนึ่งครั้งในแต่ละตัว                                                                     |
+| Serverless (Lambda, Cloud Functions, Workers) | คำนวณหนึ่งครั้งต่อ container ที่อุ่นอยู่ คำนวณใหม่ทุก cold start และแยกกันในทุก container ที่ทำงานพร้อมกัน |
 
 ชื่อ scope บอกว่าค่าจะถือว่าใช้ได้นานแค่ไหน ไม่ได้บอกว่ากี่เครื่องเห็นค่านั้น นี่คือขอบเขตที่ `invalidateCache()` ทำงาน — ล้าง
 cache ของ process ที่เรียกเท่านั้น ค่าที่ cache ไว้ที่อื่นจะอยู่ต่อ จนกว่า TTL ของมันเองจะหมด ส่วน `revalidateTag()`
@@ -126,7 +126,6 @@ contract คงที่ ส่วน compatibility number แยกอยู่
 
 สร้าง action ด้วย `action.input(schema).handler(handler)` schema ต้องมี synchronous `parse(value)`
 action handler รับ `input` ที่ parse แล้ว, request, user data (หากมี) และ `invalidate(key)`
-`.realtime(channels?)` จะ publish หลังเรียกสำเร็จเมื่อ realtime capability ถูกตั้งค่า
 
 ```ts
 // app/todos/action.ts
@@ -140,7 +139,6 @@ export const createTodo = action
       return { title: String(value.title).trim() }
     },
   })
-  .realtime('todos')
   .handler(async ({ input, invalidate }) => {
     if (!input.title) throw new Error('title required')
     invalidate('todos')
@@ -148,9 +146,7 @@ export const createTodo = action
   })
 ```
 
-action รับ realtime channel ได้สูงสุด 16 ช่อง ชื่อ channel ใช้ตัวอักษร, ตัวเลข, `:`, `.`, `_`, `/` หรือ `-`
-ความยาว 1–128 กำหนด payload และ rate restriction ของ action ใต้ `security`; ดู
-[Security](13-security.md)
+กำหนด payload และ rate restriction ของ action ใต้ `security`; ดู [Security](13-security.md)
 
 ## API route
 

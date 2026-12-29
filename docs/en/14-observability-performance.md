@@ -49,9 +49,9 @@ export async function register(): Promise<void> {
 
 Only an exported `register` is called. It runs:
 
-- in the render worker under `ruvyxa dev` and `ruvyxa start`, once per worker process;
-- in each function instance after a deploy, as a top-level `await` in the generated route registry,
-  before any route module is used.
+- in the render worker under `ruvyxa dev`, once per worker process;
+- in `ruvyxa start` and in each function instance after a deploy, as a top-level `await` in the
+  generated route registry, before any route module is used.
 
 That placement is the point. Telemetry has to be installed in the process that actually renders, so
 running it in the CLI that spawns workers would instrument the wrong process.
@@ -104,9 +104,8 @@ stops speculative warmups. Keys with active build locks are not eviction candida
 
 The core cache prevents unbounded growth at 1024 entries and can serve stale values while one
 background refresh runs. A stale producer error keeps stale data when present; a cold failure still
-throws. Project workers do not share module state. Realtime reconnect behavior is client-side and a
-serverless adapter cannot host native WebSocket realtime. These constraints matter when scaling past
-one process.
+throws. Project workers do not share module state. These constraints matter when scaling past one
+process.
 
 **Previous:** [Security](13-security.md) · **Next:**
 [Deploy, run, and operate in production](15-deploy-run-and-operate.md)

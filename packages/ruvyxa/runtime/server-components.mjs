@@ -404,16 +404,15 @@ function routeContextValue(ctx, routePath) {
  * this feature needs no chunk URLs, no chunk manifest file, and no second
  * static route to serve them from.
  */
-export function flightManifest(references) {
+function flightManifest(references) {
   return clientManifest(references.map((reference) => ({ id: reference.id, chunks: [] })))
 }
 
 /**
  * Run one of a route's server functions and return the payload it produced.
  *
- * The deployed twin of `worker_pool.rs`'s `render_rsc_action`. It exists here
- * rather than in the generated route module because both hosts have to hand
- * `callServerFunction` the *same* two manifests: a reply encoded against a
+ * It exists here rather than in the generated route module because
+ * `callServerFunction` needs the *same* two manifests the page was rendered with: a reply encoded against a
  * different client manifest names references the caller cannot resolve, and the
  * server manifest is what lets an argument carry an action of its own —
  * `remove.bind(null, id)` passed to `<form action={…}>` is the ordinary way
@@ -437,7 +436,6 @@ export function flightManifest(references) {
 /**
  * Run the action a plain form post named, for a browser with no JavaScript.
  *
- * The deployed twin of `posted_form()` plus `runFormAction` on the native host.
  * `null` when the post named no action — the ordinary answer for any other form
  * on the page, and the caller then renders the route as it would have without a
  * body.
@@ -503,7 +501,7 @@ function ssrModuleMap() {
 }
 
 /** Read a whole `ReadableStream` of bytes as UTF-8 text. */
-export async function readStreamText(stream) {
+async function readStreamText(stream) {
   return await readReaderText(stream.getReader())
 }
 

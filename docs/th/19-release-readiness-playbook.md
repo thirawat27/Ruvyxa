@@ -10,12 +10,12 @@ framework behavior ที่มีอยู่ใน repository นี้; ก�
 
 ## 1. เลือก delivery model ที่รองรับหนึ่งแบบ
 
-| Delivery model               | Build command                                                                            | สิ่งที่ต้องรู้ก่อนเลือก                                                                                                                                                                  |
-| ---------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Long-lived Node/Bun process  | `npm run build -- --adapter node` หรือ `npm run build -- --adapter bun`                   | ใช้สำหรับ SSR และ native realtime process เริ่มจาก built application ด้วย `npm run start`                                                                                            |
-| Self-hosted Deno process     | `npm run build -- --adapter deno`                                                        | รองรับ SSR, SSG, CSR, ISR, PPR และ API route copy `deploy/deno/` แล้วเริ่ม standalone server; native realtime ใช้ไม่ได้                                                                |
-| Static host                  | `npm run build -- --target static`                                                       | ทุก route ที่ต้องใช้ตอน runtime ต้อง prerender ได้ static output ไม่ตอบ arbitrary SSR request                                                                                           |
-| First-party platform adapter | `npm run build -- --adapter vercel` (หรือ netlify/cloudflare/railway/render/firebase/aws) | ตรวจ output contract ของ adapter และตั้ง provider นอก Ruvyxa native realtime ถูกปฏิเสธสำหรับ serverless/static adapter ที่ระบุใน [การเชื่อมต่อ](09-integrations-auth-data-and-realtime.md) |
+| Delivery model               | Build command                                                                            | สิ่งที่ต้องรู้ก่อนเลือก                                                                           |
+| ---------------------------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Long-lived Node/Bun process  | `npm run build -- --adapter node` หรือ `npm run build -- --adapter bun`                   | ใช้สำหรับ SSR process เริ่มจาก built application ด้วย `npm run start`                         |
+| Self-hosted Deno process     | `npm run build -- --adapter deno`                                                        | รองรับ SSR, SSG, CSR, ISR, PPR และ API route copy `deploy/deno/` แล้วเริ่ม standalone server |
+| Static host                  | `npm run build -- --target static`                                                       | ทุก route ที่ต้องใช้ตอน runtime ต้อง prerender ได้ static output ไม่ตอบ arbitrary SSR request    |
+| First-party platform adapter | `npm run build -- --adapter vercel` (หรือ netlify/cloudflare/railway/render/firebase/aws) | ตรวจ output contract ของ adapter และตั้ง provider นอก Ruvyxa                               |
 
 อย่าเลือก adapter เพราะชื่อเหมือน account ของคุณอย่างเดียว รัน `npm run doctor -- --adapter <name>` ก่อน; นี่คือ
 CLI command ที่ทำมาเพื่อตรวจ adapter compatibility โดยไม่สร้าง artifact

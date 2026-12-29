@@ -2,11 +2,10 @@
  * `headers()`, `redirects()`, and `rewrites()` through the deployed handler.
  *
  * The rule semantics are held by `tests/fixtures/route-rules-conformance.json`
- * and replayed by the shared module in both languages; what this file covers is
+ * and replayed by the shared module; what this file covers is
  * the *stage*: where in the request the deployed host applies each list, that
  * a framework endpoint is exempt, that a rewrite is checked once and not
- * against its own result, and that an external rewrite is fetched. The native
- * host's stage is tested in `crates/ruvyxa_dev_server/src/render_pipeline.rs`.
+ * against its own result, and that an external rewrite is fetched.
  */
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'

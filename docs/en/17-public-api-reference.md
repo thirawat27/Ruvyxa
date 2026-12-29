@@ -20,7 +20,7 @@ also the clearest statement of where the code is meant to run.
 | ----------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `config`                                        | `ruvyxa/config` or `ruvyxa` | `<T extends RuvyxaConfig>(config: T) => T`; typed config identity helper.                                                                                                                                                |
 | `loader`                                        | both                        | `(handler: LoaderHandler<T>) => Loader<T>`; handler gets `params`, `request`, `cache`.                                                                                                                                   |
-| `action`                                        | both                        | Builder: `.input(schema)`, `.realtime(channels?)`, `.handler(fn)`.                                                                                                                                                       |
+| `action`                                        | both                        | Builder: `.input(schema)`, `.handler(fn)`.                                                                                                                                                                               |
 | `cache`                                         | both                        | `(key) => CacheBuilder`; `.ttl`, `.swr`, `.tags(...keys)`, `.scope(...)`, and `.get(...)`.                                                                                                                               |
 | `invalidateCache`, `cacheStats`                 | both                        | Remove exact/prefix/all cache entries; report `{ size, maxEntries }`.                                                                                                                                                    |
 | `pruneCache`                                    | both                        | `() => number`; drop every fully expired entry and report how many went. What the module's own sweep runs every 60s; an entry past its stale window can no longer be served, so this frees memory and changes no answer. |
@@ -56,8 +56,8 @@ subtypes `SiteSitemapConfig`, `SiteSitemapEntry`, `SiteSitemapEntryDefaults`, `S
 `SiteRobotsConfig`, and `SiteRobotsRule`, the content subtypes `ContentConfig` and
 `ContentEngineConfig`, the deploy-manifest types `DeployManifest`, `DeployRoute`, and
 `DeployServeMode`, and the route-rule types `HeaderRule`, `RedirectRule`, `RewriteRule`,
-`RewritePhases`, `ProxyConfig`, `RealtimeConfig`, and `CollabConfig`. Use imports from `ruvyxa` for
-public primitives and `ruvyxa/config` for explicit intent.
+`RewritePhases`, and `ProxyConfig`. Use imports from `ruvyxa` for public primitives and
+`ruvyxa/config` for explicit intent.
 
 ## `@ruvyxa/react`
 
@@ -109,13 +109,9 @@ resolve routes outside the React tree, such as a custom server or adapter.
 
 ## Other public packages
 
-| Package             | Exported integration                                                                                                                           |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@ruvyxa/auth`      | `createAuth` (with `handlers` for `route.ts`), providers, stores, the client entry point, auth types/errors, and `forwardedClientIp(request)`. |
-| `@ruvyxa/database`  | `createDatabase`, `requireDatabaseEnv`, operation/types, `prismaAdapter`, `dynamoAdapter`, `defineDatabaseAdapter`.                            |
-| `@ruvyxa/realtime`  | `RealtimeConfig`/`CollabConfig` types; `client` exposes `createRealtimeClient`, `collab` and `react` the room clients.                         |
-| `@ruvyxa/testing`   | `mockLoader`, `mockAction`, `mockCache`.                                                                                                       |
-| `@ruvyxa/adapter-*` | Typed build adapter packages.                                                                                                                  |
+| Package             | Exported integration          |
+| ------------------- | ----------------------------- |
+| `@ruvyxa/adapter-*` | Typed build adapter packages. |
 
 For option details and defaults, use [Configuration](07-configuration.md) and the exported
 TypeScript declarations in the installed package. Public API names shown here are source-verified;

@@ -18,6 +18,16 @@ static, Vercel, Netlify, Cloudflare, Railway, Render, Firebase, AWS หรือ
 เป็น build-output contract; ตรวจ package ของ adapter ที่เลือกก่อนสมมติ platform configuration, health
 check หรือ scaling semantics
 
+## สถานะของ adapter
+
+| Adapter                                                        | สถานะใน 2.0 | สิ่งที่รันตรวจแล้ว                               |
+| -------------------------------------------------------------- | ----------- | ------------------------------------------ |
+| Node, Bun, Deno, static                                        | เสถียร       | output จริงบน runtime จริงหรือเว็บเซิร์ฟเวอร์จริง  |
+| Vercel, Netlify, Cloudflare, AWS, Firebase, Railway และ Render | ทดลอง       | output จริงในเครื่อง โดยเรียกแบบเดียวกับแพลตฟอร์ม |
+
+adapter ที่เป็นสถานะทดลองยังไม่เคย deploy ขึ้นแพลตฟอร์มจริงด้วย 2.0 ให้เริ่มจาก preview deployment ก่อน และตรวจ
+server action บน Firebase กับการล้าง `cache.handler` บน Cloudflare และ Vercel Edge เป็นพิเศษ
+
 ## ลำดับ operations
 
 ```mermaid
@@ -52,22 +62,26 @@ flowchart LR
 
 ## build ที่ deploy แล้วให้บริการอะไรบ้าง
 
-build artifact รัน request pipeline เดียวกับ `ruvyxa start` ไม่ใช่ชุดที่ถูกลดทอน:
+ทุก build เขียนเซิร์ฟเวอร์ไว้ที่ `<outDir>/deploy/<runtime>/` ไม่ว่าใช้ target หรือ adapter ใด แล้ว
+`ruvyxa start` กับ `ruvyxa preview` รันเซิร์ฟเวอร์ตัวนั้น deployment ที่โฮสต์เองก็คือโปรแกรมเดียวกัน:
+
+- เป็น process เดียวบน CPU หนึ่ง core เว็บที่ติดคอขวดที่ CPU ให้รันหนึ่ง instance ต่อ core หลัง load balancer และตั้ง
+  `cache.handler` เพื่อให้ทุก instance ใช้หน้าที่ revalidate แล้วร่วมกัน
+- `ruvyxa start` รันเซิร์ฟเวอร์ของ runtime ที่ใช้ตอน build ผลลัพธ์ของ Node รันบน Bun และ Deno ได้ด้วย ถ้าต้องการใช้
+  เซิร์ฟเวอร์ของสองตัวนั้นเอง ให้ build ด้วย `--runtime bun` หรือ `--runtime deno`
+- บน Linux และ macOS `ruvyxa start` กลายเป็น process ของเซิร์ฟเวอร์เอง signal จึงไปถึงโดยตรง ส่วนบน Windows
+  คำสั่งรออยู่ข้างๆ และเซิร์ฟเวอร์หยุดเมื่อคำสั่งจบ
 
 | ความสามารถ                                                          | `dev` / `start` | build ที่ deploy แล้ว |
 | ------------------------------------------------------------------- | --------------- | ------------------ |
 | page route และ API route                                            | ได้              | ได้                 |
 | server action (`POST /__ruvyxa/action`)                             | ได้              | ได้                 |
 | `headers()`, `redirects()`, `rewrites()`, `proxy.handler`           | ได้              | ได้                 |
-| `@ruvyxa/auth` (mount ผ่าน `route.ts`)                               | ได้              | ได้                 |
 | on-demand image (`/__ruvyxa/image`)                                 | ได้              | ขึ้นกับ adapter       |
-| native realtime และ presence                                        | ได้              | ไม่ได้               |
 | `security.apiLimit`, `security.headers`, `security.trustedProxyIps` | ได้              | ได้                 |
 
 server action และ `proxy.handler` ถูก compile เข้า function artifact จาก `ruvyxa.config`
-โปรเจกต์ที่ใช้ทั้งสองอย่างจึง deploy ได้โดยไม่ต้องตั้งค่าเพิ่ม ส่วน realtime และ presence ต้องการ socket upgrade ซึ่ง
-build artifact ทำไม่ได้; `ruvyxa build` จะพิมพ์ `RUV2205` พร้อมระบุ endpoint ที่จะหายไป และ `ruvyxa check`
-รายงานเรื่องเดียวกันในแถว capability parity ให้ serve โปรเจกต์เหล่านั้นด้วย `ruvyxa start`
+โปรเจกต์ที่ใช้ทั้งสองอย่างจึง deploy ได้โดยไม่ต้องตั้งค่าเพิ่ม
 
 การเลือก adapter ที่ให้บริการสิ่งที่โปรเจกต์ใช้ไม่ได้ จะทำให้ build ล้มเหลว แทนที่จะ deploy เว็บที่ตอบ 404: static
 adapter ที่มี server action หรือ `proxy.handler` จะรายงาน `RUV2204`
@@ -185,10 +199,9 @@ closed: คำขอที่ไม่มีทั้ง `Origin` และ `sec
 
 ## Platform limit
 
-native realtime ต้องเป็น long-lived Node/Bun build; Deno รองรับ server route ครบชุดแต่ host native
-realtime ไม่ได้ static adapter ต้องมี prerendered page และ render SSR โดยพลการตอน runtime ไม่ได้
-container, Kubernetes, load balancer, backup/recovery, high availability และ provider-specific
-configuration ไม่ได้กำหนดโดย repository นี้; เลือกและบันทึกไว้ใน deployment environment ของคุณ
+static adapter ต้องมี prerendered page และ render SSR โดยพลการตอน runtime ไม่ได้ container, Kubernetes,
+load balancer, backup/recovery, high availability และ provider-specific configuration ไม่ได้กำหนดโดย
+repository นี้; เลือกและบันทึกไว้ใน deployment environment ของคุณ
 
 สำหรับ artifact ที่แน่นอนและ handoff command ที่ยืนยันแล้วของ first-party adapter ทุกตัว ให้ไปต่อที่
 [คู่มือ platform adapter](20-platform-adapter-guide.md) หน้านี้แยก generated provider file ออกจาก

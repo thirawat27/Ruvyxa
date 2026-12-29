@@ -62,7 +62,7 @@
       "runtime": "bun",
       "platform": "bun",
       "supports": ["ssr", "ssg", "csr", "isr", "ppr", "api"],
-      "onDemandImages": false,
+      "onDemandImages": true,
       "onDemandRevalidation": true,
       "clientIpHeaders": []
     },
@@ -82,7 +82,7 @@
       "runtime": "deno",
       "platform": "deno",
       "supports": ["ssr", "ssg", "csr", "isr", "ppr", "api"],
-      "onDemandImages": false,
+      "onDemandImages": true,
       "onDemandRevalidation": true,
       "clientIpHeaders": []
     },
@@ -112,7 +112,7 @@
       "runtime": "node",
       "platform": "node",
       "supports": ["ssr", "ssg", "csr", "isr", "ppr", "api"],
-      "onDemandImages": false,
+      "onDemandImages": true,
       "onDemandRevalidation": true,
       "clientIpHeaders": []
     },
@@ -122,7 +122,7 @@
       "runtime": "node",
       "platform": "railway",
       "supports": ["ssr", "ssg", "csr", "isr", "ppr", "api"],
-      "onDemandImages": false,
+      "onDemandImages": true,
       "onDemandRevalidation": true,
       "clientIpHeaders": []
     },
@@ -132,7 +132,7 @@
       "runtime": "node",
       "platform": "render",
       "supports": ["ssr", "ssg", "csr", "isr", "ppr", "api"],
-      "onDemandImages": false,
+      "onDemandImages": true,
       "onDemandRevalidation": true,
       "clientIpHeaders": []
     },

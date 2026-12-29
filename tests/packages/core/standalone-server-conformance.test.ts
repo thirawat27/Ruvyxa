@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import {
   createReadStream,
   cpSync,
@@ -21,9 +22,9 @@ import { pathToFileURL } from 'node:url'
 import { repoPath } from '../../repo-root.js'
 import { standaloneServerSource } from '../../../packages/@ruvyxa/core/dist/standalone-server.js'
 
-const { HANDLER_RUNTIME_FILES } = (await import(
-  pathToFileURL(repoPath('packages/ruvyxa/runtime/serverless-handler.mjs')).href
-)) as { HANDLER_RUNTIME_FILES: readonly string[] }
+const { runtimeFilesFor } = (await import(
+  pathToFileURL(repoPath('packages/ruvyxa/runtime/deployment-files.mjs')).href
+)) as { runtimeFilesFor: (entrySource: string) => string[] }
 
 /**
  * The bytes `public/clip.mp4` is written with. Ranges are asserted against the
@@ -59,6 +60,21 @@ function connectionFrom(peer: string) {
 }
 
 /**
+ * Every staged directory, removed when this file's process ends: the servers
+ * reading from them belong to suites that finish at different times.
+ */
+const stagedDeployments: string[] = []
+process.on('exit', () => {
+  for (const root of stagedDeployments) {
+    try {
+      rmSync(root, { recursive: true, force: true })
+    } catch {
+      // A server a failed test left running still holds it open on Windows.
+    }
+  }
+})
+
+/**
  * Stage the directory an adapter's `function` artifact produces.
  *
  * The real `serverless-handler.mjs` and the modules it imports are copied in,
@@ -75,35 +91,36 @@ function stageDeployment(
     hangingRoute = false,
     trustedProxyIps,
     rewrites,
+    policy,
+    proxySource = 'export const projectProxy = undefined',
   }: {
     apiLimit?: number
     hangingRoute?: boolean
     trustedProxyIps?: string[]
     rewrites?: { beforeFiles: { source: string; destination: string }[] }
+    policy?: Record<string, unknown>
+    proxySource?: string
   } = {},
 ): string {
   const root = mkdtempSync(path.join(tmpdir(), `ruvyxa-standalone-${runtime}-`))
+  stagedDeployments.push(root)
   const server = path.join(root, 'server')
   const publicDir = path.join(root, 'public')
   mkdirSync(server, { recursive: true })
   mkdirSync(path.join(publicDir, '__ruvyxa', 'client'), { recursive: true })
 
-  for (const file of HANDLER_RUNTIME_FILES) {
-    cpSync(repoPath('packages/ruvyxa/runtime', file), path.join(server, file))
-  }
-
   const security: Record<string, unknown> = {}
   if (!securityHeaders) security.headers = false
   if (trustedProxyIps) security.trustedProxyIps = trustedProxyIps
   if (apiLimit !== undefined) security.apiLimit = apiLimit
-  const runtimePolicy: Record<string, unknown> = {}
+  const runtimePolicy: Record<string, unknown> = { ...policy }
   if (Object.keys(security).length > 0) runtimePolicy.security = security
   if (rewrites) runtimePolicy.rewrites = rewrites
-  writeFileSync(
-    path.join(server, 'index.mjs'),
-    standaloneServerSource({ runtime, runtimePolicy }),
-    'utf8',
-  )
+  const serverSource = standaloneServerSource({ runtime, runtimePolicy })
+  writeFileSync(path.join(server, 'index.mjs'), serverSource, 'utf8')
+  for (const file of runtimeFilesFor(serverSource)) {
+    cpSync(repoPath('packages/ruvyxa/runtime', file), path.join(server, file))
+  }
   writeFileSync(
     path.join(server, 'manifest.mjs'),
     'export default ' +
@@ -124,6 +141,8 @@ function stageDeployment(
           // The URL the handler was handed, which is what `request.url` and
           // every origin derived from it are built from.
           { id: 'url', path: '/url', kind: 'api', file: 'url.ts' },
+          // Two chunks, seconds apart, in a compressible type.
+          { id: 'slow', path: '/slow', kind: 'api', file: 'slow.ts' },
         ],
       }) +
       '\n',
@@ -156,6 +175,22 @@ function stageDeployment(
       '        ),',
       '    }',
       '  }',
+      '  if (routeId === "slow") {',
+      '    return {',
+      '      GET: () =>',
+      '        new Response(',
+      '          new ReadableStream({',
+      '            async start(controller) {',
+      '              controller.enqueue(new TextEncoder().encode("<p>first</p>"))',
+      '              await new Promise((resolve) => setTimeout(resolve, 3000))',
+      '              controller.enqueue(new TextEncoder().encode("<p>last</p>"))',
+      '              controller.close()',
+      '            },',
+      '          }),',
+      "          { headers: { 'content-type': 'text/html; charset=utf-8' } },",
+      '        ),',
+      '    }',
+      '  }',
       '  if (routeId === "url") {',
       '    return { GET: ({ request }) => new Response(request.url) }',
       '  }',
@@ -180,7 +215,7 @@ function stageDeployment(
           '    `<!doctype html><title>${routeId}</title><p>${pathname}</p>` }',
       '}',
       'export async function loadActionModule() { return {} }',
-      'export const projectProxy = undefined',
+      proxySource,
       'export const documentCacheHandler = null',
       '',
     ].join('\n'),
@@ -259,7 +294,8 @@ async function startProcessServer(
   { drainable = false }: { drainable?: boolean } = {},
 ): Promise<{
   client: Client
-  stop: () => void
+  /** Resolves once the process is gone, and with it its hold on its directory. */
+  stop: () => Promise<void>
   drain: () => void
   output: () => string
   port: number
@@ -311,6 +347,11 @@ async function startProcessServer(
 
   const deadline = Date.now() + 20_000
   while (!output.includes('listening on')) {
+    // Another test file was handed the same port after this one let go of it.
+    if (output.includes('EADDRINUSE')) {
+      child.kill()
+      return startProcessServer(executable, args, server, extraEnv, { drainable })
+    }
     if (child.exitCode !== null) {
       throw new Error(`the standalone server exited before listening:\n${output}`)
     }
@@ -320,7 +361,12 @@ async function startProcessServer(
 
   return {
     client: (pathname, init) => fetch(`http://127.0.0.1:${port}${pathname}`, init),
-    stop: () => child.kill(),
+    stop: async () => {
+      if (child.exitCode !== null || child.signalCode !== null) return
+      const exited = once(child, 'exit')
+      child.kill()
+      await exited
+    },
     // The signal an orchestrator sends, as opposed to `stop()`, which is the
     // test runner giving up on the process.
     drain: () => {
@@ -551,9 +597,8 @@ for (const runtime of runtimes) {
     })
 
     /**
-     * Exactly one candidate, which is the Rust guard's rule. A first-hit loop
-     * would answer this by array order and the two hosts would disagree about
-     * the same publish directory.
+     * Exactly one candidate, which is the build's rule. A first-hit loop
+     * would answer this by array order.
      */
     it('refuses a WebP URL that two published sources could answer', async () => {
       await ready
@@ -574,8 +619,7 @@ for (const runtime of runtimes) {
      * sends both an entity tag and a `last-modified`, so clients do send it,
      * and honouring the range unconditionally assembled bytes from two
      * different versions of a file into one corrupt result. Both validator
-     * forms are answered, as `requested_range` answers them on the native host
-     * serving the same `public/` directory.
+     * forms are answered.
      */
     it('continues a resumed download only while the file is the one it started', async () => {
       await ready
@@ -671,11 +715,28 @@ for (const runtime of runtimes) {
     })
 
     /**
+     * `/__ruvyxa/` is answered before `proxy.handler` runs. An encoded slash
+     * used to be decoded after that prefix was tested, so the prefix reached
+     * any published page, including one the proxy answers 401 for.
+     */
+    it('does not reach a published page through an encoded framework path', async () => {
+      await ready
+      for (const attempt of [
+        '/__ruvyxa/..%2Ffallback.html',
+        '/__ruvyxa/..%5Cfallback.html',
+        '/__ruvyxa/client/..%2F..%2Ffallback.html',
+        '/__ruvyxa/client/%2E%2E%2F..%2Ffallback',
+      ]) {
+        const response = await request(attempt)
+        assert.doesNotMatch(await response.text(), /<title>fallback/, attempt)
+      }
+    })
+
+    /**
      * `/__ruvyxa/health` is in this list because it is the response the two
      * fetch transports answered before routing and therefore outside the two
      * places they added the defaults — while the Node transport sets them on
-     * `res` at the top of every request and the Axum host applies them as the
-     * outermost layer over its whole router. Probing only `/logo.png` and `/`
+     * `res` at the top of every request. Probing only `/logo.png` and `/`
      * is what let one file serve two different header policies depending on
      * which runtime picked it up.
      */
@@ -793,9 +854,7 @@ for (const runtime of runtimes) {
      * with no declared length — which is exactly what an SSE response is. Node
      * then inserts a default-flush gzip and Bun/Deno a `CompressionStream`, and
      * neither flushes per chunk, so `EventSource` received nothing until
-     * roughly 16 KB had accumulated. The Axum host reaches the opposite
-     * decision through tower-http's `DefaultPredicate`, so this is a silent
-     * dev/prod divergence reachable from any application API route.
+     * roughly 16 KB had accumulated.
      *
      * The deadline is the assertion: a first chunk that arrives at all proves
      * nothing was buffering it.
@@ -957,6 +1016,113 @@ describe('generated standalone server render deadline', () => {
   }
 })
 
+describe('generated standalone server request and response fidelity', () => {
+  for (const runtime of runtimes) {
+    const launcher = executables[runtime]
+    it(`carries binary bodies, repeated headers, and every cookie (${runtime})`, async (t) => {
+      if (!launcher) return t.skip(`${runtime} is not installed`)
+      const server = stageDeployment(runtime, true, {
+        proxySource: `export const projectProxy = {
+  handler: async (request) => {
+    const url = new URL(request.url)
+    return new Response(
+      JSON.stringify({
+        bytes: [...new Uint8Array(await request.arrayBuffer())],
+        repeated: request.headers.get('x-repeat'),
+        query: url.searchParams.get('source'),
+      }),
+      { headers: [['set-cookie', 'first=1; Path=/'], ['set-cookie', 'second=2; Path=/']] },
+    )
+  },
+}`,
+      })
+      const started = await startProcessServer(launcher.executable, launcher.args, server)
+      try {
+        const bytes = [0, 255, 128, 13, 10]
+        const headers = new Headers({ 'content-type': 'application/octet-stream' })
+        headers.append('x-repeat', 'first')
+        headers.append('x-repeat', 'second')
+        const response = await started.client('/echo?source=worker', {
+          method: 'POST',
+          headers,
+          body: new Uint8Array(bytes),
+        })
+        assert.deepEqual(await response.json(), {
+          bytes,
+          repeated: 'first, second',
+          query: 'worker',
+        })
+        assert.deepEqual(response.headers.getSetCookie(), ['first=1; Path=/', 'second=2; Path=/'])
+      } finally {
+        await started.stop()
+      }
+    })
+  }
+})
+
+/**
+ * `request.signal` is how a handler learns that nobody is waiting any more.
+ *
+ * A long poll or an outbound `fetch` stops on it. Without it, that work runs on
+ * for a visitor who has left, and holds its slot for as long as it likes.
+ */
+describe('generated standalone server request signal', () => {
+  for (const runtime of runtimes) {
+    const launcher = executables[runtime]
+    // The in-process stub hands over the very `Request` the test made, so only a
+    // real runtime says anything about a connection.
+    it(`aborts when the client leaves and when the deadline passes (${runtime})`, async (t) => {
+      if (!launcher) return t.skip(`${runtime} is not installed`)
+      const server = stageDeployment(runtime, true, {
+        proxySource: `const aborted = []
+export const projectProxy = {
+  handler: async (request) => {
+    const { pathname } = new URL(request.url)
+    if (pathname === '/seen') return Response.json(aborted)
+    if (pathname === '/done') {
+      request.signal.addEventListener('abort', () => aborted.push(pathname))
+      return new Response('done')
+    }
+    await new Promise((resolve) => request.signal.addEventListener('abort', resolve))
+    aborted.push(pathname)
+    return new Response('late')
+  },
+}`,
+      })
+      const started = await startProcessServer(launcher.executable, launcher.args, server, {
+        RUVYXA_RENDER_TIMEOUT: '1500',
+      })
+      try {
+        const seen = async (pathname: string) => {
+          for (let attempt = 0; attempt < 50; attempt += 1) {
+            const list = (await (await started.client('/seen')).json()) as string[]
+            if (list.includes(pathname)) return true
+            await new Promise((resolve) => setTimeout(resolve, 20))
+          }
+          return false
+        }
+        const leaving = AbortSignal.timeout(300)
+        await assert.rejects(started.client('/left', { signal: leaving }))
+        assert.equal(await seen('/left'), true, 'the client left and the handler was not told')
+
+        const late = await started.client('/slow')
+        assert.equal(late.status, 503)
+        assert.equal(await seen('/slow'), true, 'the deadline passed and the handler was not told')
+
+        const uploading = AbortSignal.timeout(300)
+        await assert.rejects(
+          started.client('/posted', { method: 'POST', body: 'x', signal: uploading }),
+        )
+        assert.equal(await seen('/posted'), true, 'a request with a body has a signal too')
+
+        assert.equal(await (await started.client('/done')).text(), 'done')
+      } finally {
+        await started.stop()
+      }
+    })
+  }
+})
+
 /**
  * The health probe an orchestrator points at this process.
  *
@@ -1007,8 +1173,7 @@ describe('generated standalone server health endpoint', () => {
         assert.equal(await head.text(), '')
 
         // The path exists; this verb does not. A 404 would say the endpoint is
-        // absent, which is what the native host answers 405 to avoid — and a
-        // probe misconfigured to POST should be told which verb to use rather
+        // absent — and a probe misconfigured to POST should be told which verb to use rather
         // than that the endpoint was never deployed.
         const wrongVerb = await started.client('/__ruvyxa/health', {
           method: 'POST',
@@ -1323,14 +1488,16 @@ describe('generated standalone server temporary ISR cache', () => {
   function stageTmpIsrDeployment(server: string, buildId: string): void {
     mkdirSync(server, { recursive: true })
     mkdirSync(path.resolve(server, '..', 'public'), { recursive: true })
-    for (const file of HANDLER_RUNTIME_FILES) {
+    const source = standaloneServerSource({
+      runtime: 'node',
+      isrCache: 'tmp',
+      buildId,
+      runtimePolicy: {},
+    })
+    writeFileSync(path.join(server, 'index.mjs'), source, 'utf8')
+    for (const file of runtimeFilesFor(source)) {
       cpSync(repoPath('packages/ruvyxa/runtime', file), path.join(server, file))
     }
-    writeFileSync(
-      path.join(server, 'index.mjs'),
-      standaloneServerSource({ runtime: 'node', isrCache: 'tmp', buildId, runtimePolicy: {} }),
-      'utf8',
-    )
     writeFileSync(
       path.join(server, 'manifest.mjs'),
       'export default ' +
@@ -1397,10 +1564,8 @@ describe('generated standalone server temporary ISR cache', () => {
       assert.equal(warm.headers.get('x-ruvyxa-isr'), 'HIT')
       assert.match(await warm.text(), /first-1/)
     } finally {
-      started.stop()
+      await started.stop()
     }
-    // The process has to be gone before its directory is redeployed over.
-    await new Promise((resolve) => setTimeout(resolve, 300))
 
     // The second build, deployed *over the first* — same path, same host, same
     // temporary directory. This is the redeploy of an Amplify compute bundle,
@@ -1422,7 +1587,7 @@ describe('generated standalone server temporary ISR cache', () => {
       // longer publishes.
       assert.doesNotMatch(body, /first/, body)
     } finally {
-      started.stop()
+      await started.stop()
     }
 
     const created = (existsSync(cacheRoot) ? readdirSync(cacheRoot) : []).filter(
@@ -1656,16 +1821,30 @@ describe('generated standalone server request bodies', () => {
    */
   it('refuses an upload past every endpoint limit (node)', async () => {
     const server = stageDeployment('node', true, { apiLimit: API_LIMIT })
-    const started = await startProcessServer(process.execPath, [], server)
+    const uploads = 24
+    // Room for all of them: the default follows the machine's cores, and one
+    // past it is answered 503 before its size is known.
+    const started = await startProcessServer(process.execPath, [], server, {
+      RUVYXA_MAX_BODY_READS: String(uploads),
+    })
     try {
-      const response = await started.client('/whoami', {
-        method: 'POST',
-        // Past `RSC_ACTION_BODY_LIMIT`, which is the largest of them.
-        body: Buffer.alloc(5 * 1024 * 1024, 'a'),
-        headers: { 'content-type': 'application/octet-stream' },
-        signal: AbortSignal.timeout(20_000),
-      })
-      assert.equal(response.status, 413)
+      // Many and at once: closing on unread bytes resets the connection, and
+      // whether the client reads the answer first is a race one upload can win.
+      const answers = await Promise.all(
+        Array.from({ length: uploads }, () =>
+          started
+            .client('/whoami', {
+              method: 'POST',
+              // Past `RSC_ACTION_BODY_LIMIT`, which is the largest of them.
+              body: Buffer.alloc(5 * 1024 * 1024, 'a'),
+              headers: { 'content-type': 'application/octet-stream' },
+              signal: AbortSignal.timeout(20_000),
+            })
+            .then((response) => response.status)
+            .catch((error: Error) => String(error.cause ?? error)),
+        ),
+      )
+      assert.deepEqual(answers, Array(uploads).fill(413))
 
       const after = await started.client('/', { signal: AbortSignal.timeout(10_000) })
       assert.equal(after.status, 200)
@@ -1759,6 +1938,38 @@ describe('generated standalone server slow request bodies', () => {
       started.stop()
     }
   })
+
+  // The answer is out, but the rest of the body is still discarded for a while.
+  // A client that never stops sending must not keep the connection by doing so.
+  it('disconnects a refused upload that never stops sending (node)', async () => {
+    const server = stageDeployment('node')
+    const started = await startProcessServer(process.execPath, [], server, {
+      RUVYXA_BODY_TIMEOUT: '300',
+    })
+    try {
+      const startedAt = Date.now()
+      const answer = await new Promise<string>((resolve) => {
+        const socket = netConnect(started.port, '127.0.0.1')
+        let received = ''
+        const trickle = setInterval(() => socket.write('a'), 50)
+        const giveUp = setTimeout(() => socket.destroy(), 10_000)
+        socket.on('connect', () =>
+          socket.write('POST /whoami HTTP/1.1\r\nHost: localhost\r\nContent-Length: 9999\r\n\r\n'),
+        )
+        socket.on('data', (chunk) => (received += chunk.toString('latin1')))
+        socket.on('error', () => {})
+        socket.on('close', () => {
+          clearInterval(trickle)
+          clearTimeout(giveUp)
+          resolve(received)
+        })
+      })
+      assert.match(answer, /^HTTP\/1\.1 408 /, `expected a 408, got ${JSON.stringify(answer)}`)
+      assert.ok(Date.now() - startedAt < 8_000, 'the server must close the connection itself')
+    } finally {
+      started.stop()
+    }
+  })
 })
 
 /**
@@ -1836,11 +2047,8 @@ describe('generated standalone server security policy', () => {
  * the README's Docker/PM2/systemd case, any container with a published port —
  * believed whatever the caller typed, and one client rotating the header
  * collected a fresh bucket per request from the built-in `rate` middleware, the
- * server-action rate limiter, and the replay quota at once. `ruvyxa start` has
- * always gated this on the transport peer; this is the alignment.
- *
- * The Rust twin is `forwarded_identity_is_ignored_when_the_peer_is_not_trusted`
- * in `crates/ruvyxa_middleware/src/client_ip.rs`.
+ * server-action rate limiter, and the replay quota at once. The
+ * transport peer gates it now.
  */
 describe('generated standalone server forwarded identity', () => {
   /** The forwarded headers the handler was actually handed. */
@@ -1919,8 +2127,7 @@ describe('generated standalone server forwarded identity', () => {
 
     it(`believes a loopback peer without configuration (${runtime})`, async () => {
       // A proxy terminating on the same host is the ordinary deployment, and
-      // the native host trusts it unconfigured. Diverging here would break
-      // every Docker Compose and systemd deployment that has one.
+      // refusing it would break every Docker Compose and systemd deployment that has one.
       const server = stageDeployment(runtime, true)
       const started = await startFetchServer(server)
       const seen = await forwardedHeadersSeen(
@@ -2111,6 +2318,167 @@ describe('generated standalone server forwarded identity', () => {
         2,
         `the ${runtime} transport no longer attributes the request to its peer`,
       )
+    }
+  })
+})
+
+/**
+ * A file under `public/` goes through the same pipeline as a page.
+ *
+ * It used to be sent before the handler ran, so a `proxy.handler` guarding
+ * `/private/*` never saw the image inside it, and `headers()` and `redirects()`
+ * did not apply to files at all.
+ */
+describe('published files and the request pipeline', () => {
+  for (const runtime of runtimes) {
+    const launcher = executables[runtime]
+    describe(runtime, () => {
+      const server = stageDeployment(runtime, true, {
+        proxySource: `export const projectProxy = {
+  handler: (request) => {
+    const url = new URL(request.url)
+    if (url.pathname.startsWith('/private/')) return new Response('denied', { status: 401 })
+    if (url.pathname === '/hidden.html') return new Response('gone', { status: 404 })
+    if (url.pathname === '/moved.png') return new Request(new URL('/logo.png', url), request)
+  },
+}`,
+        policy: {
+          headers: [{ source: '/:file*', headers: [{ key: 'x-rule', value: ':file*' }] }],
+          redirects: [{ source: '/old.png', destination: '/logo.png', permanent: false }],
+          rewrites: { fallback: [{ source: '/:page(fallback|other)', destination: '/url' }] },
+          middleware: {
+            builtin: { cors: { origins: ['https://a.example'], methods: ['GET'] } },
+          },
+        },
+      })
+      const publicDir = path.join(server, '..', 'public')
+      mkdirSync(path.join(publicDir, 'private'), { recursive: true })
+      writeFileSync(path.join(publicDir, 'private', 'plan.png'), 'members only')
+      writeFileSync(path.join(publicDir, 'hidden.html'), 'hidden page')
+      writeFileSync(path.join(publicDir, 'old.png'), 'old')
+      let started: { client: Client; stop: () => void | Promise<void> } | undefined
+      let request: Client
+      const ready = (async () => {
+        started = launcher
+          ? await startProcessServer(launcher.executable, launcher.args, server)
+          : await startFetchServer(server)
+        request = started.client
+      })()
+      after(() => started?.stop())
+
+      it('asks the proxy before sending a file', async () => {
+        await ready
+        const refused = await request('/private/plan.png')
+        assert.equal(refused.status, 401)
+        assert.equal(await refused.text(), 'denied')
+      })
+
+      it('does not serve a page the proxy answered with 404', async () => {
+        await ready
+        const hidden = await request('/hidden.html')
+        assert.equal(hidden.status, 404)
+        assert.equal(await hidden.text(), 'gone')
+      })
+
+      it('serves the file a proxy rewrote to', async () => {
+        await ready
+        const moved = await request('/moved.png')
+        assert.equal(moved.status, 200)
+        assert.equal(await moved.text(), 'not-really-a-png')
+      })
+
+      it('finds a published page before a fallback rewrite', async () => {
+        await ready
+        const page = await request('/fallback')
+        assert.match(await page.text(), /<title>fallback<\/title>/)
+        const other = await request('/other')
+        assert.match(await other.text(), /\/url\?page=other$/)
+      })
+
+      it('applies redirects and header rules to a file', async () => {
+        await ready
+        const redirected = await request('/old.png', { redirect: 'manual' })
+        assert.equal(redirected.status, 307)
+        const file = await request('/logo.png', { headers: { origin: 'https://a.example' } })
+        assert.equal(file.headers.get('x-rule'), 'logo.png')
+        assert.equal(file.headers.get('access-control-allow-origin'), 'https://a.example')
+        assert.equal(file.headers.get('x-ruvyxa-file'), null)
+        assert.equal(await file.text(), 'not-really-a-png')
+      })
+
+      it('still answers ranges and revalidations through the pipeline', async () => {
+        await ready
+        const range = await request('/clip.mp4', { headers: { range: 'bytes=2-5' } })
+        assert.equal(range.status, 206)
+        assert.equal(await range.text(), '2345')
+        const etag = range.headers.get('etag') ?? ''
+        const again = await request('/clip.mp4', { headers: { 'if-none-match': etag } })
+        assert.equal(again.status, 304)
+        const head = await request('/clip.mp4', { method: 'HEAD' })
+        assert.equal(head.headers.get('content-length'), '10')
+      })
+
+      it('answers a non-Latin path whose value lands in a header', async () => {
+        await ready
+        const page = await request('/%E0%B8%81.png')
+        assert.equal(page.status, 404)
+        assert.equal(page.headers.get('x-rule'), '%E0%B8%81.png')
+      })
+    })
+  }
+})
+
+describe('streamed responses under compression', () => {
+  for (const runtime of runtimes) {
+    const launcher = executables[runtime]
+    if (!launcher) continue
+    it(`sends each chunk as it is produced (${runtime})`, async () => {
+      const server = stageDeployment(runtime)
+      const started = await startProcessServer(launcher.executable, launcher.args, server)
+      try {
+        const response = await started.client('/slow', { headers: { 'accept-encoding': 'gzip' } })
+        assert.equal(response.headers.get('content-encoding'), 'gzip')
+        assert.ok(response.body)
+        const reader = response.body.getReader()
+        const first = await Promise.race([
+          reader.read().then(({ value }) => new TextDecoder().decode(value)),
+          new Promise<string>((resolve) => setTimeout(() => resolve('nothing arrived'), 2_000)),
+        ])
+        assert.match(first, /first/)
+        await reader.cancel()
+      } finally {
+        await started.stop()
+      }
+    })
+  }
+})
+
+describe('pipelined requests', () => {
+  it('does not cut a response that outlives the one before it (node)', async () => {
+    const server = stageDeployment('node')
+    const started = await startProcessServer(process.execPath, [], server, {
+      RUVYXA_HEADERS_TIMEOUT: '400',
+      RUVYXA_KEEP_ALIVE_TIMEOUT: '300',
+    })
+    try {
+      const received = await new Promise<string>((resolve, reject) => {
+        const socket = netConnect(started.port, '127.0.0.1')
+        let text = ''
+        socket.setEncoding('utf8')
+        socket.on('data', (chunk) => {
+          text += chunk
+          if (text.includes('last')) {
+            resolve(text)
+            socket.destroy()
+          }
+        })
+        socket.on('close', () => resolve(text))
+        socket.on('error', reject)
+        socket.write('GET /url HTTP/1.1\r\nHost: x\r\n\r\nGET /slow HTTP/1.1\r\nHost: x\r\n\r\n')
+      })
+      assert.match(received, /last/)
+    } finally {
+      await started.stop()
     }
   })
 })

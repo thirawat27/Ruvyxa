@@ -34,7 +34,7 @@ nested source types.
 | Image         | `optimize`, `quality`, `lossless`, `keepOriginal`, `variantWidths`, `workers`, `effort`, `onDemand.enabled`, `onDemand.maxWidth` | Defaults are optimize true, quality 82, lossless false, keep-original false, no prebuilt variants, workers 0 (available CPU count), and effort 4. This produces one WebP per source. Object-form on-demand mode defaults enabled with max width 3840.                                                                                                                                                                                                                                                                                      |
 | i18n          | `locales`, `defaultLocale`, `localeParam`, `detectLocale`, `cookie`                                                              | `locales` and `defaultLocale` are required when i18n is set. Default param is `lang`, detection true, cookie `RUVYXA_LOCALE`.                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Site          | `site.url`, `site.sitemap`, `site.robots`                                                                                        | Sitemap may set `exclude`, `additionalPaths`, `defaults`, and enriched `entries`; robots may set rules, sitemap URLs, and host.                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Middleware    | `builtin.cors`, `builtin.timing`, `builtin.log`, `builtin.rate`, `builtin.headers`, `workers`, `timeoutMs`                       | CORS has origins/methods/headers/credentials/maxAge. Built-in rate needs `max`, `window`, optional `key`. Project workers are 1–8; timeout is 30,000 ms by default and at most 300,000.                                                                                                                                                                                                                                                                                                                                                    |
+| Middleware    | `builtin.cors`, `builtin.timing`, `builtin.log`, `builtin.rate`, `builtin.headers`                                               | CORS has origins/methods/headers/credentials/maxAge. Built-in rate needs `max`, `window`, optional `key`. Project workers are 1–8; timeout is 30,000 ms by default and at most 300,000.                                                                                                                                                                                                                                                                                                                                                    |
 | Integration   | `adapter`, `adapterOptions`                                                                                                      | `adapter` holds a constructed adapter; `adapterOptions` configures one selected by name instead (see [Configuring an adapter selected by name](#configuring-an-adapter-selected-by-name)). Setting both is an error.                                                                                                                                                                                                                                                                                                                       |
 
 ## Runtime selection
@@ -187,18 +187,18 @@ bytes. `security.actionRateLimit` defaults to 600 requests in 60 seconds. `trust
 exact IPv4/IPv6 addresses or CIDR ranges; only configured non-loopback proxies may supply forwarded
 client/protocol headers.
 
-`middleware` contains built-ins (`cors`, `timing`, `log`, `rate`, `headers`) and the project
-worker's `build.workers` is best left unset. Unset, route bundling is sized to the machine: the
-smaller of its core count (honouring `RAYON_NUM_THREADS`) and what free memory can hold. A pinned
-number caps a large machine — a value of 4 uses four workers on a 16-core host — and the starter
-templates no longer ship one. Setting it lowers the CPU budget only; the memory bound still applies,
-so a value copied from another project cannot make a memory-limited CI container ask for more than
-it has.
+`middleware` contains built-ins (`cors`, `timing`, `log`, `rate`, `headers`). `ruvyxa dev` reads
+this file once, when it starts, and says so when you edit it.
 
-`workers` (1–8) and `timeoutMs` (default 30,000, maximum 300,000), which bound `proxy.handler` on
-the native host. `site` configures build-time `sitemap.xml` and `robots.txt`; an exact app route or
-same-named `public/` file suppresses the core generator. `headers`, `redirects`, `rewrites`, and
-`proxy` declare the request pipeline — see [Request pipeline](08-request-pipeline.md).
+`build.workers` is best left unset. Unset, route bundling is sized to the machine: the smaller of
+its core count (honouring `RAYON_NUM_THREADS`) and what free memory can hold. A pinned number caps a
+large machine — a value of 4 uses four workers on a 16-core host — and the starter templates no
+longer ship one. Setting it lowers the CPU budget only; the memory bound still applies, so a value
+copied from another project cannot make a memory-limited CI container ask for more than it has.
+
+`site` configures build-time `sitemap.xml` and `robots.txt`; an exact app route or same-named
+`public/` file suppresses the core generator. `headers`, `redirects`, `rewrites`, and `proxy`
+declare the request pipeline — see [Request pipeline](08-request-pipeline.md).
 
 ## Sitemap and robots entries
 
@@ -280,12 +280,10 @@ serves those files.
 | `RUVYXA_RUNTIME`                                                                                                                                                         | CLI/runtime override (`node`, `bun`, or `deno`) used by dev/build paths.                                                                    |
 | `RUVYXA_ADAPTER`                                                                                                                                                         | Build adapter selection override.                                                                                                           |
 | `RUVYXA_BUILD_CACHE_DIR`                                                                                                                                                 | Shared build cache directory override.                                                                                                      |
-| `RUVYXA_RENDER_CACHE_SIZE`                                                                                                                                               | Render-cache capacity.                                                                                                                      |
-| `RUVYXA_WORKER_POOL_SIZE`, `RUVYXA_WORKER_TIMEOUT_MS`, `RUVYXA_WORKER_MAX_CONCURRENCY`, `RUVYXA_WORKER_MAX_QUEUE`, `RUVYXA_MEMORY_LIMIT_MB`, `RUVYXA_WORKER_SHUTDOWN_MS` | Worker-pool operational controls.                                                                                                           |
+| `RUVYXA_WORKER_POOL_SIZE`, `RUVYXA_WORKER_TIMEOUT_MS`, `RUVYXA_WORKER_MAX_CONCURRENCY`, `RUVYXA_WORKER_MAX_QUEUE`, `RUVYXA_MEMORY_LIMIT_MB`, `RUVYXA_WORKER_SHUTDOWN_MS` | Worker-pool controls for `ruvyxa dev`. It starts at most 4 workers unless `RUVYXA_WORKER_POOL_SIZE` says otherwise (2–8).                   |
 | `RUVYXA_MAX_CONCURRENCY`, `RUVYXA_MAX_QUEUE`                                                                                                                             | How many renders `ruvyxa start` runs at once and how many may wait; `0` concurrency turns admission off. Off by default under `ruvyxa dev`. |
 | `RUVYXA_DRAIN_DELAY`, `RUVYXA_SHUTDOWN_GRACE`                                                                                                                            | Milliseconds a shutdown keeps accepting so a readiness probe can read `503`, and how long in-flight work then has to finish.                |
 | `RUVYXA_PRERENDER_RECYCLE_AFTER`                                                                                                                                         | Isolated renders one build worker performs before it is replaced (default 32); `0` disables recycling.                                      |
-| `RUVYXA_STREAM_ASSET_THRESHOLD_BYTES`                                                                                                                                    | Public-asset size above which the response is streamed rather than buffered (default 8 MiB).                                                |
 | `RUVYXA_WORKER_MAX_LINE_BYTES`                                                                                                                                           | Largest single worker protocol line accepted before the worker is replaced (default 64 MiB).                                                |
 | `RUVYXA_PUBLIC_*`                                                                                                                                                        | Browser-safe values injected for client use.                                                                                                |
 | `RUVYXA_FUN`                                                                                                                                                             | Set to `0`/`false`/`off` to stop CLI spinners and the running mascot; colour is unaffected.                                                 |
@@ -309,8 +307,8 @@ classification stays inside the sixteen colours every terminal renders identical
 palette loses the decoration and never a distinction.
 
 Internal variables beginning or ending in double underscores are runtime transport details, not
-application configuration. Never set them manually. Values such as `RUVYXA_AUTH_SECRET` occur in the
-auth scaffolder; use a private environment source and never expose one with the public prefix.
+application configuration. Never set them manually. For a value such as `SESSION_SECRET`, use a
+private environment source and never expose one with the public prefix.
 
 `RUVYXA_WORKER_MAX_QUEUE` defaults to four times `RUVYXA_WORKER_MAX_CONCURRENCY`. It bounds waiting
 render work and returns `RUV1705` when full; use load-test evidence before increasing it because a
@@ -338,7 +336,7 @@ interface ImportMeta {
 RUVYXA_PUBLIC_APP_NAME=Example
 RUVYXA_PUBLIC_API_URL=https://api.example.test
 DATABASE_URL=replace-me-at-deploy
-RUVYXA_AUTH_SECRET=replace-me-at-deploy
+SESSION_SECRET=replace-me-at-deploy
 ```
 
 ```tsx
@@ -355,6 +353,18 @@ route. The framework's boundary validation is an additional guard, not a reason 
 shared modules. Pair the committed `.env.example` with `requireEnv([...])` for names that must be
 present at release time.
 
+### Which `.env` file is read, and when
+
+`.env` and `.env.local` in the project root are read by every command, and by a self-hosted build
+from the directory its server is started in. `.env.local` wins over `.env`, and a variable the
+environment already has wins over both, so a value set by the platform is never replaced by a file.
+
+`RUVYXA_PUBLIC_*` values are compiled into the browser bundle by `ruvyxa build`. Every other value
+is read when the server starts, so changing one needs a restart rather than a rebuild.
+
+`ruvyxa.config.ts` is read by `ruvyxa build`. `ruvyxa start` takes only the host, the port, the
+runtime, and `outDir` from it; any other change needs a rebuild.
+
 ### `cache.handler` — which store keeps a revalidated document
 
 An ISR or PPR route renders once and is served from a store until its window expires. Which store is
@@ -366,10 +376,9 @@ For an application running several instances behind one domain, it is not: each 
 separately, and a visitor is served whichever copy the load balancer happened to pick. Only the
 application knows what store they should share, so this is where it says so.
 
-**`ruvyxa start` and `ruvyxa preview` honour it, and `ruvyxa dev` does not.** A deployed build
-compiles the handler into the route registry every adapter's wrapper imports; `start` and `preview`
-load the same module into their render workers instead, so `cache()`, `revalidateTag()`,
-`invalidateCache()`, and stored ISR documents all reach it there too.
+**Every built server honours it, and `ruvyxa dev` does not.** The build compiles the handler into
+the route registry, so `cache()`, `revalidateTag()`, `invalidateCache()`, and stored ISR documents
+all reach it, under `ruvyxa start` and `ruvyxa preview` as in a deployment.
 
 `ruvyxa dev` is excluded deliberately. Every key a shared store holds is namespaced by the build id,
 and a development server has no build — it would either write unprefixed keys into whatever store
@@ -378,14 +387,10 @@ deployment. Reading and writing production cache entries from a working copy is 
 version of this feature, so `dev` says on startup that it is skipping the handler and keeps its
 per-process cache.
 
-One difference from a deployed build is worth knowing. There, the handler replaces the platform's
-document store outright. Here it is consulted _first_ and the build's own `prerender` directory is
-the fallback, because on this host those are two different things: a path your store has never held
-is still answered by the document this build produced, rather than re-rendered once per instance
-against a cold store. A document the store reports as `stale` is served and, on an ISR route,
-refreshed behind the response — the same stale-while-revalidate a deployed build runs — and the
-refreshed document is written back through the handler so every other instance sees it. A bare
-string from `read` counts as stale on both hosts.
+The handler replaces the build's own document store outright: a path your store has never held is
+rendered and written to it. A document the store reports as `stale` is served and, on an ISR route,
+refreshed behind the response, and the refreshed document is written back through the handler so
+every other instance sees it. A bare string from `read` counts as stale.
 
 ```ts
 // ruvyxa.config.ts

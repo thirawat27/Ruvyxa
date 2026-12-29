@@ -59,15 +59,6 @@ const SYNCED_MODULES = [
       'proxy matcher applies under ruvyxa start and not once deployed.',
   },
   {
-    specifier: '@ruvyxa/core/framework-paths',
-    source: 'packages/@ruvyxa/core/src/framework-paths.ts',
-    file: 'framework-paths.mjs',
-    why:
-      'It is the copy of @ruvyxa/core/framework-paths the config renderer and\n' +
-      'the adapter runner read. Letting it drift means a transport path the\n' +
-      'config accepts is one the native server panics on.',
-  },
-  {
     specifier: '@ruvyxa/core/origin-policy',
     source: 'packages/@ruvyxa/core/src/origin-policy.ts',
     file: 'origin-policy.mjs',

@@ -1,5 +1,111 @@
 # Changelog
 
+## v2.0.0 (unreleased)
+
+1.2.0 was never published to npm, so an upgrade from 1.1.6 also includes the section below.
+
+Prereleases are published under the `next` tag: `npm create ruvyxa@next my-app`.
+
+**Upgrading:** uninstall `@ruvyxa/auth`, `@ruvyxa/database`, `@ruvyxa/realtime`, and
+`@ruvyxa/testing`, replace what they did as described here, and delete `realtime` and `collab` from
+`ruvyxa.config.ts`. A project that still needs one of them stays on 1.1.6.
+
+### Removed
+
+- **`@ruvyxa/realtime`, `config.realtime`, `config.collab`, and `action.realtime()`:** no build
+  artifact could serve the sockets, so they worked under `ruvyxa start` and answered 404 everywhere
+  else. Use a WebSocket service and publish to it from the action. Either config key is refused with
+  `RUV1602` and says so; `RUV2205` is gone.
+- **`@ruvyxa/core/framework-paths`:** it validated the paths of those sockets.
+- **`@ruvyxa/auth`:** use an authentication library through a `route.ts`, `cookies()`, and
+  `proxy.handler`. Importing the 1.x server entry from client code is still refused.
+- **`ruvyxa adds auth`:** the scaffold imported `@ruvyxa/auth`. `form`, `data-table`, and `axum`
+  stay.
+- **`@ruvyxa/database`:** call your ORM or driver from a server module. `requireDatabaseEnv()`
+  becomes a check in `register()`. Importing the 1.x package from client code is still refused.
+- **`middleware.workers` and `middleware.timeoutMs`:** `proxy.handler` runs inside the server now,
+  so there is no separate process to size. The render deadline (`RUVYXA_RENDER_TIMEOUT`) covers it.
+  Delete both from `ruvyxa.config.ts`; the build refuses them.
+- **`RUVYXA_RENDER_CACHE_SIZE` and `RUVYXA_STREAM_ASSET_THRESHOLD_BYTES`:** the server that read
+  them is gone. Setting them does nothing.
+- **`@ruvyxa/testing`:** an action or a loader is a function a unit test calls directly, passing the
+  parts of its context it cares about. The 1.x package stays on npm and does not support 2.0.
+
+### Changed
+
+- **`ruvyxa start` and `ruvyxa preview` run the deployed server:** every build now writes a server
+  to `<outDir>/deploy/<runtime>/`, and both commands run it instead of a second server written in
+  Rust. What differs:
+  - Rebuild after upgrading, and after changing `ruvyxa.config.ts`: only the host, port, runtime,
+    and `outDir` are read at start. An older build is refused with `RUV1015`.
+  - The server is one process instead of a pool. In our tests rendered pages and API routes were as
+    fast as before with about a fifth of the memory, and stored pages were served about four times
+    slower per instance. Run one instance per core when that matters.
+  - With `cache.handler`, a path the store has never held is rendered, as in every other deployment,
+    instead of being read from the build.
+  - `/__ruvyxa/metrics` answers under `ruvyxa start` too, and its log lines use the deployed format.
+  - A build takes longer by the time it takes to compile the server, a few seconds in our examples.
+- **`ruvyxa dev` answers like production:** pages, API routes, actions, middleware, and rules are
+  answered by the same server program a deployment runs, on the runtime you chose. Rust still
+  watches, compiles, and hot-reloads. What differs:
+  - An external `https://` rewrite is fetched; it used to answer `502` in development.
+  - `instrumentation.ts` runs once, in that one process, and again after you edit it.
+  - Up to four worker processes compile browser modules instead of up to eight, which saves about
+    200 MB on an eight-core machine. `RUVYXA_WORKER_POOL_SIZE` still accepts 2 to 8.
+  - Editing `ruvyxa.config.ts` prints a line that says to restart. It never took effect without one.
+- **Invalid middleware settings fail the build:** a rate limit of zero, a malformed header name, or
+  CORS credentials with `*` used to stop only the server. `ruvyxa build` now refuses them too.
+- **`.env` on self-hosted servers:** the Node, Bun, and Deno servers read `.env.local` and `.env`
+  from the directory they are started in. A variable already in the environment now wins over both
+  files in every command; `ruvyxa dev` and `ruvyxa build` used to let the file win.
+- **`image.onDemand` on self-hosted servers:** the Node, Bun, Deno, Railway, and Render adapters now
+  resize images themselves instead of answering 404.
+- **Adapter status:** the Vercel, Netlify, Cloudflare, AWS, Firebase, Railway, and Render adapters
+  are marked experimental until 2.0 has been deployed to each platform. Node, Bun, Deno, and static
+  are stable.
+
+### Fixes
+
+- **`request.signal`:** it never aborted on the Node server, so an API route or a stream kept
+  working for a visitor who had left. It now aborts on every self-hosted server when the client
+  disconnects and when the render deadline passes.
+- **`template.tsx` and parallel slots in a build:** a page rendered at request time by a deployed
+  build was missing both. `ruvyxa dev` and pre-rendered pages always had them.
+- **Refused readers under load:** the self-hosted servers counted every request against the render
+  limit, so 200 visitors on a cached page could get 160 `503` answers. Only a request that renders
+  or runs an API handler counts now.
+- **Expired ISR pages:** the self-hosted servers made every reader wait for the new render before
+  sending the old page. The old page is now sent at once.
+- **Slow shutdown (Node):** a server that was answering a request when it was told to stop kept
+  waiting for the idle connection afterwards, up to `RUVYXA_SHUTDOWN_GRACE`.
+- **`HOST=localhost`:** the self-hosted servers answered on one of `127.0.0.1` and `::1`, and now on
+  both.
+- **`.env` with a byte-order mark:** the first variable in the file was lost.
+- **Client navigation:** a page whose bundle loaded slowly could paint over the page the visitor had
+  moved on to. A route bundle now renders only the document it was served with, and the router
+  renders every navigation. A view transition the browser starts late is skipped the same way.
+- **Server components:** `router.refresh()` threw and `retry()` failed on a server-components route,
+  so the "Try again" button never recovered. Both now fetch the payload again and keep client state.
+- **`hreflang` links:** a `$` in the request path was read as a replacement pattern, which corrupted
+  the alternate links of a localized page.
+- **`proxy.handler` and published files (security):** the self-hosted Node, Bun, and Deno servers
+  sent images, CSS, JavaScript, and fonts from `public/` before the proxy ran, so a rule guarding
+  `/private/*` did not cover them. Files now come after `redirects()`, `proxy.handler`, and
+  `beforeFiles`, and `headers()`, CORS, and rate limits apply to them, as under `ruvyxa start`. A
+  404 the proxy answers is no longer replaced by a file. `/__ruvyxa/client/*` still skips the proxy.
+- **Streaming under compression:** on the Node and Bun servers a compressed page arrived all at once
+  when its slowest part finished. Each chunk is now sent as it is produced.
+- **`headers()` with a non-Latin path:** a rule that puts part of the path in a value failed the
+  request on a URL such as `/บทความ`, and `ruvyxa start` dropped the header. The value is now
+  percent-encoded on both.
+- **Pipelined requests (Node):** a response was cut off when the one before it on the same
+  connection finished more than `RUVYXA_HEADERS_TIMEOUT` earlier.
+- **`cache.handler` on Cloudflare and Vercel Edge:** `revalidateTag()` and `invalidateCache()` never
+  reached the project's store, and Cloudflare kept ISR documents in KV regardless of it.
+- **Actions on Firebase:** Hosting calls the function under another host name, so every server
+  action was refused as cross-site and `request.url` named the function. Both now use the visitor's
+  host, from `X-Forwarded-Host`.
+
 ## v1.2.0 (2026-12-08)
 
 ### Breaking: draft mode needs a signed cookie
@@ -28,21 +134,28 @@ mode stays off, in development too, and one warning is logged.
 - **Streaming:** a client that kept a streamed response open without reading it blocked every other
   response from that worker. The slow stream alone is now failed.
 - **Caching and ISR:** a render that started before `revalidatePath()` (or a dev invalidation) could
-  store its stale result after it, on both hosts. Forced revalidations are now single-flighted and
-  recover once acknowledged; concurrent cold ISR misses in deployed builds render once. On a
-  read-only filesystem a revalidated path now serves its fresh render instead of answering 500 on
-  every request.
+  store its stale result after it, on both hosts, even once the claim had settled. Forced
+  revalidations are now single-flighted and recover once acknowledged; concurrent cold ISR misses in
+  deployed builds render once. On a read-only filesystem a revalidated path now serves its fresh
+  render instead of answering 500 on every request.
 - **External rewrites:** an `http(s)://` rewrite followed the upstream's redirects, dropping its
   `Location` and `Set-Cookie`, and had no timeout. Redirects are now relayed as they are, and an
   upstream that does not answer in 30 seconds gets a 504.
+- **Encoded paths past `proxy.handler`:** on the standalone servers,
+  `/__ruvyxa/..%2Fadmin%2Findex.html` returned a published page the proxy would have refused.
+  Separators and `..` that appear only after decoding are now rejected.
+- **ISR on Cloudflare:** ISR and PPR pages were uploaded as static assets, which answer before the
+  Worker, so they never revalidated. The Worker now serves them.
 - **Worker timeouts:** a request that timed out kept running, and a render that never settled held
   its single-flight key for the life of the worker. Timeouts now abort the work, release the key,
   and give React's streaming render an abort deadline.
 - **Standalone Node server:** request bodies are read before a render slot is taken, under a total
   (`RUVYXA_BODY_TIMEOUT`, 60 s) and idle (`RUVYXA_BODY_IDLE_TIMEOUT`, 15 s) deadline, with at most
   `RUVYXA_MAX_BODY_READS` bodies buffering at once, so slow uploads can no longer hold every slot. A
-  request path starting with `//` can no longer make `request.url` name another host (also fixed in
-  the Vercel and Firebase adapters, where it reached the image redirect and the revalidation token).
+  refused upload (413, 408, 503) now delivers its answer: the connection used to close with bytes
+  still unread, which resets it, so most clients on Windows saw `ECONNRESET` instead. A request path
+  starting with `//` can no longer make `request.url` name another host (also fixed in the Vercel
+  and Firebase adapters, where it reached the image redirect and the revalidation token).
 
 ### Build correctness
 
@@ -86,14 +199,14 @@ mode stays off, in development too, and one warning is logged.
 
 ### Dependencies
 
-- **Rust:** oxc 0.161 (lockstep with `oxc-transform` 0.161), tokio 1.54, notify 9, walkdir 3,
+- **Rust:** oxc 0.164 (lockstep with `oxc-transform` 0.164), tokio 1.55, notify 9, walkdir 3,
   parking_lot 0.13, serde-saphyr 3, brotli 9, fancy-regex 0.21, windows-sys 0.101, and patch
   releases across the workspace. The toolchain stays on Rust 1.100. walkdir 3 walks directories
   relative to open parent descriptors, which closes the rename and symlink-swap races walkdir 2 had
   during route discovery and asset scans.
-- **JavaScript:** pnpm 12.26, `@babel/core` 8.1.5, `@types/react` 19.3.3 (templates included),
-  postcss 8.5.34, oxlint 1.96, knip 6.53, prettier 3.10.2. `@types/node` stays on the 24 line to
-  match the `>=24.19.0` engine floor.
+- **JavaScript:** pnpm 12.26, `@babel/core` 8.1.9, `@types/react` 19.3.3 (templates included),
+  postcss 8.5.35, oxlint 1.99, knip 6.59, prettier 3.10.3, TypeScript 7.1. `@types/node` stays on
+  the 24 line to match the `>=24.19.0` engine floor.
 
 ### Fixes
 

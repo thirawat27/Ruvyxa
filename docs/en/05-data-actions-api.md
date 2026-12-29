@@ -45,11 +45,11 @@ The default scope shares a value with every request handled by **the same proces
 share it with the deployment, and the difference is invisible until you are running more than one
 instance:
 
-| Where you run                                 | What one cached value costs                                                                                 |
-| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `ruvyxa start` on one machine                 | Computed once **per render worker**. The server is a pool of processes sized to the host, not a single one. |
-| Two instances behind a load balancer          | The pool above, times two.                                                                                  |
-| Serverless (Lambda, Cloud Functions, Workers) | Computed once per warm container, again after every cold start, and separately in each concurrent one.      |
+| Where you run                                 | What one cached value costs                                                                            |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `ruvyxa start` on one machine                 | Computed once. The server is one process.                                                              |
+| Two instances behind a load balancer          | Computed once in each.                                                                                 |
+| Serverless (Lambda, Cloud Functions, Workers) | Computed once per warm container, again after every cold start, and separately in each concurrent one. |
 
 The name says how long a value may be considered valid, not how many machines can see it. This is
 the boundary `invalidateCache()` acts on: it clears the cache of the process that calls it, so a
@@ -136,8 +136,7 @@ is carried separately by `schemaVersion`, `protocolVersion`, and route `artifact
 
 Build an action with `action.input(schema).handler(handler)`. The schema only needs a synchronous
 `parse(value)` method. The action handler receives the parsed `input`, the request, optional user
-data, and `invalidate(key)`. `.realtime(channels?)` publishes after successful invocation when the
-realtime capability is configured.
+data, and `invalidate(key)`.
 
 ```ts
 // app/todos/action.ts
@@ -151,7 +150,6 @@ export const createTodo = action
       return { title: String(value.title).trim() }
     },
   })
-  .realtime('todos')
   .handler(async ({ input, invalidate }) => {
     if (!input.title) throw new Error('title required')
     invalidate('todos')
@@ -159,9 +157,7 @@ export const createTodo = action
   })
 ```
 
-An action accepts at most 16 realtime channels. Channel names use 1–128 letters, digits, `:`, `.`,
-`_`, `/`, or `-`. Set action payload and rate restrictions under `security`; see
-[Security](13-security.md).
+Set action payload and rate restrictions under `security`; see [Security](13-security.md).
 
 ## API routes
 

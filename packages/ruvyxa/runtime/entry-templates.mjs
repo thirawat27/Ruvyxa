@@ -2,10 +2,9 @@
  * Generated-entry source templates.
  *
  * A page's element tree — page wrapped in its layouts, wrapped in the routing
- * context — used to be re-implemented in five places: the Rust bundler's
- * `build_entry_source`, the dev server's SSR/SSG/client bundlers in
- * `worker-pool.mjs`, the one-shot `ssr-renderer.mjs`, and the serverless
- * `adapter-runner.mjs`. Any change to composition had to land in all of them or
+ * context — is needed in several places: the Rust bundler's
+ * `build_entry_source`, the SSG and client bundlers in
+ * `worker-pool.mjs`, and the route registry in `route-registry.mjs`. Any change to composition had to land in all of them or
  * a route would render differently depending on how it was served.
  *
  * These helpers are the single JavaScript source for that shape.
@@ -222,23 +221,23 @@ async function __ruvyxaRenderDocumentHtml(tree) {
 }`
 }
 
+/**
+ * What every document's head gets from the build: its stylesheet, and the icon
+ * link derived from what the project publishes.
+ *
+ * Null when the host supplies both as globals. `ruvyxa dev` does, because an
+ * edited stylesheet must not mean compiling every page again.
+ */
+function headConstants(styleHead, documentHead) {
+  if (styleHead === null) return ''
+  return `const __RUVYXA_STYLE_HEAD = ${JSON.stringify(styleHead)}
+const __RUVYXA_ASSET_LINKS = ${JSON.stringify(documentHead?.assetLinks ?? '')}`
+}
+
 export function documentAssetsPrelude(styleHead = '', documentHead = {}) {
   return `const __RUVYXA_BOOTSTRAP_ID = ${JSON.stringify(BOOTSTRAP_ELEMENT_ID)}
 const __RUVYXA_RSC_ID = ${JSON.stringify(RSC_PAYLOAD_ELEMENT_ID)}
-/** The stylesheet the build emitted, linked by every document this renders. */
-const __RUVYXA_STYLE_HEAD = ${JSON.stringify(styleHead)}
-/**
- * The icon link the build derived from what the project publishes.
- *
- * Resolved by \`public_asset_links\` during the build and carried in the deploy
- * manifest, because a deployed function has no \`public/\` to look in. Without
- * it every request-time render on a deployed build shipped a document with no
- * icon, the browser fell back to \`/favicon.ico\`, and a project that publishes
- * its icon under any other name answered that with a 404 on every page load —
- * while \`dev\`, \`start\`, and every pre-rendered page beside it were correct.
- */
-const __RUVYXA_ASSET_LINKS = ${JSON.stringify(documentHead?.assetLinks ?? '')}
-
+${headConstants(styleHead, documentHead)}
 /** Twin of \`safe_json_for_script\`: make JSON safe as raw text inside a script. */
 function __ruvyxaSafeJson(json) {
   return json
@@ -884,11 +883,11 @@ export function routeContextPrelude() {
  *
  * Mirrors `route_wrapper_levels()` in `crates/ruvyxa_bundler/src/output.rs`.
  *
- * @param {string[]} layoutPaths Layout files, root first.
- * @param {string[]} templatePaths `template.tsx` files, root first.
+ * @param {string[]} layouts Layout files, root first.
+ * @param {string[]} templates `template.tsx` files, root first.
  * @returns {{ layout: string|null, template: string|null }[]}
  */
-export function wrapperLevels(layoutPaths = [], templatePaths = [], slots = [], intercepts = []) {
+export function wrapperLevels(layouts = [], templates = [], slots = [], intercepts = [], id = '') {
   const normalize = (value) => value.replace(/\\/g, '/').replace(/\/+$/, '')
   const directory = (file) => normalize(file).replace(/\/[^/]*$/, '')
   const levels = new Map()
@@ -899,18 +898,18 @@ export function wrapperLevels(layoutPaths = [], templatePaths = [], slots = [], 
     return levels.get(key)
   }
 
-  layoutPaths.forEach((file, index) => {
-    at(directory(file)).layout = `Layout${index}`
+  layouts.forEach((file, index) => {
+    at(directory(file)).layout = `${id}Layout${index}`
   })
-  templatePaths.forEach((file, index) => {
-    at(directory(file)).template = `Template${index}`
+  templates.forEach((file, index) => {
+    at(directory(file)).template = `${id}Template${index}`
   })
   // A slot names the directory holding its `@name` folder, which is the level
   // whose layout receives it — the same key the two chains merge on.
   slots.forEach((slot, index) => {
     const level = at(normalize(slot.level))
     level.slots ??= {}
-    level.slots[slot.name] = `Slot${index}`
+    level.slots[slot.name] = `${id}Slot${index}`
   })
   // An interception merges on the same key a slot does: it replaces that slot's
   // content while the page underneath stays mounted, so it belongs to the level
@@ -956,24 +955,22 @@ export function wrapperLevels(layoutPaths = [], templatePaths = [], slots = [], 
  * together is what keeps `Layout0`/`Template0` pointing at the files
  * `wrapperLevels()` names.
  *
- * Lives here rather than in `worker-pool.mjs` because two hosts now generate a
- * server-components entry — that worker for `ruvyxa dev`/`start`, and
- * `adapter-runner.mjs` for a deployed function — and a route whose wrappers are
- * numbered differently in the two produces a document that hydrates against a
- * tree it does not match.
+ * Shared by the development worker and the build's registry, because a document
+ * hydrates against the tree it was rendered from. The registry holds every route
+ * in one module, so it passes an `id` that keeps their names apart.
  */
-export function wrapperEntryParts(layouts, templates, slots = [], intercepts = []) {
+export function wrapperEntryParts(layouts, templates, slots = [], intercepts = [], id = '') {
   const imports = []
   const layoutNames = []
   layouts.forEach((file, index) => {
-    imports.push(`import Layout${index} from ${JSON.stringify(toImportPath(file))}`)
-    layoutNames.push(`Layout${index}`)
+    imports.push(`import ${id}Layout${index} from ${JSON.stringify(toImportPath(file))}`)
+    layoutNames.push(`${id}Layout${index}`)
   })
   templates.forEach((file, index) => {
-    imports.push(`import Template${index} from ${JSON.stringify(toImportPath(file))}`)
+    imports.push(`import ${id}Template${index} from ${JSON.stringify(toImportPath(file))}`)
   })
   slots.forEach((slot, index) => {
-    imports.push(`import Slot${index} from ${JSON.stringify(toImportPath(slot.file))}`)
+    imports.push(`import ${id}Slot${index} from ${JSON.stringify(toImportPath(slot.file))}`)
   })
   intercepts.forEach((intercept, index) => {
     imports.push(`import Intercept${index} from ${JSON.stringify(toImportPath(intercept.file))}`)
@@ -981,7 +978,7 @@ export function wrapperEntryParts(layouts, templates, slots = [], intercepts = [
   return {
     imports,
     layoutNames,
-    levels: wrapperLevels(layouts, templates, slots, intercepts),
+    levels: wrapperLevels(layouts, templates, slots, intercepts, id),
   }
 }
 
@@ -1224,7 +1221,7 @@ export function routeRegistration({ name, routePath }) {
   // place they register the tree; `output.rs` mirrors this line and
   // `client_entry_matches_node_runtime_contract` keeps the two in lockstep.
   return `;(globalThis.${ROUTE_REGISTRY_GLOBAL} ||= {})[${JSON.stringify(routePath)}] = ${name}
-globalThis.${ROUTE_PATTERN_GLOBAL} = ${JSON.stringify(routePath)}`
+if (!globalThis.__RUVYXA_ROOT__) globalThis.${ROUTE_PATTERN_GLOBAL} = ${JSON.stringify(routePath)}`
 }
 
 /**
@@ -1283,25 +1280,22 @@ ${shell}
 ${clientBootstrapPrelude()}
 ${rootOptionsPrelude()}
 
-const __ruvyxaCtx = {
-  path: globalThis.__RUVYXA_REQUEST_PATH__ ?? ${requestPathLiteral},
-  params: globalThis.__RUVYXA_ROUTE_PARAMS__ ?? ${paramsLiteral},
-}
-const __ruvyxaTreeElement = __ruvyxaTree(__ruvyxaCtx)
-
-if (globalThis.__RUVYXA_ROOT__) {
-  globalThis.__RUVYXA_ROOT__.render(__ruvyxaTreeElement)
-} else if (globalThis.__RUVYXA_CSR__) {
-  // A client-rendered route is served as a shell the server never rendered
-  // this tree into, so there is no markup to hydrate against and matching one
-  // is a guaranteed mismatch — React discards the document and warns (#418).
-  // Mounting is what the shell is for. The Rust entry had this branch and this
-  // one did not, so the same route mounted under \`ruvyxa start\` and mismatched
-  // under \`ruvyxa dev\`.
-  globalThis.__RUVYXA_ROOT__ = createRoot(document, __ruvyxaRootOptions)
-  globalThis.__RUVYXA_ROOT__.render(__ruvyxaTreeElement)
-} else {
-  globalThis.__RUVYXA_ROOT__ = hydrateRoot(document, __ruvyxaTreeElement, __ruvyxaRootOptions)
+// With a root mounted, a navigation loaded this bundle and the router renders
+// it. Rendering here let a slow, superseded load replace the page that won.
+if (!globalThis.__RUVYXA_ROOT__) {
+  const __ruvyxaTreeElement = __ruvyxaTree({
+    path: globalThis.__RUVYXA_REQUEST_PATH__ ?? ${requestPathLiteral},
+    params: globalThis.__RUVYXA_ROUTE_PARAMS__ ?? ${paramsLiteral},
+  })
+  if (globalThis.__RUVYXA_CSR__) {
+    // A client-rendered route is served as a shell the server never rendered
+    // this tree into: there is no markup to hydrate against, and React would
+    // discard the document and warn (#418). Mounting is what the shell is for.
+    globalThis.__RUVYXA_ROOT__ = createRoot(document, __ruvyxaRootOptions)
+    globalThis.__RUVYXA_ROOT__.render(__ruvyxaTreeElement)
+  } else {
+    globalThis.__RUVYXA_ROOT__ = hydrateRoot(document, __ruvyxaTreeElement, __ruvyxaRootOptions)
+  }
 }
 window.__RUVYXA_HYDRATED = true
 `
@@ -1762,21 +1756,19 @@ function ${RSC_TREE_LOCAL}(payload, ctx) {
 
 ;(globalThis.${RSC_ROUTE_REGISTRY_GLOBAL} ||= {})[${JSON.stringify(routePath)}] = ${RSC_TREE_LOCAL};
 
-const __ruvyxaCtx = {
-  path: globalThis.__RUVYXA_REQUEST_PATH__ ?? ${requestPathLiteral},
-  params: globalThis.__RUVYXA_ROUTE_PARAMS__ ?? ${paramsLiteral},
-}
-globalThis.${ROUTE_PATTERN_GLOBAL} = ${JSON.stringify(routePath)}
-const __ruvyxaPayload = __ruvyxaReadPayload()
-
-if (__ruvyxaPayload !== null) {
-  const __ruvyxaElement = ${RSC_TREE_LOCAL}(__ruvyxaPayload, __ruvyxaCtx)
-  if (globalThis.__RUVYXA_ROOT__) {
-    globalThis.__RUVYXA_ROOT__.render(__ruvyxaElement)
-  } else {
+// Only the document this bundle was served with is its own to render: on a
+// navigation the inline payload still belongs to the page being left.
+if (!globalThis.__RUVYXA_ROOT__) {
+  globalThis.${ROUTE_PATTERN_GLOBAL} = ${JSON.stringify(routePath)}
+  const __ruvyxaPayload = __ruvyxaReadPayload()
+  if (__ruvyxaPayload !== null) {
+    const __ruvyxaElement = ${RSC_TREE_LOCAL}(__ruvyxaPayload, {
+      path: globalThis.__RUVYXA_REQUEST_PATH__ ?? ${requestPathLiteral},
+      params: globalThis.__RUVYXA_ROUTE_PARAMS__ ?? ${paramsLiteral},
+    })
     globalThis.__RUVYXA_ROOT__ = hydrateRoot(document, __ruvyxaElement, __ruvyxaRootOptions)
+    window.__RUVYXA_HYDRATED = true
   }
-  window.__RUVYXA_HYDRATED = true
 }
 `
 }

@@ -102,18 +102,6 @@ pub(crate) fn scaffold_add(args: AddArgs) -> anyhow::Result<()> {
         );
     }
 
-    if files.keys().any(|path| path.ends_with("_server/auth.ts")) {
-        println!();
-        print_field(
-            "dependency",
-            info(format!("@ruvyxa/auth ^{}", env!("CARGO_PKG_VERSION"))),
-        );
-        print_field(
-            "next",
-            note("install the dependency, then set RUVYXA_AUTH_SECRET"),
-        );
-    }
-
     if files.keys().any(|path| path.ends_with("Cargo.toml")) {
         println!();
         print_field(
@@ -142,7 +130,6 @@ fn template_files(template: AddTemplate) -> &'static [ScaffoldFile] {
     match template {
         AddTemplate::Form => FORM_FILES,
         AddTemplate::DataTable => DATA_TABLE_FILES,
-        AddTemplate::Auth => AUTH_FILES,
         AddTemplate::Axum => AXUM_FILES,
     }
 }
@@ -276,83 +263,6 @@ export function DataTable<TRow extends Record<string, unknown>>({
 "#,
 }];
 
-const AUTH_FILES: &[ScaffoldFile] = &[
-    ScaffoldFile {
-        relative: "_server/auth.ts",
-        at_root: false,
-        content: r#"import { createAuth, memoryAuthStore, memoryRateLimitStore } from '@ruvyxa/auth'
-
-const development = process.env.NODE_ENV !== 'production'
-const secret = process.env.RUVYXA_AUTH_SECRET ?? (development ? 'development-only-secret-change-me-now' : '')
-if (secret.length < 32) throw new Error('RUVYXA_AUTH_SECRET must contain at least 32 characters')
-
-export const auth = createAuth({
-  secret,
-  origin: process.env.RUVYXA_AUTH_ORIGIN ?? 'http://localhost:3000',
-  // Memory stores are bounded and development-only. Replace both with durable,
-  // atomic stores before a production build; @ruvyxa/auth fails closed otherwise.
-  store: memoryAuthStore({ development: true }),
-  rateLimitStore: memoryRateLimitStore({ development: true }),
-  providers: {
-    credentials: {
-      type: 'credentials',
-      async authorize(input) {
-        const email = String(input.email ?? '').trim().toLowerCase()
-        const password = String(input.password ?? '')
-        if (email !== process.env.RUVYXA_DEMO_USER || password !== process.env.RUVYXA_DEMO_PASSWORD) return null
-        return { id: email, email }
-      },
-    },
-  },
-})
-"#,
-    },
-    ScaffoldFile {
-        relative: "__ruvyxa/auth/[...path]/route.ts",
-        at_root: false,
-        content: r#"import { auth } from '../../../_server/auth.js'
-
-export const { GET, POST } = auth.handlers
-"#,
-    },
-    ScaffoldFile {
-        relative: "sign-in/page.tsx",
-        at_root: false,
-        content: r#"'use client'
-
-import { useState } from 'react'
-import { createAuthClient } from '@ruvyxa/auth/client'
-
-const auth = createAuthClient()
-
-export default function SignInPage() {
-  const [error, setError] = useState('')
-  return (
-    <main>
-      <h1>Sign in</h1>
-      <form onSubmit={async (event) => {
-        event.preventDefault()
-        setError('')
-        const values = new FormData(event.currentTarget)
-        try {
-          await auth.login('credentials', { email: values.get('email'), password: values.get('password') })
-          location.assign('/')
-        } catch (cause) {
-          setError(cause instanceof Error ? cause.message : 'Sign in failed')
-        }
-      }}>
-        <label>Email <input name="email" type="email" autoComplete="username" required /></label>
-        <label>Password <input name="password" type="password" autoComplete="current-password" required /></label>
-        <button type="submit">Sign in</button>
-        {error ? <p role="alert">{error}</p> : null}
-      </form>
-    </main>
-  )
-}
-"#,
-    },
-];
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,7 +304,7 @@ mod tests {
     /// where discovery never looks and nothing reports it.
     #[test]
     fn only_the_axum_scaffold_writes_to_the_project_root() {
-        for template in [AddTemplate::Form, AddTemplate::DataTable, AddTemplate::Auth] {
+        for template in [AddTemplate::Form, AddTemplate::DataTable] {
             assert!(
                 template_files(template).iter().all(|file| !file.at_root),
                 "{template:?}"

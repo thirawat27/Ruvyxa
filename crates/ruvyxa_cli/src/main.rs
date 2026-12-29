@@ -37,10 +37,13 @@ mod image_optimizer;
 mod image_usage;
 mod output_audit;
 mod prerender;
+mod request_config;
+mod request_policy;
 mod route_types;
 mod runtime_config;
 mod server_references;
 mod site_discovery;
+mod start;
 mod ui;
 mod worker;
 
@@ -64,9 +67,11 @@ pub(crate) use image_optimizer::{
 };
 pub(crate) use image_usage::scan_raw_image_usage;
 pub(crate) use prerender::*;
+pub(crate) use request_policy::request_policy;
 pub(crate) use route_types::*;
 pub(crate) use runtime_config::*;
 pub(crate) use site_discovery::{SiteConfigOptions, resolve_site_url, write_discovery_files};
+pub(crate) use start::*;
 pub(crate) use ui::*;
 pub(crate) use worker::*;
 
@@ -212,7 +217,6 @@ struct AddArgs {
 enum AddTemplate {
     Form,
     DataTable,
-    Auth,
     /// A Rust binary serving the static build and its own API from one port.
     Axum,
 }
@@ -490,11 +494,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Build(args) => build(args).await.context("build failed")?,
         Command::Check(args) => check(args).await.context("check failed")?,
         Command::Start(args) | Command::Preview(args) => {
-            let config = load_project_config(&args.root)?;
-            ensure_build_output_exists(&args, &config)?;
-            serve(production_server_config(&args, &config)?)
-                .await
-                .context("production server failed")?;
+            start(args).await.context("production server failed")?;
         }
         Command::Routes(args) => print_routes(args).context("route discovery failed")?,
         Command::Analyze(args) => analyze(args).context("analyze failed")?,

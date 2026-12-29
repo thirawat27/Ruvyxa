@@ -46,14 +46,14 @@ describe('deno', () => {
     const source = server && 'handlerSource' in server ? String(server.handlerSource) : ''
     assert.match(source, /Deno\.serve\(/)
     assert.doesNotMatch(source, /from 'node:http'/)
-    assert.match(source, /isAssetPath\(url\.pathname\)/)
+    assert.match(source, /publicFile\(request, pathname, exact\)/)
     assert.match(source, /public, max-age=3600, must-revalidate/)
     // The handler's response is returned as it is, so a streamed render still
     // streams and nothing is buffered on the way out.
     assert.doesNotMatch(source, /response\.arrayBuffer\(\)/)
     // `server.shutdown()` waits for in-flight responses, which is the drain the
     // Node transport has to build by hand.
-    assert.match(source, /server\.shutdown\(\)/)
+    assert.match(source, /server\?\.shutdown\(\)/)
     assert.equal(
       output.artifacts?.find((artifact) => artifact.kind === 'static-site')?.optional,
       true,

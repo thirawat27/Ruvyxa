@@ -340,7 +340,8 @@ fn write_discovery_stage(
     Ok(())
 }
 
-/// Run the deploy adapter over the committed output, when one applies.
+/// Write the server `ruvyxa start` runs, and the deploy adapter's output when
+/// an adapter applies.
 ///
 /// Returns the artifact list to record in `build.json`, or `None` when neither
 /// the config, the CLI flag, nor platform detection selected an adapter.
@@ -392,12 +393,11 @@ fn run_adapter_stage(
     detected_adapter: &Option<(String, String)>,
     show_summary: bool,
     revalidating_routes: bool,
-) -> anyhow::Result<Option<serde_json::Value>> {
-    if config.adapter.is_none() && args.adapter.is_none() && detected_adapter.is_none() {
-        return Ok(None);
-    }
+) -> anyhow::Result<(Option<serde_json::Value>, Option<BuiltServer>)> {
+    let deploys = config.adapter.is_some() || args.adapter.is_some() || detected_adapter.is_some();
+    let phase = if deploys { "adapter" } else { "server" };
     let phase_started = Instant::now();
-    let spinner = start_build_phase(show_summary, "adapter");
+    let spinner = start_build_phase(show_summary, phase);
     let named_adapter = args
         .adapter
         .as_deref()
@@ -409,35 +409,38 @@ fn run_adapter_stage(
     // below quiet rather than guessing.
     let reported_adapter =
         named_adapter.or_else(|| config.adapter.as_ref().and_then(serde_json::Value::as_str));
-    let artifacts = run_adapter_runner(
+    let (artifacts, server) = run_adapter_runner(
         &args.root,
         out_dir,
         config.javascript_runtime(),
         named_adapter,
     )?;
     if show_summary {
-        let detail = adapter_phase_detail(args, detected_adapter, artifacts.len());
-        print_build_phase(spinner, "adapter", detail, phase_started.elapsed());
+        let detail = if deploys {
+            adapter_phase_detail(args, detected_adapter, artifacts.len())
+        } else {
+            config.javascript_runtime().command().to_string()
+        };
+        print_build_phase(spinner, phase, detail, phase_started.elapsed());
+    }
+    if !deploys {
+        return Ok((None, server));
     }
     report_native_only_image_optimization(config, reported_adapter);
     report_stale_revalidation(revalidating_routes, reported_adapter);
     report_skipped_platform_config(&artifacts, reported_adapter);
     report_project_document_store(config);
-    Ok(Some(serde_json::to_value(artifacts)?))
+    Ok((Some(serde_json::to_value(artifacts)?), server))
 }
 
 /// The adapters whose generated handler serves `/__ruvyxa/image`.
 ///
 /// `tests/fixtures/adapter-contract.json` is the table, compiled in rather than
-/// restated, because this was three restatements and every one of them was
-/// wrong. `image.onDemand` was recorded as an unconditional two-host gap — the
-/// Axum host resizes through the Rust image pipeline, no build artifact carries
-/// it — and then `@ruvyxa/adapter-vercel` and `@ruvyxa/adapter-cloudflare` began
-/// passing `createHandler` an `optimizeImage` that forwards to the platform's
-/// own optimizer. The capability became adapter-conditional and nothing could
-/// say so, so `ruvyxa build` told a Vercel project its working images answered
-/// 404, `ruvyxa test:parity` agreed, and the guide said so in both languages
-/// while the deployment matrix two chapters away said "adapter-dependent".
+/// restated. The adapters that emit the standalone server resize images with
+/// the build's own codec, `@ruvyxa/adapter-vercel` and
+/// `@ruvyxa/adapter-cloudflare` forward to their platform's optimizer, and the
+/// rest have nothing that can. An earlier restatement of that list told a
+/// Vercel project its working images answered 404.
 ///
 /// `records onDemandImages for exactly the adapters that pass an optimizer` in
 /// `tests/packages/ruvyxa/serverless-shared-tables.test.mjs` holds the table to
@@ -482,15 +485,13 @@ pub(crate) fn adapter_on_demand_revalidation(adapter: &str) -> Option<bool> {
 
 /// Say that on-demand image optimization does not survive into this artifact.
 ///
-/// `image.onDemand` is served at `/__ruvyxa/image` by the Axum host, which
-/// resizes through the Rust image pipeline. A build emits no such pipeline, so
-/// unless the adapter hands `createHandler` an optimizer of its own — see
-/// [`adapter_serves_on_demand_images`] — the endpoint answers 404 in the
-/// deployment. A project that turns the option on then gets working responsive
-/// images under `ruvyxa dev` and `ruvyxa start`, and on the deployed site every
-/// `srcSet` entry 404s. The browser falls back to `src`, so the page still
-/// renders and the only symptom is a phone downloading a full-size image, which
-/// is why nothing surfaced it.
+/// `image.onDemand` is served at `/__ruvyxa/image`, and an adapter without an
+/// optimizer — see [`adapter_on_demand_images`] — answers 404 there. A project
+/// that turns the option on then gets working responsive images under `ruvyxa
+/// dev` and `ruvyxa start`, and on the deployed site every `srcSet` entry 404s.
+/// The browser falls back to `src`, so the page still renders and the only
+/// symptom is a phone downloading a full-size image, which is why nothing
+/// surfaced it.
 ///
 /// Silent when the adapter cannot be named — an inline `adapter:
 /// vercelAdapter({…})` is an object, not a name, and a third-party package is
@@ -498,7 +499,7 @@ pub(crate) fn adapter_on_demand_revalidation(adapter: &str) -> Option<bool> {
 /// working deployment it is broken sends the reader to disable a feature that
 /// works, while saying nothing costs one full-size download.
 ///
-/// Reported rather than refused, exactly like `RUV2205`: a deployment without
+/// Reported rather than refused: a deployment without
 /// the endpoint is still a valid deployment, and a project may enable the
 /// option for development on purpose.
 /// Whether the report below has something true to say.
@@ -601,18 +602,14 @@ fn report_skipped_platform_config(artifacts: &[AdapterArtifactReport], adapter: 
 /// The project module a deployment will read and write ISR documents through.
 ///
 /// Worth one line because it changes where a deployed page comes from, and
-/// because the alternative is finding out from behaviour. Every **deployed**
-/// host prefers `cache.handler` over its own store when one is declared: a
+/// because the alternative is finding out from behaviour. Every built server
+/// prefers `cache.handler` over its own store when one is declared: a
 /// stale document after this build is the handler's to explain, not the
 /// platform's, and an operator reading the build output should not have to know
 /// that already.
 ///
-/// "Deployed" is the whole boundary, and this comment used to say "every host".
-/// The handler is compiled into the route registry, which is what every adapter
-/// wrapper imports — and `ruvyxa dev`, `start`, and `preview` do not go through
-/// a wrapper. They serve documents from `.ruvyxa/prerender` and give `cache()`
-/// nothing but the numeric bounds in `runtime_env`, so a project that declared
-/// a handler and ran `ruvyxa start` behind a load balancer got none of it.
+/// The handler is compiled into the route registry, which is what every built
+/// server imports, `ruvyxa start` included. `ruvyxa dev` has no registry, and
 /// `report_inert_cache_handler` says so rather than leaving it to behaviour.
 ///
 /// This is also the only place the Rust half reads the setting. The value is
@@ -632,10 +629,8 @@ pub(crate) fn project_document_store(config: &ProjectConfig) -> Option<&str> {
 /// Say that `ruvyxa dev` alone does not apply `cache.handler`.
 ///
 /// A convention this framework does not implement on a given host must fail
-/// loudly or work, never silently do nothing. `ruvyxa start` and `ruvyxa
-/// preview` now do the second thing — `resolve_data_cache_handler` in
-/// `crates/ruvyxa_cli/src/runtime_config.rs` loads the module into their render
-/// workers — and `dev` deliberately still does neither, so it says so.
+/// loudly or work, never silently do nothing. Every built server applies it;
+/// `dev` deliberately does not, so it says so.
 ///
 /// `dev` is excluded on purpose rather than for want of plumbing. Every key a
 /// shared store holds is namespaced by the build id, and a development server
@@ -867,6 +862,7 @@ impl BuildReport<'_> {
             detected_adapter,
             timing,
         } = self;
+        let policy = request_policy(config, manifest.i18n.as_ref());
         serde_json::json!({
             "framework": "Ruvyxa",
             "version": env!("CARGO_PKG_VERSION"),
@@ -893,50 +889,9 @@ impl BuildReport<'_> {
                     .map(|(name, _)| serde_json::json!(name))),
             "adapterOptions": config.adapter_options.clone(),
             "images": image_report,
-            "runtime": {
-                "middleware": config.middleware,
-                // Route rules travel already resolved: the deployed handler
-                // evaluates them from `runtimeBuildPolicy` exactly as the
-                // native host does from the config, through one shared table.
-                "headers": config.headers,
-                "redirects": config.redirects,
-                "rewrites": config.rewrites,
-                "proxy": config.proxy,
-                "realtime": config.realtime,
-                "collab": config.collab,
-                "i18n": manifest.i18n,
-                "image": {
-                    "onDemand": config.images.on_demand.enabled(),
-                    "maxWidth": config.images.on_demand.max_width(),
-                    // The quality an absent `q` resolves to. The native host has
-                    // always answered that with `image.quality`; this block
-                    // carried `onDemand` and `maxWidth` and not the value beside
-                    // them, so an adapter that can optimize had nothing to read
-                    // and fell back to the handler's own constant. Same URL, two
-                    // different re-encodes, decided by where it was deployed.
-                    "quality": config.images.quality,
-                    "sizes": config.images.variant_widths
-                }
-            },
+            "runtime": policy["runtime"],
             "hashAlgorithm": ASSET_HASH_ALGORITHM,
-            // The four defaults below are the native host's own constants, not
-            // copies of them. A deployed build reads its security policy out of
-            // this manifest, so a literal here is a second declaration of the
-            // same decision -- and the project that would notice it drifting is
-            // exactly the one that configured nothing, whose manifest carries
-            // no value to correct the difference.
-            "security": {
-                "actionLimit": config.security.action_body_limit_bytes.unwrap_or(ruvyxa_dev_server::MAX_ACTION_BODY_BYTES),
-                "apiLimit": config.security.api_body_limit_bytes.unwrap_or(ruvyxa_dev_server::MAX_API_BODY_BYTES),
-                "actionRateLimit": {
-                    "max": config.security.action_rate_limit.as_ref().and_then(|value| value.max).unwrap_or(ruvyxa_dev_server::ACTION_RATE_LIMIT_MAX),
-                    "window": config.security.action_rate_limit.as_ref().and_then(|value| value.window).unwrap_or(ruvyxa_dev_server::ACTION_RATE_LIMIT_WINDOW.as_secs())
-                },
-                "sameOrigin": config.security.same_origin_actions.unwrap_or(true),
-                "fetchMeta": config.security.fetch_metadata_actions.unwrap_or(true),
-                "trustedProxyIps": config.security.trusted_proxy_ips,
-                "headers": config.security.security_headers.unwrap_or(true)
-            },
+            "security": policy["security"],
             "build": {
                 "minify": config.build.minify.unwrap_or(true),
                 "map": config.build.sourcemap.unwrap_or(false),
@@ -1223,7 +1178,7 @@ pub(crate) async fn build_with_cache_override(
         &assets_dir,
         style_asset.as_deref(),
         &style_collection.css,
-        CsrShell::from_site(&config.site),
+        csr_shell_of(&config.site),
     );
 
     // ─── SSG / ISR / PPR pre-rendering at build time ──────────────────────────
@@ -1283,7 +1238,7 @@ pub(crate) async fn build_with_cache_override(
         &PrerenderHead {
             // Unused on this path: the not-found document is rendered, so it
             // composes its own head.
-            shell: CsrShell::default(),
+            shell: ruvyxa_dev_server::CsrShell::default(),
             ..document_head.clone()
         },
         NotFoundPrerender {
@@ -1416,19 +1371,21 @@ pub(crate) async fn build_with_cache_override(
             ruvyxa_graph::RenderStrategy::Isr | ruvyxa_graph::RenderStrategy::Ppr
         )
     });
-    if let Some(artifacts) = run_adapter_stage(
+    let (artifacts, server) = run_adapter_stage(
         &args,
         &config,
         &out_dir,
         &detected_adapter,
         show_summary,
         revalidating_routes,
-    )? {
+    )?;
+    if let Some(artifacts) = artifacts {
         build_info["adapterArtifacts"] = artifacts;
     }
+    build_info["server"] = serde_json::to_value(server)?;
     build_info["timing"]["totalMs"] = serde_json::json!(duration_ms(started.elapsed()));
     // The one write that lands in the output directory rather than being
-    // committed into it, because two of its fields — `totalMs` and
+    // committed into it, because three of its fields — `totalMs`, `server`, and
     // `adapterArtifacts` — are only knowable after the commit and the adapter
     // stage have run. It replaces a file the commit already published, and
     // `ruvyxa start` and every adapter parse that file, so a truncated
@@ -1476,7 +1433,7 @@ pub(crate) fn prerender_head(
     assets_dir: &Path,
     style_asset: Option<&str>,
     css: &str,
-    shell: CsrShell,
+    shell: ruvyxa_dev_server::CsrShell,
 ) -> PrerenderHead {
     PrerenderHead {
         // Read from the staged assets directory, which is what a deployed

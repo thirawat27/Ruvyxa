@@ -59,10 +59,10 @@ describe('node', () => {
     // server makes, or an app behaves differently under `ruvyxa start` than in
     // the directory this adapter ships.
     //
-    // 1. Asset-shaped paths are resolved before routing. Otherwise `/logo.png`
+    // 1. The handler can ask for a file before routing. Otherwise `/logo.png`
     //    is captured by a dynamic route such as `/[lang]`, which answers 200
     //    with an HTML body and the real file is never reached.
-    assert.match(source, /isAssetPath\(url\.pathname\)/)
+    assert.match(source, /publicFile\(request, pathname, exact\)/)
     // 2. A PNG/JPEG URL still resolves when only the WebP was published.
     assert.match(source, /\.webp/)
     // 3. Public assets carry a cache lifetime; only hashed bundles are

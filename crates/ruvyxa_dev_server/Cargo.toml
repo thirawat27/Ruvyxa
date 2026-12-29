@@ -1,6 +1,6 @@
 [package]
 name = "ruvyxa_dev_server"
-version = "1.2.0"
+version = "2.0.0-next.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -9,46 +9,23 @@ publish = false
 
 [dependencies]
 axum.workspace = true
-base64.workspace = true
-# Already compiled as part of tower-http's compression features; declaring them
-# directly adds no crate to the build and lets the render cache keep the encoded
-# copy of a page instead of re-encoding identical bytes on every cache hit.
-brotli = "9.1.5"
-flate2 = "1.1.11"
-# Already in the tree via tower-http. Lets a large public asset reach the socket
-# as a stream instead of being read into memory in full before the first byte
-# is written.
-tokio-util = { version = "0.7.20", features = ["io"] }
 blake3.workspace = true
-futures-core.workspace = true
 futures-util.workspace = true
-png.workspace = true
-zune-jpeg.workspace = true
-zune-core.workspace = true
-image-webp.workspace = true
+# Already in the tree through axum. Passes requests to the process that answers
+# them, without holding a body in memory.
+hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "tokio"] }
 notify.workspace = true
 parking_lot.workspace = true
 ruvyxa_diagnostics = { path = "../ruvyxa_diagnostics" }
 ruvyxa_bundler = { path = "../ruvyxa_bundler" }
 ruvyxa_graph = { path = "../ruvyxa_graph" }
-ruvyxa_middleware = { path = "../ruvyxa_middleware" }
 ruvyxa_tui = { path = "../ruvyxa_tui" }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 walkdir.workspace = true
-webp.workspace = true
-pic-scale.workspace = true
 tempfile.workspace = true
-
-[dev-dependencies]
-jpeg-encoder.workspace = true
-# `ServiceExt::oneshot`, to drive the router without a socket. A body limit is
-# refused mid-upload, and the reset that follows discards the response still in
-# the receive buffer on Windows -- so a loopback client reads nothing on exactly
-# the half the test exists to observe. Already in the tree through axum.
-tower = { workspace = true, features = ["util"] }
 
 [lints]
 workspace = true

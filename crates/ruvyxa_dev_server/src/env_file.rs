@@ -6,7 +6,11 @@ use std::path::Path;
 
 use ruvyxa_diagnostics::{Result, RuvyxaError};
 
-/// Loads `.env` and `.env.local` from the project root, later files winning.
+/// The variables `.env` and `.env.local` declare, with the values in effect.
+///
+/// `.env.local` wins over `.env`, and a variable the process already has wins
+/// over both: what a shell or a platform sets outranks a file, on this side and
+/// in the deployed server alike.
 pub fn project_env(root: &Path) -> Result<BTreeMap<String, String>> {
     let mut values = BTreeMap::new();
 
@@ -26,6 +30,14 @@ pub fn project_env(root: &Path) -> Result<BTreeMap<String, String>> {
         }
     }
 
+    for (key, value) in &mut values {
+        // A name with a NUL cannot be in the environment, and asking panics.
+        if !key.contains('\0')
+            && let Ok(inherited) = std::env::var(key)
+        {
+            *value = inherited;
+        }
+    }
     Ok(values)
 }
 
@@ -40,6 +52,7 @@ pub fn project_env(root: &Path) -> Result<BTreeMap<String, String>> {
 /// A quoted value that does not close on its line is continued until it does.
 pub(crate) fn parse_env_source(source: &str) -> BTreeMap<String, String> {
     let mut values = BTreeMap::new();
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let lines = source.lines().collect::<Vec<_>>();
     let mut index = 0;
 
@@ -156,4 +169,37 @@ fn strip_unquoted_comment(value: &str) -> String {
         }
     }
     value.trim_end().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replays_the_shared_env_file_table() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/env-file-conformance.json"
+        ))
+        .expect("fixture");
+        for case in fixture["cases"].as_array().expect("cases") {
+            let expected: BTreeMap<String, String> =
+                serde_json::from_value(case["values"].clone()).expect("values");
+            let source = case["source"].as_str().expect("source");
+            assert_eq!(parse_env_source(source), expected, "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn a_variable_the_process_has_wins_over_the_files() {
+        // One that every host sets, so the test changes no shared state.
+        let inherited = std::env::var("PATH").expect("PATH");
+        let project = tempfile::tempdir().expect("temp dir");
+        fs::write(project.path().join(".env"), "PATH=file\nRUVYXA_A=1\n").expect(".env");
+        fs::write(project.path().join(".env.local"), "RUVYXA_A=2\n").expect(".env.local");
+
+        let env = project_env(project.path()).expect("env");
+
+        assert_eq!(env.get("PATH"), Some(&inherited));
+        assert_eq!(env.get("RUVYXA_A"), Some(&"2".to_string()));
+    }
 }

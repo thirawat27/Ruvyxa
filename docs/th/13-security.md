@@ -40,7 +40,7 @@ storage, upstream network control และ infrastructure policy ยังเ�
 - validate ทุก API body, route parameter และ action input size limit ไม่ใช่ semantic validation
 - authorize ทุก data read/write ใน handler; `ActionContext.user` เป็น optional และไม่ได้ authenticate
   caller เอง
-- เก็บ `RUVYXA_AUTH_SECRET`, OAuth secret และ database credential นอก source control ห้ามใช้
+- เก็บ `SESSION_SECRET`, OAuth secret และ database credential นอก source control ห้ามใช้
   `RUVYXA_PUBLIC_` สำหรับสิ่งเหล่านี้
 - ระบุ CORS origin/method/header ให้ชัดเมื่อใช้ `middleware.builtin.cors`; อย่าเปิด credentialed
   cross-origin access โดยไม่มี origin list ที่ review ทั้งสามค่าไม่มี default — ถ้าไม่ระบุ `methods` หรือ

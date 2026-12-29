@@ -181,42 +181,28 @@ pattern เป็น path-to-regexp source ดู [Request pipeline](08-request-
 
 ## 7. Test server primitive โดยไม่ต้องรัน server
 
+action เป็นฟังก์ชัน เรียกพร้อม input และส่วนของ context ที่เทสต์สนใจได้เลย schema จะรันตามปกติ
+
 ```ts
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mockAction, mockCache } from '@ruvyxa/testing'
+import { createTask } from '../app/tasks/action.ts'
 
 test('a write records its invalidation', async () => {
-  const save = mockAction(({ input, invalidate }) => {
-    invalidate('tasks')
-    return input
-  })
-  await save({ title: 'Release' })
-  assert.deepEqual(save.invalidations, ['tasks'])
-})
-
-test('a cache producer runs once for a hit', async () => {
-  const cache = mockCache({ 'tasks:list': ['saved'] })
-  const value = await cache('tasks:list')
-    .ttl('30s')
-    .get(() => ['new'])
-  assert.deepEqual(value, ['saved'])
-  assert.equal(cache.calls[0]?.hit, true)
+  const invalidated: string[] = []
+  await createTask({ title: 'Release' }, { invalidate: (tag) => invalidated.push(tag) })
+  assert.deepEqual(invalidated, ['tasks'])
 })
 ```
 
-รัน package test script หรือ `node --test` ตาม setup ของ application mock ตรวจ action/loader contract
-ของคุณ; มันไม่แทน HTTP integration test
+วิธีนี้ตรวจตัว action เท่านั้น ไม่แทน HTTP integration test
 
 ## 8. เพิ่ม release control ที่ fail เร็ว
 
 ```ts
 // instrumentation.ts
-import { requireDatabaseEnv } from '@ruvyxa/database'
-
 export function register() {
-  requireDatabaseEnv(['DATABASE_URL'])
-  for (const name of ['RUVYXA_AUTH_SECRET']) {
+  for (const name of ['DATABASE_URL', 'SESSION_SECRET']) {
     if (!process.env[name]?.trim()) throw new Error(`${name} is required`)
   }
 }

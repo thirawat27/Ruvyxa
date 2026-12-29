@@ -3,14 +3,13 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { compareEntryKeys } from './order.mjs'
-import { CONFIG_KEY_SCHEMA } from './config-schema.mjs'
+import { CONFIG_KEY_SCHEMA, REMOVED_CONFIG_KEYS } from './config-schema.mjs'
 import {
   compileMatcher,
   compileRouteRules,
   normalizeMatcher,
   normalizeRewrites,
 } from './route-rules.mjs'
-import { normalizeCollabConfig, normalizeRealtimeConfig } from './framework-paths.mjs'
 
 import {
   cacheFileName,
@@ -207,10 +206,6 @@ async function sanitizeConfig(config) {
     site: siteValue(config.site),
     content: contentValue(config.content),
     middleware: safeJsonValue(config.middleware),
-    // The native socket transports, every field decided here so the Axum host
-    // and `ruvyxa build` read one shape. `true` takes the defaults.
-    realtime: normalizeRealtimeConfig(config.realtime),
-    collab: normalizeCollabConfig(config.collab),
     adapter: await adapterOutput(config.adapter, projectRoot, config.outDir),
     adapterOptions: safeJsonValue(config.adapterOptions),
   }
@@ -228,8 +223,8 @@ async function sanitizeConfig(config) {
  * request it would have matched.
  *
  * `proxy.handler` is a function and cannot travel: it stays in the compiled
- * config module, where the JavaScript hosts import it, and only `handler: true`
- * is reported so the native host knows to route matching requests to it.
+ * config module, where the server imports it, and only `handler: true` is
+ * reported here.
  */
 async function resolveRouteRules(config) {
   const headers = await resolveRuleList(config.headers, 'config.headers')
@@ -547,7 +542,6 @@ function assertConfigValueShape(config) {
       maxEntries: 'number',
       maxBytes: 'number',
     },
-    middleware: { workers: 'number', timeoutMs: 'number' },
     adapter: 'object',
     adapterOptions: 'object',
   })
@@ -941,9 +935,10 @@ function assertKnownKeys(value, schemaPath, field = schemaPath) {
     // told the reader what they had already typed and left them to diff it
     // against the documentation by eye.
     const suggestion = nearestConfigKey(unknown[0], allowedKeys)
-    const hint = suggestion
-      ? ` Did you mean \`${suggestion}\`?`
-      : ` Known ${field} fields: ${allowedKeys.join(', ')}.`
+    const known = suggestion
+      ? `Did you mean \`${suggestion}\`?`
+      : `Known ${field} fields: ${allowedKeys.join(', ')}.`
+    const hint = ` ${REMOVED_CONFIG_KEYS[`${schemaPath}.${unknown[0]}`] ?? known}`
     throw new Error(
       `RUV1602 unknown ${field} field${unknown.length === 1 ? '' : 's'}: ${listed}.${hint}`,
     )

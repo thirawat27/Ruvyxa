@@ -6,10 +6,9 @@
 > rule หรือ proxy
 
 Ruvyxa ไม่มีระบบ plugin ทุกอย่างที่เคยเป็น plugin กลายเป็นหนึ่งในสามอย่าง: key บน config object (`headers()`,
-`redirects()`, `rewrites()`, `proxy`, `realtime`, `collab`, `content`), file convention
-(`instrumentation.ts`) หรือ route handler ใต้ `app/` (`route.ts`) แต่ละอย่างประกาศครั้งเดียวและถูกประเมินโดย
-request host ทั้งสอง — Axum server เบื้องหลัง `dev`/`start` และ handler ที่ทุก adapter deploy —
-จากตารางร่วมตารางเดียว rule จึงไม่มีทางทำงานบน host หนึ่งแต่ไม่ทำงานบนอีก host
+`redirects()`, `rewrites()`, `proxy`, `content`), file convention (`instrumentation.ts`) หรือ route
+handler ใต้ `app/` (`route.ts`) แต่ละอย่างประกาศครั้งเดียวและถูกประเมินโดยโปรแกรมเซิร์ฟเวอร์ตัวเดียว ที่อยู่เบื้องหลังทั้ง
+`ruvyxa dev`, `ruvyxa start` และทุก deployed build rule จึงไม่มีทางทำงานที่หนึ่งแต่ไม่ทำงานอีกที่
 
 ## ลำดับการประเมิน
 
@@ -104,8 +103,8 @@ export default config({
 ```
 
 list เปล่าคือ `afterFiles` parameter ที่ destination ไม่ได้ใช้จะถูกต่อเข้า query เว้นแต่ destination ใช้
-parameter ใดก็ตาม query ของ request ถูก merge เข้าด้วย deployed build จะ fetch destination แบบ
-`https://` ส่วน native host เสิร์ฟ destination ภายในเท่านั้นและตอบ `502` สำหรับ destination ภายนอก
+parameter ใดก็ตาม query ของ request ถูก merge เข้าด้วย destination แบบ `https://` จะถูก fetch รวมถึงใน
+`ruvyxa dev`
 
 ## `proxy`
 
@@ -136,14 +135,11 @@ export default config({
 
 `handler` รับ `Request` มาตรฐาน และคืน `Response` เพื่อตอบเลย คืน `Request` เพื่อทำต่อด้วย request นั้น — path
 ต่างคือ rewrite, header ต่างจะถูกส่งต่อ — หรือไม่คืนอะไรเพื่อทำต่อโดยไม่ เปลี่ยน `matcher` เป็น string, array ของ
-string หรือ entry ที่มี `source`, `has`, `missing` ถ้าไม่ ระบุ handler จะรันทุก request matcher ถูกประเมินแบบ
-native บนทั้งสอง host บน Axum host request ที่ matcher ไม่ระบุจึงไม่ข้ามไปยัง JavaScript process ที่ถือ handler
-เลย
+string หรือ entry ที่มี `source`, `has`, `missing` ถ้าไม่ ระบุ handler จะรันทุก request
 
-`handler` เป็นฟังก์ชัน จึงเป็นส่วนเดียวของ config ที่ยังเป็นโค้ด: native host รันมันใน project worker ที่คงอยู่
-(`middleware.workers` process, `middleware.timeoutMs` ต่อการเรียก) และทุก deployed build compile มันเข้า
-function bundle แล้วรันในโปรเซสเดียวกัน มันรันเป็น trusted application code ด้วยสิทธิ์เต็มของโปรเซส ให้ถือว่าสิ่งที่มัน
-import เป็นส่วนหนึ่งของแอป static adapter รันมันไม่ได้และปฏิเสธ build ด้วย `RUV2204`
+`handler` เป็นฟังก์ชัน จึงเป็นส่วนเดียวของ config ที่ยังเป็นโค้ด มันถูก compile ไปกับแอปและรันในโปรเซสของเซิร์ฟเวอร์
+ภายใต้เวลาจำกัดเดียวกับการ render มันรันเป็น trusted application code ด้วยสิทธิ์เต็มของโปรเซส ให้ถือว่าสิ่งที่มัน import
+เป็นส่วนหนึ่งของแอป static adapter รันมันไม่ได้และปฏิเสธ build ด้วย `RUV2204`
 
 ## การป้องกัน route handler
 
@@ -176,15 +172,14 @@ export default config({
 สิ่งที่เคย generate ไฟล์ตอน build กลายเป็น route handler ที่ตอบ path เดียวกัน หรือ config key ที่ build
 เข้าใจอยู่แล้ว:
 
-| ความต้องการ                                     | อยู่ที่ไหนตอนนี้                                                                                     |
-| ---------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `sitemap.xml`, `robots.txt`                    | `site.sitemap` และ `site.robots` ใน config; `ruvyxa build` เขียนให้                              |
-| `/content.json`, search index, RSS, `llms.txt` | `content: true` — ดู [Configuration](07-configuration.md#content-artifact)                      |
-| `security.txt`, feed, manifest, OpenAPI        | `app/.well-known/security.txt/route.ts`, `app/feed.xml/route.ts` และอื่น ๆ                       |
-| Health endpoint                                | `/__ruvyxa/health` บน Axum host และ standalone server หรือ `route.ts` ของคุณเอง                  |
-| Environment ที่ต้องมีตอนเริ่ม                        | `register()` ใน `instrumentation.ts`; `@ruvyxa/database` มี `requireDatabaseEnv()`              |
-| Import alias                                   | `paths` ใน `tsconfig.json` ซึ่งทั้งสอง compiler เคารพ                                              |
-| Realtime และ collaboration socket              | `realtime: true` และ `collab: true` — ดู [การเชื่อมต่อ](09-integrations-auth-data-and-realtime.md) |
+| ความต้องการ                                     | อยู่ที่ไหนตอนนี้                                                                |
+| ---------------------------------------------- | ------------------------------------------------------------------------- |
+| `sitemap.xml`, `robots.txt`                    | `site.sitemap` และ `site.robots` ใน config; `ruvyxa build` เขียนให้         |
+| `/content.json`, search index, RSS, `llms.txt` | `content: true` — ดู [Configuration](07-configuration.md#content-artifact) |
+| `security.txt`, feed, manifest, OpenAPI        | `app/.well-known/security.txt/route.ts`, `app/feed.xml/route.ts` และอื่น ๆ  |
+| Health endpoint                                | `/__ruvyxa/health` บนทุก self-hosted server หรือ `route.ts` ของคุณเอง        |
+| Environment ที่ต้องมีตอนเริ่ม                        | `register()` ใน `instrumentation.ts`                                      |
+| Import alias                                   | `paths` ใน `tsconfig.json` ซึ่งทั้งสอง compiler เคารพ                         |
 
 ```ts
 // app/.well-known/security.txt/route.ts
@@ -218,4 +213,4 @@ policy ที่ต้องครอบคลุมควรจำกัด `sc
 แทนที่จะผ่อนทั้งเว็บ
 
 **ก่อนหน้า:** [Configuration และ environment](07-configuration.md) · **ถัดไป:**
-[การเชื่อมต่อ](09-integrations-auth-data-and-realtime.md)
+[การเชื่อมต่อ](09-integrations.md)

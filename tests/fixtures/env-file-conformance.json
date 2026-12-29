@@ -1,0 +1,73 @@
+{
+  "$comment": [
+    "What `.env` text means. `ruvyxa build` and `ruvyxa dev` parse it in Rust",
+    "(crates/ruvyxa_dev_server/src/env_file.rs) and a self-hosted server parses it",
+    "in JavaScript (packages/ruvyxa/runtime/env-file.mjs). Both replay this file."
+  ],
+  "cases": [
+    {
+      "name": "plain and quoted values",
+      "source": "A=one\nB=\"two words\"\nC='three'\n",
+      "values": { "A": "one", "B": "two words", "C": "three" }
+    },
+    {
+      "name": "windows line endings",
+      "source": "A=one\r\nB=\"two\"\r\n",
+      "values": { "A": "one", "B": "two" }
+    },
+    {
+      "name": "empty value and a line without =",
+      "source": "EMPTY=\nINVALID\n",
+      "values": { "EMPTY": "" }
+    },
+    { "name": "no name", "source": "=value\n", "values": {} },
+    {
+      "name": "export prefix",
+      "source": "export A=1\nexport\tB=2\nexport=3\n",
+      "values": { "A": "1", "B": "2", "export": "3" }
+    },
+    {
+      "name": "comments",
+      "source": "# A=1\nB=2 # note\nC=a#b\nD=\"a # b\" # note\nE=#x\n",
+      "values": { "B": "2", "C": "a#b", "D": "a # b", "E": "" }
+    },
+    {
+      "name": "a value over several lines",
+      "source": "KEY=\"-----BEGIN-----\nabc==\n-----END-----\"\nNEXT=kept\n",
+      "values": { "KEY": "-----BEGIN-----\nabc==\n-----END-----", "NEXT": "kept" }
+    },
+    {
+      "name": "windows line endings inside a value",
+      "source": "KEY='a\r\nb'\r\n",
+      "values": { "KEY": "a\nb" }
+    },
+    {
+      "name": "a quote that never closes",
+      "source": "BROKEN=\"open\nNEXT=kept\n",
+      "values": { "BROKEN": "\"open", "NEXT": "kept" }
+    },
+    {
+      "name": "an escaped quote",
+      "source": "A=\"a\\\"b\"\nB='a\\'\n",
+      "values": { "A": "a\\\"b", "B": "a\\" }
+    },
+    {
+      "name": "text after the closing quote",
+      "source": "A=\"a\" b\n",
+      "values": { "A": "\"a\" b" }
+    },
+    { "name": "the last assignment wins", "source": "A=1\nA=2\n", "values": { "A": "2" } },
+    {
+      "name": "= inside a value",
+      "source": "URL=postgres://h/db?a=b\n",
+      "values": { "URL": "postgres://h/db?a=b" }
+    },
+    {
+      "name": "spaces around the name and value",
+      "source": "  A = one  \n",
+      "values": { "A": "one" }
+    },
+    { "name": "a byte order mark", "source": "\ufeffA=one\n", "values": { "A": "one" } },
+    { "name": "unicode", "source": "GREETING=สวัสดี\n", "values": { "GREETING": "สวัสดี" } }
+  ]
+}

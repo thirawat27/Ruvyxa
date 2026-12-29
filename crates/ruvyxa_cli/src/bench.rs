@@ -758,22 +758,12 @@ pub(crate) fn render_first_route(
         .filter(|route| route.kind == ruvyxa_graph::RouteKind::Page)
         .find(|route| !route.path.contains('['))
         .context("the project has no static page path for the first-route benchmark")?;
-    let server = production_server_config(
-        &ServerArgs {
-            root: root.to_path_buf(),
-            host: None,
-            port: None,
-            runtime: None,
-        },
-        config,
-    )?;
-    let context = ruvyxa_dev_server::RenderContext::new(&server)?;
-    let response =
-        ruvyxa_dev_server::render_request_with_context(&server, &context, &route.path, "GET")?;
+    let status = ProductionServer::locate(root, config)?
+        .launch()?
+        .get(&route.path)?;
     ensure!(
-        response.status().is_success(),
-        "first route returned {}",
-        response.status()
+        (200..300).contains(&status),
+        "first route returned {status}"
     );
     Ok(())
 }

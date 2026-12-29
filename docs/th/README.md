@@ -18,8 +18,7 @@ implementation อยู่จริงใน repository ณ revision ที่�
   [UI, navigation, metadata และ asset](06-ui-navigation-metadata-and-assets.md), และ
   [Configuration](07-configuration.md)
 - ผู้พัฒนา integration: อ่าน [Request pipeline](08-request-pipeline.md),
-  [การเชื่อมต่อ](09-integrations-auth-data-and-realtime.md), และ
-  [Public API reference](17-public-api-reference.md)
+  [การเชื่อมต่อ](09-integrations.md), และ [Public API reference](17-public-api-reference.md)
 - ผู้ดูแลระบบ: เริ่ม [CLI](10-cli.md), แล้วอ่าน [Security](13-security.md),
   [Observability และ performance](14-observability-performance.md), และ
   [Deploy, run และ operate](15-deploy-run-and-operate.md)
@@ -36,7 +35,7 @@ implementation อยู่จริงใน repository ณ revision ที่�
 6. [UI, navigation, metadata และ asset](06-ui-navigation-metadata-and-assets.md)
 7. [Configuration และ environment](07-configuration.md)
 8. [Request pipeline](08-request-pipeline.md)
-9. [การเชื่อมต่อ: authentication, data, realtime, adapter และ testing](09-integrations-auth-data-and-realtime.md)
+9. [การเชื่อมต่อ: authentication, data และ adapter](09-integrations.md)
 10. [CLI reference](10-cli.md)
 11. [Architecture](11-architecture.md)
 12. [Development และ testing](12-development-testing.md)

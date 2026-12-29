@@ -36,7 +36,7 @@
 | [UI, Navigation & Assets](docs/en/06-ui-navigation-metadata-and-assets.md) | Components, metadata, images, fonts              |
 | [Configuration](docs/en/07-configuration.md)                               | `ruvyxa.config.ts` and environment variables     |
 | [Request pipeline](docs/en/08-request-pipeline.md)                         | Headers, redirects, rewrites, proxy, route files |
-| [Integrations](docs/en/09-integrations-auth-data-and-realtime.md)          | `@ruvyxa/auth`, `database`, `realtime`           |
+| [Integrations](docs/en/09-integrations.md)                                 | Database, sessions, adapters                     |
 | [CLI](docs/en/10-cli.md)                                                   | Scripts, scaffolding, and the build loop         |
 | [Architecture](docs/en/11-architecture.md)                                 | Graph, bundler, dev server, diagnostics          |
 | [Development & Testing](docs/en/12-development-testing.md)                 | Develop, test, and package the framework         |
@@ -75,15 +75,14 @@ the point. What is different is what runs them, and what that makes possible.
   API as on the pages. It covers the static target — SSG and CSR routes; a route that renders on the
   server stays with `ruvyxa start` or a deploy adapter. See
   [one binary for the site and the API](docs/en/10-cli.md#axum-one-binary-for-the-site-and-the-api).
-- **The deploy target is not hidden.** Eleven adapters emit each platform's native artifact, and the
-  deployed build is held to the same conformance fixtures as the native host — headers, cache
-  policy, endpoints, stored documents — so a project moves between Node, Bun, Deno, a static host,
-  an edge worker, and a serverless function without a preferred vendor and without a behaviour that
-  exists on one host only.
-- **Two hosts, one contract.** `ruvyxa dev` and `ruvyxa start` run on the Rust host; every deployed
-  build runs on `createHandler`. A rule that applied on one and not the other is the shape of defect
-  this project has fixed most often, so those rules are now fixtures both hosts replay in their own
-  tests — not a comment saying the two agree.
+- **The deploy target is not hidden.** Eleven adapters emit each platform's native artifact —
+  [seven are experimental in 2.0](docs/en/15-deploy-run-and-operate.md#adapter-status) — and one set
+  of conformance fixtures — headers, cache policy, endpoints, stored documents — holds all of them,
+  so a project moves between Node, Bun, Deno, a static host, an edge worker, and a serverless
+  function without a preferred vendor.
+- **Development runs the production server.** `ruvyxa dev` compiles, watches, and hot-reloads in
+  Rust, and answers pages, API routes, and actions with the same server program `ruvyxa start` and a
+  self-hosted deployment run. CI asks both the same questions and compares the answers.
 
 If you write React and deploy to a JavaScript platform, the first and third are what you get. If you
 write Rust and want a React front end without a second deployment, the second is the reason this
@@ -95,12 +94,8 @@ project is in your world at all. The rest of this section is the feature catalog
   Oxc-backed minification, and source map generation in one self-contained binary.
 - **Radix-trie routing** — O(path-depth) route resolution regardless of the number of registered
   routes. Duplicate and ambiguous routes are rejected at graph validation time.
-- **Persistent JavaScript worker pool** — eliminates 100–500 ms per-request subprocess overhead for
-  SSR. Shared across requests with layout nesting and route-level hydration bundles.
-- **LRU render cache** — SSR pages and client bundles cached in-memory (capacity 1024 dev / 512
-  prod, TTL 5 min dev / 30 min prod), invalidated automatically on file change. Configurable via
-  `RUVYXA_RENDER_CACHE_SIZE` (`0` disables it; environment values are capped at 16,384). Backed by
-  `RwLock` for concurrent readers.
+- **Persistent JavaScript worker pool** — prerenders pages and compiles browser bundles without
+  starting a process for each one.
 - **Parallel production bundling** — route graphs are prepared once with bounded concurrency, then
   emitted once with shared-route modules in deterministic route order. Lightweight route plans and
   final/shared artifacts are content-validated, with each shared dependency fingerprinted once per
@@ -123,7 +118,7 @@ project is in your world at all. The rest of this section is the feature catalog
   apply the same policy under `RUVYXA_MEMORY_LIMIT_MB` (512 MiB default), skip pinned build keys,
   stop speculative warmups at the hard limit, and expose pressure/eviction counters.
 - **Config-declared request pipeline** — `headers()`, `redirects()`, `rewrites()`, and `proxy` on
-  one config object, evaluated by the native host and every deployed build from one shared table.
+  one config object, evaluated by the same server program in development and in every deployment.
   AST-based import/export extraction and CommonJS detection for npm dependencies.
 - **Gzip + Brotli compression** — all responses compressed automatically via tower-http middleware.
 - **ETag / 304 support** — static assets include BLAKE3-256-based ETags for efficient browser
@@ -257,16 +252,13 @@ project is in your world at all. The rest of this section is the feature catalog
 - **Tower-based middleware** — composable CORS, timing, logging, rate limiting, and custom headers
   via `ruvyxa.config.ts`. Route-scoped middleware targets specific path patterns.
 - **Route rules** — `headers()`, `redirects()`, and `rewrites()` with path-to-regexp sources and
-  `has`/`missing` conditions, applied in a fixed order ahead of routing on both hosts.
+  `has`/`missing` conditions, applied in a fixed order ahead of routing.
 - **`proxy`** — one handler for the paths `proxy.matcher` names: answer with a `Response`, or
   continue with a rewritten `Request`. Runs in the project worker under `ruvyxa dev`/`start` and
   in-process in every deployed build.
 - **File conventions** — `instrumentation.ts` for startup work, `route.ts` for any generated file
   (`security.txt`, feeds, OpenAPI), `content: true` for the content engine's artifacts. See the
   [Request pipeline](docs/en/08-request-pipeline.md).
-- **Official state packages** — `@ruvyxa/database` provides a typed adapter facade, `@ruvyxa/auth`
-  provides secure provider-driven sessions, and `@ruvyxa/realtime` connects opted-in server actions
-  to the native self-hosted WebSocket transport with explicit deployment guards.
 
 ### CLI & diagnostics
 
@@ -281,8 +273,8 @@ project is in your world at all. The rest of this section is the feature catalog
 - **`analyze`** — human, JSON, SARIF 2.1.0, or a self-contained interactive HTML validation report
   for routes, imports, and server/client boundaries (`--format sarif --output reports/ruvyxa.sarif`;
   `--html`).
-- **`adds`** — scaffold an additive, framework-native `form`, `data-table`, or `auth` flow, or an
-  `axum` host: a `Cargo.toml` and `src/main.rs` that serve the static build from a Rust binary.
+- **`adds`** — scaffold an additive, framework-native `form` or `data-table` flow, or an `axum`
+  host: a `Cargo.toml` and `src/main.rs` that serve the static build from a Rust binary.
 - **`doctor`** — project health plus deploy-target inspection: adapter runtime, platform,
   capabilities, and every route unsupported by the selected adapter (`--json` for CI).
 - **`bench`** — benchmark route discovery, analysis, validation, and production builds.
@@ -506,12 +498,13 @@ cargo run -p ruvyxa_cli -- check --root examples/demo
 
 ```text
 ruvyxa/
-├── crates/            # Rust workspace (8 crates)
+├── crates/            # Rust workspace (10 crates)
 │   ├── ruvyxa_cli/        # commands, config loading, build orchestration
 │   ├── ruvyxa_bundler/    # TS/JSX compile, resolve, link, minify, source maps
 │   ├── ruvyxa_dev_server/ # axum server, HMR, worker pool, router, caches
+│   ├── ruvyxa_image/      # image decode, resize, WebP encode
+│   ├── ruvyxa_image_wasm/ # the same codec for the deployed server
 │   ├── ruvyxa_graph/      # route discovery, validation, render strategies
-│   ├── ruvyxa_middleware/ # Tower layers, route rules, worker host
 │   ├── ruvyxa_diagnostics/# RUV#### structured errors
 │   ├── ruvyxa_tui/        # terminal layout, progress, mascot, and theme primitives
 │   └── ruvyxa_axum/       # `ruvyxa-axum` on crates.io: serve the static build from axum
@@ -614,9 +607,8 @@ export default config({
 })
 ```
 
-Built-in middleware stays native Tower code. `proxy.matcher` is compiled natively on both hosts;
-`proxy.handler` runs in the persistent project worker under `ruvyxa dev`/`start`, bounded by
-`middleware.timeoutMs`, and in-process in every deployed build.
+Built-in middleware, `proxy.matcher`, and `proxy.handler` all run in the server process, the same
+way under `ruvyxa dev`, `ruvyxa start`, and every deployed build.
 
 ---
 
@@ -727,7 +719,7 @@ Fourteen commands. Project commands accept `--root <dir>` (default `.`) and
 | `ruvyxa preview`       | Preview an existing production build locally (same server as `start`)           | `--host`, `--port`                                                     |
 | `ruvyxa routes`        | Print the discovered route table                                                | `--json`                                                               |
 | `ruvyxa analyze`       | Validate routes, imports, and server/client boundaries                          | `--format auto\|human\|json\|sarif\|html`, `--output`, `--html`        |
-| `ruvyxa adds <flow…>`  | Scaffold a `form`, `data-table`, or `auth` flow                                 | `--force`                                                              |
+| `ruvyxa adds <flow…>`  | Scaffold a `form`, `data-table`, or `axum` host                                 | `--force`                                                              |
 | `ruvyxa doctor`        | Project health plus deploy-target inspection                                    | `--target`, `--adapter`, `--json`                                      |
 | `ruvyxa trace <route>` | Inspect one route manifest entry                                                | —                                                                      |
 | `ruvyxa bench`         | Benchmark route discovery, analysis, validation, and production builds          | `--runtime`, `--samples <n>` (default 3), `--json`, `--baseline`       |
@@ -793,9 +785,10 @@ clean. Timings are one machine's, not a specification; re-run them rather than q
 │                     │ source maps, boundary checks            │
 │ ruvyxa_cli          │ CLI commands, config loading, build     │
 │                     │ orchestration, production output        │
-│ ruvyxa_dev_server   │ axum server, websocket HMR, worker      │
-│                     │ pool, radix router, render cache        │
-│ ruvyxa_middleware   │ Tower layers, route rules, worker host  │
+│ ruvyxa_dev_server   │ `ruvyxa dev`: file watching, hot        │
+│                     │ reload, devtools, browser modules       │
+│ ruvyxa_image        │ image decode, resize, WebP encode; also │
+│                     │ compiled to WebAssembly for deployments │
 │ ruvyxa_graph        │ route discovery, import graph, render   │
 │                     │ strategy detection, validation          │
 │ ruvyxa_diagnostics  │ structured errors with RUV#### codes    │
@@ -845,21 +838,17 @@ as a deployment entrypoint.
 | [`create-ruvyxa`](packages/create-ruvyxa)                           | Minimal app scaffolder (4 starters)                                        |
 | [`@ruvyxa/core`](packages/@ruvyxa/core)                             | Typed config, server APIs, cache helpers, responses, and adapter contracts |
 | [`@ruvyxa/react`](packages/@ruvyxa/react)                           | React components, hooks, SEO, error boundary, hydration                    |
-| [`@ruvyxa/auth`](packages/@ruvyxa/auth)                             | Provider-driven authentication (credentials, GitHub, Google, magic link)   |
-| [`@ruvyxa/database`](packages/@ruvyxa/database)                     | Typed database adapter facade (Prisma, DynamoDB)                           |
-| [`@ruvyxa/realtime`](packages/@ruvyxa/realtime)                     | WebSocket transport for opted-in server actions                            |
-| [`@ruvyxa/testing`](packages/@ruvyxa/testing)                       | Dependency-free loader, action, and cache test doubles                     |
 | [`@ruvyxa/adapter-node`](packages/@ruvyxa/adapter-node)             | Node deployment adapter                                                    |
-| [`@ruvyxa/adapter-vercel`](packages/@ruvyxa/adapter-vercel)         | Vercel serverless adapter                                                  |
-| [`@ruvyxa/adapter-cloudflare`](packages/@ruvyxa/adapter-cloudflare) | Cloudflare edge adapter                                                    |
-| [`@ruvyxa/adapter-netlify`](packages/@ruvyxa/adapter-netlify)       | Netlify functions adapter                                                  |
+| [`@ruvyxa/adapter-vercel`](packages/@ruvyxa/adapter-vercel)         | Vercel serverless adapter (experimental)                                   |
+| [`@ruvyxa/adapter-cloudflare`](packages/@ruvyxa/adapter-cloudflare) | Cloudflare edge adapter (experimental)                                     |
+| [`@ruvyxa/adapter-netlify`](packages/@ruvyxa/adapter-netlify)       | Netlify functions adapter (experimental)                                   |
 | [`@ruvyxa/adapter-bun`](packages/@ruvyxa/adapter-bun)               | Bun runtime adapter                                                        |
 | [`@ruvyxa/adapter-deno`](packages/@ruvyxa/adapter-deno)             | Deno self-hosted runtime adapter                                           |
 | [`@ruvyxa/adapter-static`](packages/@ruvyxa/adapter-static)         | Static output adapter                                                      |
-| [`@ruvyxa/adapter-railway`](packages/@ruvyxa/adapter-railway)       | Railway standalone service adapter                                         |
-| [`@ruvyxa/adapter-render`](packages/@ruvyxa/adapter-render)         | Render Web Service and Blueprint adapter                                   |
-| [`@ruvyxa/adapter-firebase`](packages/@ruvyxa/adapter-firebase)     | Firebase Hosting and Cloud Functions v2 adapter                            |
-| [`@ruvyxa/adapter-aws`](packages/@ruvyxa/adapter-aws)               | AWS Amplify Hosting static and compute adapter                             |
+| [`@ruvyxa/adapter-railway`](packages/@ruvyxa/adapter-railway)       | Railway standalone service adapter (experimental)                          |
+| [`@ruvyxa/adapter-render`](packages/@ruvyxa/adapter-render)         | Render Web Service and Blueprint adapter (experimental)                    |
+| [`@ruvyxa/adapter-firebase`](packages/@ruvyxa/adapter-firebase)     | Firebase Hosting and Cloud Functions v2 adapter (experimental)             |
+| [`@ruvyxa/adapter-aws`](packages/@ruvyxa/adapter-aws)               | AWS Amplify Hosting static and compute adapter (experimental)              |
 
 `ruvyxa` also resolves one of five `@ruvyxa/cli-<platform>` packages as an optional dependency. They
 carry the prebuilt native CLI for a single target and are not imported directly.

@@ -175,6 +175,14 @@ jobs:
         env:
           RUVYXA_CLI: ${{ github.workspace }}/target/debug/ruvyxa${{ runner.os == 'Windows' && '.exe' || '' }}
         run: node scripts/smoke-dev-server.mjs examples/deploy-smoke 4402
+      - name: Compare the dev server with a deployed build
+        timeout-minutes: 15
+        shell: bash
+        env:
+          RUVYXA_CLI: ${{ github.workspace }}/target/debug/ruvyxa${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: |
+          cargo run -p ruvyxa_cli -- build --root examples/demo --adapter node
+          node scripts/smoke-host-parity.mjs examples/demo 4410
       - name: Build and launch Node deployment artifact
         timeout-minutes: 15
         run: |
@@ -320,14 +328,9 @@ jobs:
           # cancelled half-published. `pnpm publish` rewrites `workspace:`
           # ranges locally and never asks the registry for a dependency, so
           # dependency order needs no propagation in between.
-          for PACKAGE in $PACKAGE_LIST; do
-            if npm view "$PACKAGE@$VERSION" version --registry "$NPM_REGISTRY" >/dev/null 2>&1; then
-              echo "$PACKAGE@$VERSION already exists; skipping"
-            else
-              echo "Publishing $PACKAGE@$VERSION"
-              pnpm --filter "$PACKAGE" publish --access public --no-git-checks
-            fi
-          done
+          # The script also picks the npm tag: a prerelease must not become the
+          # `latest` everybody installs.
+          node scripts/publish-if-new.mjs $PACKAGE_LIST
           PENDING="$PACKAGE_LIST"
           DEADLINE=$((SECONDS + 600))
           while [ -n "$PENDING" ]; do

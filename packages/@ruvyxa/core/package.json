@@ -1,6 +1,6 @@
 {
   "name": "@ruvyxa/core",
-  "version": "1.2.0",
+  "version": "2.0.0-next.0",
   "description": "Tiny typed primitives behind Ruvyxa: config, loaders, actions, cache helpers, responses, and adapter contracts.",
   "license": "Apache-2.0",
   "type": "module",
@@ -76,10 +76,6 @@
     "./route-rules": {
       "types": "./dist/route-rules.d.ts",
       "default": "./dist/route-rules.js"
-    },
-    "./framework-paths": {
-      "types": "./dist/framework-paths.d.ts",
-      "default": "./dist/framework-paths.js"
     }
   },
   "scripts": {

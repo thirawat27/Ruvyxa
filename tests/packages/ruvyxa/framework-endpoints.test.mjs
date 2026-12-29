@@ -8,9 +8,6 @@ const workspaceRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta
 const runtimeUrl = (file) =>
   `file://${path.join(workspaceRoot, 'packages/ruvyxa/runtime', file).replaceAll('\\', '/')}`
 
-const { RESERVED_FRAMEWORK_PATHS, normalizeCollabConfig, normalizeRealtimeConfig } = await import(
-  runtimeUrl('framework-paths.mjs')
-)
 const { createHandler } = await import(runtimeUrl('serverless-handler.mjs'))
 const contract = JSON.parse(
   await readFile(
@@ -48,9 +45,6 @@ const dispatched = contract.endpoints.filter((endpoint) => endpoint.serverless =
 const PROBE_HOST = 'example.test'
 const SAME_ORIGIN = `https://${PROBE_HOST}`
 
-/** The three answers `requiredOrigin` and `rateLimited` may give. */
-const GUARD_VALUES = new Set(['both', 'native', 'none'])
-
 /**
  * The headers a dispatch probe sends.
  *
@@ -61,7 +55,7 @@ const GUARD_VALUES = new Set(['both', 'native', 'none'])
  */
 function probeHeaders(endpoint, probe) {
   const headers = { ...probe.requiredHeaders }
-  if (endpoint.requiredOrigin !== 'none') {
+  if (endpoint.requiredOrigin) {
     headers.host = PROBE_HOST
     headers.origin = SAME_ORIGIN
   }
@@ -105,48 +99,6 @@ function sendGuarded(handler, path, origin) {
 }
 
 describe('framework endpoint conformance', () => {
-  it('agrees with the native host on which paths are reserved', () => {
-    const reserved = contract.endpoints
-      .filter((endpoint) => endpoint.reserved)
-      .map((endpoint) => endpoint.path)
-    // Order is asserted too: RESERVED_FRAMEWORK_ROUTES in the Rust host is a
-    // fixed-size array whose contents mirror the axum Router chain, and keeping
-    // the three lists in one order makes a diff between them readable.
-    assert.deepEqual([...RESERVED_FRAMEWORK_PATHS], reserved)
-  })
-
-  // The socket transport paths `config.realtime` / `config.collab` may name.
-  // This half runs first, in the config renderer; the Axum half re-checks the
-  // config it is handed, because a bad path there panics matchit inside
-  // `Router::route` rather than producing a diagnostic. Both halves were a
-  // denylist of the axum 0.7 wildcard alphabet while the workspace ran axum
-  // 0.8, so `/{room}` passed both. The Rust replay is
-  // `a_transport_path_is_accepted_or_refused_as_the_contract_says`.
-  it('agrees with the native host on which transport paths the config may name', () => {
-    assert.ok(contract.transportPaths.length > 0, 'the transport path table must not be empty')
-
-    for (const [key, normalize] of [
-      ['realtime', normalizeRealtimeConfig],
-      ['collab', normalizeCollabConfig],
-    ]) {
-      for (const { path: claimed, valid, why } of contract.transportPaths) {
-        if (valid) {
-          assert.equal(
-            normalize({ path: claimed }).path,
-            claimed,
-            `${key} must accept ${claimed}: ${why}`,
-          )
-        } else {
-          assert.throws(
-            () => normalize({ path: claimed }),
-            TypeError,
-            `${key} must refuse ${JSON.stringify(claimed)}: ${why}`,
-          )
-        }
-      }
-    }
-  })
-
   it('claims every dispatched endpoint before route matching', async () => {
     const handler = handlerWithNoRoutes()
     assert.ok(dispatched.length > 0, 'the contract must dispatch at least one endpoint')
@@ -218,52 +170,26 @@ describe('framework endpoint conformance', () => {
     assert.ok(checked > 0, 'the contract must require a header on at least one dispatched endpoint')
   })
 
-  it('declares, per dispatched endpoint, which host runs which guard', () => {
-    // `requiredHeaders` can express a header gate and nothing else, which is how
-    // `/__ruvyxa/action` came to run four guards and `/__ruvyxa/rsc` one with
-    // this table green: the two hosts were held level on a rule that was not the
-    // load-bearing one. Every dispatched endpoint answers both questions, so a
-    // new one cannot arrive without deciding, and a misspelling is not a quiet
-    // "no".
+  it('declares, per dispatched endpoint, which guards stand in front of it', () => {
+    // A new endpoint cannot arrive without deciding, and a misspelling is not a
+    // quiet "no".
     for (const endpoint of dispatched) {
       for (const field of ['requiredOrigin', 'rateLimited']) {
-        assert.ok(
-          GUARD_VALUES.has(endpoint[field]),
-          `${endpoint.path} must declare ${field} as one of both/native/none, not ${JSON.stringify(
-            endpoint[field],
-          )}`,
-        )
+        assert.equal(typeof endpoint[field], 'boolean', `${endpoint.path} must declare ${field}`)
       }
     }
   })
 
-  it('runs every origin guard the contract says this host runs', async () => {
+  it('runs every origin guard the contract names', async () => {
     const handler = handlerWithNoRoutes()
 
-    for (const endpoint of dispatched.filter((e) => e.requiredOrigin !== 'none')) {
+    for (const endpoint of dispatched.filter((e) => e.requiredOrigin)) {
       assert.ok(
         guardedRequests[endpoint.path],
         `${endpoint.path} declares an origin guard but no request in this suite reaches it`,
       )
       const crossSite = await sendGuarded(handler, endpoint.path, 'https://evil.test')
-      if (endpoint.requiredOrigin === 'both') {
-        assert.equal(
-          crossSite.status,
-          403,
-          `${endpoint.path} must refuse a cross-site call on this host too`,
-        )
-      } else {
-        // The other direction, so `native` cannot go stale. `/__ruvyxa/rsc` is
-        // guarded on the Axum host and not here: `handleRscPayload` and
-        // `handleRscAction` still check the navigation header alone, which the
-        // built-in CORS layer can make answerable. When that lands, this
-        // assertion fails and the contract moves to `both`.
-        assert.notEqual(
-          crossSite.status,
-          403,
-          `${endpoint.path} refuses a cross-site call on this host; change requiredOrigin to "both"`,
-        )
-      }
+      assert.equal(crossSite.status, 403, `${endpoint.path} must refuse a cross-site call`)
       const sameOrigin = await sendGuarded(handler, endpoint.path, SAME_ORIGIN)
       assert.notEqual(
         sameOrigin.status,
@@ -273,7 +199,7 @@ describe('framework endpoint conformance', () => {
     }
   })
 
-  it('runs every rate limiter the contract says this host runs', async () => {
+  it('runs every rate limiter the contract names', async () => {
     // Two hits, so the ceiling is reached in three requests rather than 601.
     const handler = createHandler({
       routes: [],
@@ -283,7 +209,7 @@ describe('framework endpoint conformance', () => {
       security: { actionRateLimit: { max: 2, window: 60 } },
     })
 
-    for (const endpoint of dispatched.filter((e) => e.rateLimited !== 'none')) {
+    for (const endpoint of dispatched.filter((e) => e.rateLimited)) {
       assert.ok(
         guardedRequests[endpoint.path],
         `${endpoint.path} declares a rate limiter but no request in this suite reaches it`,
@@ -292,18 +218,11 @@ describe('framework endpoint conformance', () => {
       for (let attempt = 0; attempt < 3; attempt++) {
         statuses.push((await sendGuarded(handler, endpoint.path, SAME_ORIGIN)).status)
       }
-      if (endpoint.rateLimited === 'both') {
-        assert.equal(
-          statuses.at(-1),
-          429,
-          `${endpoint.path} must refuse a call past its ceiling; saw ${statuses.join(', ')}`,
-        )
-      } else {
-        assert.ok(
-          !statuses.includes(429),
-          `${endpoint.path} is rate limited on this host; change rateLimited to "both"`,
-        )
-      }
+      assert.equal(
+        statuses.at(-1),
+        429,
+        `${endpoint.path} must refuse a call past its ceiling; saw ${statuses.join(', ')}`,
+      )
     }
   })
 
@@ -341,56 +260,5 @@ describe('framework endpoint conformance', () => {
     )
     assert.equal(response.status, 501)
     assert.match(await response.text(), /RUV2211/)
-  })
-})
-
-/**
- * The numeric half of the transport rule, which the path half's fixture did
- * not cover.
- *
- * `realtime_runtime` and `presence_runtime` in
- * `crates/ruvyxa_dev_server/src/lib.rs` re-check every one of these, because
- * that host is the process a bad value reaches. They held the numbers as bare
- * literals written three times over, so nothing could compare them with the
- * names here — and a split shows up as the renderer accepting a value the
- * server then refuses at startup, or as a range no project can reach.
- */
-describe('transport bounds conformance', () => {
-  const { heartbeatMs, realtimeCapacity } = contract.transportBounds
-
-  it('takes the shared defaults when the block names none', () => {
-    assert.deepEqual(normalizeRealtimeConfig(true), {
-      path: '/__ruvyxa/realtime',
-      heartbeatMs: heartbeatMs.default,
-      capacity: realtimeCapacity.default,
-    })
-    assert.deepEqual(normalizeCollabConfig(true), {
-      path: '/__ruvyxa/collab',
-      heartbeatMs: heartbeatMs.default,
-    })
-  })
-
-  it('accepts each end of the heartbeat window and refuses one step outside it', () => {
-    for (const normalize of [normalizeRealtimeConfig, normalizeCollabConfig]) {
-      for (const value of [heartbeatMs.min, heartbeatMs.max]) {
-        assert.equal(normalize({ heartbeatMs: value }).heartbeatMs, value)
-      }
-      for (const value of [heartbeatMs.min - 1, heartbeatMs.max + 1]) {
-        assert.throws(() => normalize({ heartbeatMs: value }), /RUV1602/, `heartbeatMs ${value}`)
-      }
-    }
-  })
-
-  it('accepts each end of the capacity range and refuses one step outside it', () => {
-    for (const value of [realtimeCapacity.min, realtimeCapacity.max]) {
-      assert.equal(normalizeRealtimeConfig({ capacity: value }).capacity, value)
-    }
-    for (const value of [realtimeCapacity.min - 1, realtimeCapacity.max + 1]) {
-      assert.throws(
-        () => normalizeRealtimeConfig({ capacity: value }),
-        /RUV1602/,
-        `capacity ${value}`,
-      )
-    }
   })
 })
