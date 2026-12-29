@@ -183,32 +183,22 @@ matching and one non-matching route.
 
 ## 7. Test server primitives without a running server
 
+An action is a function: call it with the input and the parts of its context the test cares about.
+Its schema runs, and nothing else needs to be mounted.
+
 ```ts
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mockAction, mockCache } from '@ruvyxa/testing'
+import { createTask } from '../app/tasks/action.ts'
 
 test('a write records its invalidation', async () => {
-  const save = mockAction(({ input, invalidate }) => {
-    invalidate('tasks')
-    return input
-  })
-  await save({ title: 'Release' })
-  assert.deepEqual(save.invalidations, ['tasks'])
-})
-
-test('a cache producer runs once for a hit', async () => {
-  const cache = mockCache({ 'tasks:list': ['saved'] })
-  const value = await cache('tasks:list')
-    .ttl('30s')
-    .get(() => ['new'])
-  assert.deepEqual(value, ['saved'])
-  assert.equal(cache.calls[0]?.hit, true)
+  const invalidated: string[] = []
+  await createTask({ title: 'Release' }, { invalidate: (tag) => invalidated.push(tag) })
+  assert.deepEqual(invalidated, ['tasks'])
 })
 ```
 
-Run the package's test script or `node --test` according to your application setup. Mocks verify
-your action/loader contract; they do not replace an HTTP integration test.
+This verifies the action itself; it does not replace an HTTP integration test.
 
 ## 8. Add release controls that fail early
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.0.0 (unreleased)
+
+### Removed
+
+- **`@ruvyxa/testing`:** an action or a loader is a function a unit test calls directly, passing the
+  parts of its context it cares about. The 1.x package stays on npm and does not support 2.0.
+
+### Fixes
+
+- **Client navigation:** a page whose bundle loaded slowly could paint over the page the visitor had
+  moved on to. A route bundle now renders only the document it was served with, and the router
+  renders every navigation. A view transition the browser starts late is skipped the same way.
+- **Server components:** `router.refresh()` threw and `retry()` failed on a server-components route,
+  so the "Try again" button never recovered. Both now fetch the payload again and keep client state.
+
 ## v1.2.0 (2026-12-08)
 
 ### Breaking: draft mode needs a signed cookie

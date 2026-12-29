@@ -848,7 +848,6 @@ as a deployment entrypoint.
 | [`@ruvyxa/auth`](packages/@ruvyxa/auth)                             | Provider-driven authentication (credentials, GitHub, Google, magic link)   |
 | [`@ruvyxa/database`](packages/@ruvyxa/database)                     | Typed database adapter facade (Prisma, DynamoDB)                           |
 | [`@ruvyxa/realtime`](packages/@ruvyxa/realtime)                     | WebSocket transport for opted-in server actions                            |
-| [`@ruvyxa/testing`](packages/@ruvyxa/testing)                       | Dependency-free loader, action, and cache test doubles                     |
 | [`@ruvyxa/adapter-node`](packages/@ruvyxa/adapter-node)             | Node deployment adapter                                                    |
 | [`@ruvyxa/adapter-vercel`](packages/@ruvyxa/adapter-vercel)         | Vercel serverless adapter                                                  |
 | [`@ruvyxa/adapter-cloudflare`](packages/@ruvyxa/adapter-cloudflare) | Cloudflare edge adapter                                                    |

@@ -508,12 +508,6 @@ importers:
         specifier: ^19.3.3
         version: 19.3.3
 
-  packages/@ruvyxa/testing:
-    devDependencies:
-      '@ruvyxa/core':
-        specifier: workspace:^
-        version: link:../core
-
   packages/create-ruvyxa:
     devDependencies:
       '@types/node':

@@ -54,23 +54,9 @@ cargo run -p ruvyxa_cli -- test:parity --root examples/demo
 
 Rust tests live with the relevant crate and cover CLI/graph/bundler/server behavior. Package tests
 run through Node's built-in test runner; package manifests point at `tests/packages/**` or
-package-local tests. `@ruvyxa/react` has tests for the client router. `@ruvyxa/testing` lets a unit
-test create a loader/action/cache double and inspect its calls and invalidations.
-
-```ts
-import test from 'node:test'
-import assert from 'node:assert/strict'
-import { mockAction } from '@ruvyxa/testing'
-
-test('records invalidation', async () => {
-  const save = mockAction(({ input, invalidate }) => {
-    invalidate('todos')
-    return input
-  })
-  await save({ title: 'Write docs' })
-  assert.deepEqual(save.invalidations, ['todos'])
-})
-```
+package-local tests. `@ruvyxa/react` has tests for the client router. Application code needs no test
+package: an action or a loader is a function a unit test calls directly; see
+[recipe 7](21-practical-recipes.md#7-test-server-primitives-without-a-running-server).
 
 The current repository has CI workflows at `.github/workflows/ci.yml` and
 `.github/workflows/release.yml`. Do not claim an individual job's exact command without reading the

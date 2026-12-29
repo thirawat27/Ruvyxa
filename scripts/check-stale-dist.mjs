@@ -9,10 +9,9 @@
  * `@ruvyxa/realtime` carried a `plugin` entry point for a plugin system that no
  * longer exists.
  *
- * Two packages already guard themselves by clearing `dist` before `tsc` runs
- * (`@ruvyxa/core`, `@ruvyxa/testing`). Twenty do not, and adding the same line
- * to each buys a rule that is correct only while the twenty-third package
- * remembers it. This reads the invariant instead: every file under `outDir`
+ * `@ruvyxa/core` guards itself by clearing `dist` before `tsc` runs. The others
+ * do not, and adding the same line to each buys a rule that is correct only
+ * while the next package remembers it. This reads the invariant instead: every file under `outDir`
  * traces back to a file under `rootDir`.
  *
  * Usage:

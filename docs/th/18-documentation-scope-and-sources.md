@@ -20,7 +20,7 @@ source of truth; นี่ไม่ใช่การกล่าวอ้าง
 | Content engine         | `packages/ruvyxa/src/content-engine/index.ts`                                                | [Request pipeline](08-request-pipeline.md), [Observability](14-observability-performance.md)                                             |
 | Runtime/adapter        | `packages/ruvyxa/runtime/*`, `packages/@ruvyxa/adapter-*/src/index.ts`                       | [Architecture](11-architecture.md), [Deploy และ operate](15-deploy-run-and-operate.md)                                                   |
 | Auth/database/realtime | `packages/@ruvyxa/{auth,database,realtime}/src/*`                                            | [การเชื่อมต่อ](09-integrations-auth-data-and-realtime.md), [Security](13-security.md)                                                       |
-| Creation/testing       | `packages/create-ruvyxa/src/*`, template, `packages/@ruvyxa/testing/src/index.ts`, test      | [สร้าง app แรก](02-create-your-first-app.md), [Development และ testing](12-development-testing.md)                                        |
+| Creation/testing       | `packages/create-ruvyxa/src/*`, template, test                                               | [สร้าง app แรก](02-create-your-first-app.md), [Development และ testing](12-development-testing.md)                                        |
 | Demo example           | `examples/demo/app/*`, `examples/demo/ruvyxa.config.ts`                                      | บท 03–09                                                                                                                                 |
 
 ## Inventory ของ command ที่ตรวจแล้ว

@@ -21,7 +21,7 @@ undocumented private implementation is public API.
 | Content engine         | `packages/ruvyxa/src/content-engine/index.ts`                                                | [Request pipeline](08-request-pipeline.md), [Observability](14-observability-performance.md)                                              |
 | Runtime/adapters       | `packages/ruvyxa/runtime/*`, `packages/@ruvyxa/adapter-*/src/index.ts`                       | [Architecture](11-architecture.md), [Deploy and operate](15-deploy-run-and-operate.md)                                                    |
 | Auth/database/realtime | `packages/@ruvyxa/{auth,database,realtime}/src/*`                                            | [Integrations](09-integrations-auth-data-and-realtime.md), [Security](13-security.md)                                                     |
-| Creation/testing       | `packages/create-ruvyxa/src/*`, templates, `packages/@ruvyxa/testing/src/index.ts`, tests    | [First app](02-create-your-first-app.md), [Development and testing](12-development-testing.md)                                            |
+| Creation/testing       | `packages/create-ruvyxa/src/*`, templates, tests                                             | [First app](02-create-your-first-app.md), [Development and testing](12-development-testing.md)                                            |
 | Demo examples          | `examples/demo/app/*`, `examples/demo/ruvyxa.config.ts`                                      | Chapters 03–09                                                                                                                            |
 
 ## Verified command inventory

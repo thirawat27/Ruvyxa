@@ -156,11 +156,7 @@ async function main() {
     assert(!serialized.includes('workspace:'), `${file} contains workspace protocol`)
     assert(!listing.includes('.test.'), `${file} includes test files`)
 
-    if (
-      ['@ruvyxa/auth', '@ruvyxa/database', '@ruvyxa/realtime', '@ruvyxa/testing'].includes(
-        packageJson.name,
-      )
-    ) {
+    if (['@ruvyxa/auth', '@ruvyxa/database', '@ruvyxa/realtime'].includes(packageJson.name)) {
       assert(listing.includes('package/dist/index.js'), `${packageJson.name} missing dist/index.js`)
       assert(
         listing.includes('package/dist/index.d.ts'),

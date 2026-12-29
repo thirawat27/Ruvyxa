@@ -9,7 +9,6 @@ const orderedPackages = [
   '@ruvyxa/auth',
   '@ruvyxa/database',
   '@ruvyxa/realtime',
-  '@ruvyxa/testing',
   '@ruvyxa/adapter-aws',
   '@ruvyxa/adapter-bun',
   '@ruvyxa/adapter-cloudflare',

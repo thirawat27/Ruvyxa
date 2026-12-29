@@ -137,7 +137,6 @@ ruvyxa (CLI + re-exports)
 ├── @ruvyxa/auth          — sessions, OAuth, magic-link, WebAuthn
 ├── @ruvyxa/database      — typed CRUD with adapter pattern
 ├── @ruvyxa/realtime      — WebSocket action transport
-├── @ruvyxa/testing       — loader, action, and cache test doubles
 ├── @ruvyxa/adapter-*     — 11 platform adapters
 ├── @ruvyxa/cli-*         — 5 platform binaries
 └── create-ruvyxa         — project scaffold
@@ -310,7 +309,7 @@ reviewed as a contract change rather than a local refactor.
 `@ruvyxa/core` is the lowest public TypeScript layer. It owns config, server utilities, route rules,
 adapters, and route matching. `@ruvyxa/react` depends on it and supplies React-facing integration
 without becoming a second server runtime. `@ruvyxa/auth`, `database`, and `realtime` also build on
-core; `testing` provides framework-aware doubles for code using those contracts.
+core.
 
 The `ruvyxa` package is different: it is a distribution package, not the source of framework policy.
 It packages the launcher, native-binary selection, runtime scripts such as the compiler, worker

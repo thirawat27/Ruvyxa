@@ -36,7 +36,7 @@ implementation อยู่จริงใน repository ณ revision ที่�
 6. [UI, navigation, metadata และ asset](06-ui-navigation-metadata-and-assets.md)
 7. [Configuration และ environment](07-configuration.md)
 8. [Request pipeline](08-request-pipeline.md)
-9. [การเชื่อมต่อ: authentication, data, realtime, adapter และ testing](09-integrations-auth-data-and-realtime.md)
+9. [การเชื่อมต่อ: authentication, data, realtime และ adapter](09-integrations-auth-data-and-realtime.md)
 10. [CLI reference](10-cli.md)
 11. [Architecture](11-architecture.md)
 12. [Development และ testing](12-development-testing.md)

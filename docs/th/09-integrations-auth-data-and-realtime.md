@@ -1,4 +1,4 @@
-# การเชื่อมต่อ: authentication, data, realtime, adapter และ testing
+# การเชื่อมต่อ: authentication, data, realtime และ adapter
 
 > **เป้าหมายของ tutorial:** เชื่อมต่อความสามารถของแอปเข้ากับ framework โดยไม่สมมติ infrastructure ที่ไม่มี
 > **เริ่มจาก:** นโยบาย route ใน [Request pipeline](08-request-pipeline.md) **Checkpoint:** เลือก
@@ -168,7 +168,6 @@ balancer จะเป็นเจ้าของ room คนละชุดท�
 
 มี first-party adapter package สำหรับ Node, Bun, Deno, static, Vercel, Netlify, Cloudflare, Railway,
 Render, Firebase และ AWS เลือก build ด้วย `npm run build -- --adapter <name>` หรือ config `adapter`; ดู
-[Deploy, run และ operate](15-deploy-run-and-operate.md) `@ruvyxa/testing` export `mockLoader`,
-`mockAction` และ `mockCache` สำหรับ unit test
+[Deploy, run และ operate](15-deploy-run-and-operate.md)
 
 **ก่อนหน้า:** [Request pipeline](08-request-pipeline.md) · **ถัดไป:** [CLI reference](10-cli.md)

@@ -38,7 +38,7 @@ behavior implemented in this repository at the revision you are reading it from.
 6. [UI, navigation, metadata, and assets](06-ui-navigation-metadata-and-assets.md)
 7. [Configuration and environment](07-configuration.md)
 8. [Request pipeline](08-request-pipeline.md)
-9. [Integrations: authentication, data, realtime, adapters, and testing](09-integrations-auth-data-and-realtime.md)
+9. [Integrations: authentication, data, realtime, and adapters](09-integrations-auth-data-and-realtime.md)
 10. [CLI reference](10-cli.md)
 11. [Architecture](11-architecture.md)
 12. [Development and testing](12-development-testing.md)

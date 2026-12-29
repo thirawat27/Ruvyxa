@@ -114,7 +114,6 @@ resolve routes outside the React tree, such as a custom server or adapter.
 | `@ruvyxa/auth`      | `createAuth` (with `handlers` for `route.ts`), providers, stores, the client entry point, auth types/errors, and `forwardedClientIp(request)`. |
 | `@ruvyxa/database`  | `createDatabase`, `requireDatabaseEnv`, operation/types, `prismaAdapter`, `dynamoAdapter`, `defineDatabaseAdapter`.                            |
 | `@ruvyxa/realtime`  | `RealtimeConfig`/`CollabConfig` types; `client` exposes `createRealtimeClient`, `collab` and `react` the room clients.                         |
-| `@ruvyxa/testing`   | `mockLoader`, `mockAction`, `mockCache`.                                                                                                       |
 | `@ruvyxa/adapter-*` | Typed build adapter packages.                                                                                                                  |
 
 For option details and defaults, use [Configuration](07-configuration.md) and the exported

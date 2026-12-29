@@ -1,4 +1,4 @@
-# Integrations: authentication, data, realtime, adapters, and testing
+# Integrations: authentication, data, realtime, and adapters
 
 > **Tutorial goal:** connect an application concern to the framework without assuming unsupported
 > infrastructure. **Start from:** route policy in [Request pipeline](08-request-pipeline.md).
@@ -176,7 +176,6 @@ reconnects for a fresh snapshot.
 
 First-party adapter packages exist for Node, Bun, Deno, static, Vercel, Netlify, Cloudflare,
 Railway, Render, Firebase, and AWS. Build selection is `npm run build -- --adapter <name>` or config
-`adapter`; see [Deploy, run, and operate](15-deploy-run-and-operate.md). `@ruvyxa/testing` exports
-`mockLoader`, `mockAction`, and `mockCache` for unit tests.
+`adapter`; see [Deploy, run, and operate](15-deploy-run-and-operate.md).
 
 **Previous:** [Request pipeline](08-request-pipeline.md) · **Next:** [CLI reference](10-cli.md)
