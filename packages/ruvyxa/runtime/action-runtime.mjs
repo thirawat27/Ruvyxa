@@ -22,6 +22,9 @@ const ACTION_CONTENT_TYPES = Object.freeze([
   'application/x-www-form-urlencoded',
 ])
 
+/** Set by `@ruvyxa/core/server` (`action-input.ts`) on whatever an action's `schema.parse` throws. */
+const ACTION_INPUT_ERROR = Symbol.for('ruvyxa.actionInputError')
+
 /** Stable content-bound action module identity. */
 export function actionReferenceId(routeId, source) {
   let hash = 0xcbf29ce484222325n
@@ -195,6 +198,23 @@ function normalizeActionResult(result, invalidated, headers, contentType, reques
   return Response.json({ data: result, invalidated })
 }
 
+/**
+ * Answer an action whose schema refused its input, and rethrow anything else.
+ *
+ * A bad field is the caller's mistake, so it is a `400` rather than the `500` a
+ * failing handler gets. The schema's message goes to the log only: it was
+ * written for a developer and may quote anything it looked at. `JSON.stringify`
+ * keeps a caller-written name or value from starting a log line of its own.
+ */
+function refuseActionInput(error, actionName) {
+  if (error?.[ACTION_INPUT_ERROR] !== true) throw error
+  console.warn(
+    `[ruvyxa] Server action ${JSON.stringify(actionName)} refused its input:`,
+    JSON.stringify(error.message),
+  )
+  return textResponse(400, 'Action input is invalid')
+}
+
 /** True when `value` is an exported Ruvyxa action rather than a plain function. */
 function isActionExport(value) {
   return typeof value === 'function' && value.ruvyxa?.kind === 'action'
@@ -235,14 +255,19 @@ export async function runAction({
     body: contentType === 'application/x-www-form-urlencoded' ? payload : JSON.stringify(input),
   })
   const context = requestContext({ headerPairs: pairs, method: 'POST', url: requestPath })
-  const result = await runWithRequestContext(context, () =>
-    action(input, {
-      request,
-      invalidate(key) {
-        invalidated.push(key)
-      },
-    }),
-  )
+  let result
+  try {
+    result = await runWithRequestContext(context, () =>
+      action(input, {
+        request,
+        invalidate(key) {
+          invalidated.push(key)
+        },
+      }),
+    )
+  } catch (error) {
+    return { response: refuseActionInput(error, actionName), context }
+  }
 
   // The context travels with the response because this function owns it, and a
   // host that cannot reach it can only settle the part of the request this

@@ -2082,10 +2082,24 @@ describe('a plain form posted to a server action', () => {
   const own = Object.assign(async () => new Response('mine', { status: 201 }), {
     ruvyxa: { kind: 'action' },
   })
+  const invalid = Object.assign(
+    async () => {
+      const error = new Error('secret detail')
+      error[Symbol.for('ruvyxa.actionInputError')] = true
+      throw error
+    },
+    { ruvyxa: { kind: 'action' } },
+  )
+  const broken = Object.assign(
+    async () => {
+      throw new Error('secret detail')
+    },
+    { ruvyxa: { kind: 'action' } },
+  )
   const handler = createHandler({
     routes: [route],
     importPage: async () => ({}),
-    importAction: async () => ({ save, own }),
+    importAction: async () => ({ save, own, invalid, broken }),
   })
   const post = (name, headers = {}) =>
     handler(
@@ -2142,6 +2156,15 @@ describe('a plain form posted to a server action', () => {
     const response = await post('own', navigation)
     assert.equal(response.status, 201)
     assert.equal(await response.text(), 'mine')
+  })
+
+  it('answers refused input with 400 and a failure with 500, without the detail', async () => {
+    const refused = await post('invalid')
+    assert.equal(refused.status, 400)
+    assert.doesNotMatch(await refused.text(), /secret/)
+    const failed = await post('broken')
+    assert.equal(failed.status, 500)
+    assert.doesNotMatch(await failed.text(), /secret/)
   })
 })
 
