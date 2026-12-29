@@ -49,9 +49,9 @@ export async function register(): Promise<void> {
 
 Only an exported `register` is called. It runs:
 
-- in the render worker under `ruvyxa dev` and `ruvyxa start`, once per worker process;
-- in each function instance after a deploy, as a top-level `await` in the generated route registry,
-  before any route module is used.
+- in the render worker under `ruvyxa dev`, once per worker process;
+- in `ruvyxa start` and in each function instance after a deploy, as a top-level `await` in the
+  generated route registry, before any route module is used.
 
 That placement is the point. Telemetry has to be installed in the process that actually renders, so
 running it in the CLI that spawns workers would instrument the wrong process.

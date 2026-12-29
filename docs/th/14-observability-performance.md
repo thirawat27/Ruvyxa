@@ -46,9 +46,9 @@ export async function register(): Promise<void> {
 
 เรียกเฉพาะ `register` ที่ export ออกมาเท่านั้น มันทำงาน:
 
-- ใน render worker ภายใต้ `ruvyxa dev` และ `ruvyxa start` หนึ่งครั้งต่อหนึ่ง worker process
-- ในทุก function instance หลัง deploy โดยเป็น top-level `await` ใน route registry ที่ถูก generate ก่อนที่
-  route module ใดจะถูกใช้
+- ใน render worker ภายใต้ `ruvyxa dev` หนึ่งครั้งต่อหนึ่ง worker process
+- ใน `ruvyxa start` และในทุก function instance หลัง deploy โดยเป็น top-level `await` ใน route registry
+  ที่ถูก generate ก่อนที่ route module ใดจะถูกใช้
 
 ตำแหน่งนี้คือสาระสำคัญ telemetry ต้องถูกติดตั้งใน process ที่ render จริง ๆ การรันมันใน CLI ที่สร้าง worker จะเป็นการ
 instrument ผิด process

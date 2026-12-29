@@ -340,6 +340,17 @@ private เฉพาะ server-only code เช่น loader, action หรื�
 เป็นด่านเสริม ไม่ใช่เหตุผลให้วาง secret ใน shared module จับคู่ `.env.example` ที่ commit ด้วย
 `requireEnv([...])` สำหรับชื่อที่ต้องมีจริงตอน release
 
+### ไฟล์ `.env` ไหนถูกอ่าน และเมื่อไร
+
+ทุกคำสั่งอ่าน `.env` และ `.env.local` ที่ root ของโปรเจกต์ ส่วน build ที่โฮสต์เองอ่านจากไดเรกทอรีที่สั่งเปิดเซิร์ฟเวอร์
+`.env.local` ชนะ `.env` และตัวแปรที่ environment มีอยู่แล้วชนะทั้งสองไฟล์ ค่าที่แพลตฟอร์มตั้งไว้จึงไม่ถูกไฟล์เขียนทับ
+
+`ruvyxa build` ใส่ค่า `RUVYXA_PUBLIC_*` ลงใน bundle ของเบราว์เซอร์ ค่าอื่นถูกอ่านตอนเซิร์ฟเวอร์เริ่มทำงาน
+เมื่อเปลี่ยนค่าจึงต้อง restart ไม่ต้อง build ใหม่
+
+`ruvyxa build` เป็นตัวอ่าน `ruvyxa.config.ts` ส่วน `ruvyxa start` ใช้เฉพาะ host, port, runtime และ
+`outDir` จากไฟล์นี้ การเปลี่ยนค่าอื่นต้อง build ใหม่
+
 ### `cache.handler` — store ไหนเก็บเอกสารที่ revalidate แล้ว
 
 route แบบ ISR หรือ PPR render ครั้งเดียวแล้วถูกเสิร์ฟจาก store จนหมด window ปกติแล้ว platform เป็นคนตอบว่า store
@@ -350,22 +361,18 @@ build output ของตัวเอง
 อยู่หลังโดเมนเดียวมันไม่ถูก: แต่ละ instance revalidate แยกกัน แล้วผู้ชมได้สำเนาไหนก็แล้วแต่ load balancer เลือก
 มีแต่ตัวแอปที่รู้ว่าควรใช้ store ตัวไหนร่วมกัน ตรงนี้คือที่ที่มันบอก
 
-**`ruvyxa start` และ `ruvyxa preview` ใช้มัน ส่วน `ruvyxa dev` ไม่ใช้** deployed build จะ compile handler
-เข้าไปใน route registry ที่ wrapper ของทุก adapter import ส่วน `start` และ `preview`
-โหลดโมดูลเดียวกันนั้นเข้าไปใน render worker ของตัวเองแทน ดังนั้น `cache()`, `revalidateTag()`,
-`invalidateCache()` และเอกสาร ISR ที่เก็บไว้ ก็ไปถึง handler บนสองคำสั่งนี้ด้วย
+**เซิร์ฟเวอร์ที่ build แล้วทุกตัวใช้มัน ส่วน `ruvyxa dev` ไม่ใช้** build จะ compile handler เข้าไปใน route
+registry ดังนั้น `cache()`, `revalidateTag()`, `invalidateCache()` และเอกสาร ISR ที่เก็บไว้ไปถึง handler
+เสมอ ทั้งใต้ `ruvyxa start`, `ruvyxa preview` และใน deployment
 
 `ruvyxa dev` ถูกกันออกโดยตั้งใจ ทุก key ที่ shared store เก็บถูก namespace ด้วย build id แต่ development server
 ไม่มี build — มันจะเขียน key แบบไม่มี prefix ลง store ที่โปรเจกต์ตั้งไว้ ซึ่งส่วนใหญ่คือของ production หรือไม่ก็ต้องกุ
 identity ที่ไม่มีความหมายกับ deployment การอ่านและเขียน cache ของ production จาก working copy ไม่ใช่ feature
 เวอร์ชันย่อ ดังนั้น `dev` จะแจ้งตอนเริ่มทำงานว่ากำลังข้าม handler และใช้ cache ระดับ process ต่อไป
 
-มีข้อต่างจาก deployed build อยู่หนึ่งข้อที่ควรรู้ ในนั้น handler แทนที่ document store ของ platform ไปเลย
-แต่ที่นี่มันถูกถาม*ก่อน* และไดเรกทอรี `prerender` ของ build เองเป็น fallback เพราะบนโฮสต์นี้สองอย่างนี้ไม่ใช่สิ่งเดียวกัน:
-path ที่ store ของคุณไม่เคยเก็บ ยังตอบด้วยเอกสารที่ build นี้สร้างไว้ แทนที่จะ re-render หนึ่งครั้งต่อ instance กับ store
-ที่ยังว่าง ส่วนเอกสารที่ store บอกว่า `stale` จะถูกเสิร์ฟทันที และถ้าเป็น route แบบ ISR จะ refresh อยู่เบื้องหลัง
-response — stale-while-revalidate แบบเดียวกับ deployed build — แล้วเขียนเอกสารใหม่กลับผ่าน handler เพื่อให้ทุก
-instance เห็นตรงกัน string เปล่าจาก `read` ถือว่า stale บนทั้งสองโฮสต์
+handler แทนที่ document store ของ build ทั้งหมด: path ที่ store ของคุณไม่เคยเก็บจะถูก render แล้วเขียนลง store
+ส่วนเอกสารที่ store บอกว่า `stale` จะถูกเสิร์ฟทันที และถ้าเป็น route แบบ ISR จะ refresh อยู่เบื้องหลัง response
+แล้วเขียนเอกสารใหม่กลับผ่าน handler เพื่อให้ทุก instance เห็นตรงกัน string เปล่าจาก `read` ถือว่า stale
 
 ```ts
 // ruvyxa.config.ts

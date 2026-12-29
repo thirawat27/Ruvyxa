@@ -25,8 +25,10 @@ flowchart TB
 selection, and package-facing execution. `ruvyxa_graph` discovers and validates file-system routes
 and rendering intent. `ruvyxa_bundler` compiles TypeScript/JSX, resolves/links modules, splits
 chunks, minifies, writes source maps, handles styles, caches incrementally, and checks server/client
-boundaries. `ruvyxa_dev_server` supplies Axum serving, routing, HMR, worker pools, render
-cache/pipeline, static assets, i18n, image handling, and the bridge to the project worker.
+boundaries. `ruvyxa_image` decodes, resizes, and encodes images for the build, the dev server, and,
+as WebAssembly, the deployed one. `ruvyxa_dev_server` serves `ruvyxa dev`: it supplies Axum serving,
+routing, HMR, worker pools, render cache/pipeline, static assets, i18n, image handling, and the
+bridge to the project worker.
 
 `ruvyxa_middleware` owns built-in middleware configuration/stack, the shared route-rule evaluator,
 and the project worker host. `ruvyxa_diagnostics` holds shared diagnostic reporting. `ruvyxa_tui`

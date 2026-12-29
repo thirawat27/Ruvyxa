@@ -8,8 +8,8 @@
 Ruvyxa has no plugin system. Everything that used to be a plugin is one of three things: a key on
 the config object (`headers()`, `redirects()`, `rewrites()`, `proxy`, `content`), a file convention
 (`instrumentation.ts`), or a route handler under `app/` (`route.ts`). Each is declared once and
-evaluated by both request hosts — the Axum server behind `dev`/`start`, and the handler every
-adapter deploys — from one shared table, so a rule cannot apply on one host and not the other.
+evaluated by both request hosts — the Axum server behind `dev`, and the handler every adapter
+deploys — from one shared table, so a rule cannot apply on one host and not the other.
 
 ## Order of evaluation
 

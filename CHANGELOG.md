@@ -24,8 +24,40 @@
 - **`@ruvyxa/testing`:** an action or a loader is a function a unit test calls directly, passing the
   parts of its context it cares about. The 1.x package stays on npm and does not support 2.0.
 
+### Changed
+
+- **`ruvyxa start` and `ruvyxa preview` run the deployed server:** every build now writes a server
+  to `<outDir>/deploy/<runtime>/`, and both commands run it instead of a second server written in
+  Rust. What differs:
+  - Rebuild after upgrading, and after changing `ruvyxa.config.ts`: only the host, port, runtime,
+    and `outDir` are read at start. An older build is refused with `RUV1015`.
+  - The server is one process instead of a pool. In our tests rendered pages and API routes were as
+    fast as before with about a fifth of the memory, and stored pages were served about four times
+    slower per instance. Run one instance per core when that matters.
+  - With `cache.handler`, a path the store has never held is rendered, as in every other deployment,
+    instead of being read from the build.
+  - `/__ruvyxa/metrics` answers under `ruvyxa start` too, and its log lines use the deployed format.
+  - A build takes longer by the time it takes to compile the server, a few seconds in our examples.
+- **`.env` on self-hosted servers:** the Node, Bun, and Deno servers read `.env.local` and `.env`
+  from the directory they are started in. A variable already in the environment now wins over both
+  files in every command; `ruvyxa dev` and `ruvyxa build` used to let the file win.
+- **`image.onDemand` on self-hosted servers:** the Node, Bun, Deno, Railway, and Render adapters now
+  resize images themselves instead of answering 404.
+
 ### Fixes
 
+- **`template.tsx` and parallel slots in a build:** a page rendered at request time by a deployed
+  build was missing both. `ruvyxa dev` and pre-rendered pages always had them.
+- **Refused readers under load:** the self-hosted servers counted every request against the render
+  limit, so 200 visitors on a cached page could get 160 `503` answers. Only a request that renders
+  or runs an API handler counts now.
+- **Expired ISR pages:** the self-hosted servers made every reader wait for the new render before
+  sending the old page. The old page is now sent at once.
+- **Slow shutdown (Node):** a server that was answering a request when it was told to stop kept
+  waiting for the idle connection afterwards, up to `RUVYXA_SHUTDOWN_GRACE`.
+- **`HOST=localhost`:** the self-hosted servers answered on one of `127.0.0.1` and `::1`, and now on
+  both.
+- **`.env` with a byte-order mark:** the first variable in the file was lost.
 - **Client navigation:** a page whose bundle loaded slowly could paint over the page the visitor had
   moved on to. A route bundle now renders only the document it was served with, and the router
   renders every navigation. A view transition the browser starts late is skipped the same way.

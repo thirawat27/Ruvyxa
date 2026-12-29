@@ -57,7 +57,15 @@ health/readiness endpoint.
 
 ## What a deployed build serves
 
-A build artifact runs the same request pipeline as `ruvyxa start`, not a reduced one:
+Every build writes a server to `<outDir>/deploy/<runtime>/`, whatever the target or adapter, and
+`ruvyxa start` and `ruvyxa preview` run that server. A self-hosted deployment is the same program:
+
+- It is one process on one CPU core. Run one instance per core behind a load balancer when a site is
+  limited by CPU, and set `cache.handler` so the instances share revalidated pages.
+- `ruvyxa start` runs the server for the runtime the project was built with. The Node build also
+  runs on Bun and Deno; to use their own servers, build with `--runtime bun` or `--runtime deno`.
+- On Linux and macOS `ruvyxa start` becomes the server process, so signals reach it directly. On
+  Windows it waits beside it, and the server stops when the command does.
 
 | Feature                                                             | `dev` / `start` | Deployed build    |
 | ------------------------------------------------------------------- | --------------- | ----------------- |

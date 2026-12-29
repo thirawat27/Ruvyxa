@@ -80,7 +80,9 @@ ruvyxa/
 ├── crates/                    # Rust crates
 │   ├── ruvyxa_bundler/        # TS/JSX bundler: compiler, resolver, linker, minifier, source maps
 │   ├── ruvyxa_cli/            # CLI binary (dev, build, check, start, routes, analyze, etc.)
-│   ├── ruvyxa_dev_server/     # Dev + production HTTP server, HMR, render cache, worker pool
+│   ├── ruvyxa_dev_server/     # Dev HTTP server, HMR, render cache, worker pool
+│   ├── ruvyxa_image/          # Image decode, resize, WebP encode
+│   ├── ruvyxa_image_wasm/     # The same codec for the deployed server
 │   ├── ruvyxa_graph/          # Route discovery, validation, rendering strategy detection
 │   ├── ruvyxa_middleware/     # Tower middleware, route rules, and the project worker host
 │   ├── ruvyxa_diagnostics/    # Structured error types (RUV#### codes)

@@ -355,6 +355,18 @@ route. The framework's boundary validation is an additional guard, not a reason 
 shared modules. Pair the committed `.env.example` with `requireEnv([...])` for names that must be
 present at release time.
 
+### Which `.env` file is read, and when
+
+`.env` and `.env.local` in the project root are read by every command, and by a self-hosted build
+from the directory its server is started in. `.env.local` wins over `.env`, and a variable the
+environment already has wins over both, so a value set by the platform is never replaced by a file.
+
+`RUVYXA_PUBLIC_*` values are compiled into the browser bundle by `ruvyxa build`. Every other value
+is read when the server starts, so changing one needs a restart rather than a rebuild.
+
+`ruvyxa.config.ts` is read by `ruvyxa build`. `ruvyxa start` takes only the host, the port, the
+runtime, and `outDir` from it; any other change needs a rebuild.
+
 ### `cache.handler` — which store keeps a revalidated document
 
 An ISR or PPR route renders once and is served from a store until its window expires. Which store is
@@ -366,10 +378,9 @@ For an application running several instances behind one domain, it is not: each 
 separately, and a visitor is served whichever copy the load balancer happened to pick. Only the
 application knows what store they should share, so this is where it says so.
 
-**`ruvyxa start` and `ruvyxa preview` honour it, and `ruvyxa dev` does not.** A deployed build
-compiles the handler into the route registry every adapter's wrapper imports; `start` and `preview`
-load the same module into their render workers instead, so `cache()`, `revalidateTag()`,
-`invalidateCache()`, and stored ISR documents all reach it there too.
+**Every built server honours it, and `ruvyxa dev` does not.** The build compiles the handler into
+the route registry, so `cache()`, `revalidateTag()`, `invalidateCache()`, and stored ISR documents
+all reach it, under `ruvyxa start` and `ruvyxa preview` as in a deployment.
 
 `ruvyxa dev` is excluded deliberately. Every key a shared store holds is namespaced by the build id,
 and a development server has no build — it would either write unprefixed keys into whatever store
@@ -378,14 +389,10 @@ deployment. Reading and writing production cache entries from a working copy is 
 version of this feature, so `dev` says on startup that it is skipping the handler and keeps its
 per-process cache.
 
-One difference from a deployed build is worth knowing. There, the handler replaces the platform's
-document store outright. Here it is consulted _first_ and the build's own `prerender` directory is
-the fallback, because on this host those are two different things: a path your store has never held
-is still answered by the document this build produced, rather than re-rendered once per instance
-against a cold store. A document the store reports as `stale` is served and, on an ISR route,
-refreshed behind the response — the same stale-while-revalidate a deployed build runs — and the
-refreshed document is written back through the handler so every other instance sees it. A bare
-string from `read` counts as stale on both hosts.
+The handler replaces the build's own document store outright: a path your store has never held is
+rendered and written to it. A document the store reports as `stale` is served and, on an ISR route,
+refreshed behind the response, and the refreshed document is written back through the handler so
+every other instance sees it. A bare string from `read` counts as stale.
 
 ```ts
 // ruvyxa.config.ts

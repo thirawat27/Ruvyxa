@@ -18,6 +18,14 @@ work in the repository.
   `hmr_endpoint.rs`, and the development file watcher in `watcher.rs`. Add a new framework endpoint
   to `framework_endpoints.rs` and its route to the table in `lib.rs`, not to `lib.rs` alone; the
   conformance test there checks the two agree.
+- `ruvyxa start` and `ruvyxa preview` do not use that server. `adapter-runner.mjs` writes the
+  standalone server from `packages/@ruvyxa/core/src/standalone-server.ts` in every build, and
+  `crates/ruvyxa_cli/src/start.rs` runs it. `smoke-runtime-adapter.mjs start` asks it the questions
+  the `node` lane asks a deployment.
+- `crates/ruvyxa_image` decodes, resizes, and encodes images for the build, the dev server, and,
+  compiled to WebAssembly by `crates/ruvyxa_image_wasm`, the standalone server. Run
+  `node scripts/build-image-wasm.mjs` after changing either crate: the compiled
+  `packages/ruvyxa/runtime/image-codec.wasm` is committed, and a test fails when it is out of date.
 - `crates/ruvyxa_graph` owns file-system route discovery, validation, rendering strategy detection,
   and route manifests. It depends on `ruvyxa_bundler` for one reason: route validation reuses the
   bundler's source scanner rather than running a second text scan that could disagree.

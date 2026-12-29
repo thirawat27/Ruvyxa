@@ -52,7 +52,15 @@ flowchart LR
 
 ## build ที่ deploy แล้วให้บริการอะไรบ้าง
 
-build artifact รัน request pipeline เดียวกับ `ruvyxa start` ไม่ใช่ชุดที่ถูกลดทอน:
+ทุก build เขียนเซิร์ฟเวอร์ไว้ที่ `<outDir>/deploy/<runtime>/` ไม่ว่าใช้ target หรือ adapter ใด แล้ว
+`ruvyxa start` กับ `ruvyxa preview` รันเซิร์ฟเวอร์ตัวนั้น deployment ที่โฮสต์เองก็คือโปรแกรมเดียวกัน:
+
+- เป็น process เดียวบน CPU หนึ่ง core เว็บที่ติดคอขวดที่ CPU ให้รันหนึ่ง instance ต่อ core หลัง load balancer และตั้ง
+  `cache.handler` เพื่อให้ทุก instance ใช้หน้าที่ revalidate แล้วร่วมกัน
+- `ruvyxa start` รันเซิร์ฟเวอร์ของ runtime ที่ใช้ตอน build ผลลัพธ์ของ Node รันบน Bun และ Deno ได้ด้วย ถ้าต้องการใช้
+  เซิร์ฟเวอร์ของสองตัวนั้นเอง ให้ build ด้วย `--runtime bun` หรือ `--runtime deno`
+- บน Linux และ macOS `ruvyxa start` กลายเป็น process ของเซิร์ฟเวอร์เอง signal จึงไปถึงโดยตรง ส่วนบน Windows
+  คำสั่งรออยู่ข้างๆ และเซิร์ฟเวอร์หยุดเมื่อคำสั่งจบ
 
 | ความสามารถ                                                          | `dev` / `start` | build ที่ deploy แล้ว |
 | ------------------------------------------------------------------- | --------------- | ------------------ |

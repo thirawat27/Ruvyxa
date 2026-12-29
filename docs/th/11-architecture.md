@@ -24,9 +24,10 @@ flowchart TB
 `ruvyxa_cli` เป็นเจ้าของ command, config loading, build output, prerendering, artifact caching,
 adapter selection และ execution ฝั่ง package `ruvyxa_graph` ค้นหาและ validate file-system route และ
 rendering intent `ruvyxa_bundler` compile TypeScript/JSX, resolve/link module, split chunk, minify,
-เขียน source map, จัดการ style, cache แบบ incremental และตรวจ server/client boundary
-`ruvyxa_dev_server` ให้ Axum serving, routing, HMR, worker pool, render cache/pipeline, static asset,
-i18n, image handling และ bridge ไปยัง project worker
+เขียน source map, จัดการ style, cache แบบ incremental และตรวจ server/client boundary `ruvyxa_image`
+ถอดรหัส ย่อ และเข้ารหัสรูปให้ build, dev server และเซิร์ฟเวอร์ที่ deploy (ในรูป WebAssembly) `ruvyxa_dev_server`
+เป็นเซิร์ฟเวอร์ของ `ruvyxa dev` ให้ Axum serving, routing, HMR, worker pool, render cache/pipeline,
+static asset, i18n, image handling และ bridge ไปยัง project worker
 
 `ruvyxa_middleware` เป็นเจ้าของ built-in middleware configuration/stack, route-rule evaluator ที่ใช้ร่วมกัน
 และ project worker host `ruvyxa_diagnostics` เก็บ diagnostic reporting ที่ใช้ร่วมกัน ส่วน `ruvyxa_tui`

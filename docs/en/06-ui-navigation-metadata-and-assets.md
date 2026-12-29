@@ -119,11 +119,10 @@ prebuilt variants that an author-provided `srcSet` can reference. `image.onDeman
 responsive URLs through same-origin runtime transformations at `/__ruvyxa/image` and has a default
 maximum width of 3840 when configured as an object.
 
-> **Which deployments serve `image.onDemand` depends on the adapter.** The transform runs through
-> the native image pipeline, which `ruvyxa dev` and `ruvyxa start` have and no build output carries.
-> An adapter can supply its own instead: the Vercel and Cloudflare adapters forward the request to
-> their platform optimizer, so `/__ruvyxa/image` answers there. Every other adapter answers 404. The
-> per-adapter answer is the last column of the matrix in
+> **Which deployments serve `image.onDemand` depends on the adapter.** `ruvyxa dev`, `ruvyxa start`,
+> and the Node, Bun, Deno, Railway, and Render adapters resize the image themselves, and the Vercel
+> and Cloudflare adapters forward the request to their platform optimizer. On every other adapter
+> `/__ruvyxa/image` answers 404. The per-adapter answer is the last column of the matrix in
 > [Platform adapter guide](20-platform-adapter-guide.md). The failure is quiet by construction: a
 > browser that cannot fetch a `srcSet` candidate falls back to `src`, so the page renders and the
 > only cost is a phone downloading a full-size image. `ruvyxa build` warns when the option is on and

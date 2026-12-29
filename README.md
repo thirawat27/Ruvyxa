@@ -80,7 +80,7 @@ the point. What is different is what runs them, and what that makes possible.
   policy, endpoints, stored documents — so a project moves between Node, Bun, Deno, a static host,
   an edge worker, and a serverless function without a preferred vendor and without a behaviour that
   exists on one host only.
-- **Two hosts, one contract.** `ruvyxa dev` and `ruvyxa start` run on the Rust host; every deployed
+- **Two hosts, one contract.** `ruvyxa dev` runs on the Rust host; `ruvyxa start` and every deployed
   build runs on `createHandler`. A rule that applied on one and not the other is the shape of defect
   this project has fixed most often, so those rules are now fixtures both hosts replay in their own
   tests — not a comment saying the two agree.
@@ -503,10 +503,12 @@ cargo run -p ruvyxa_cli -- check --root examples/demo
 
 ```text
 ruvyxa/
-├── crates/            # Rust workspace (8 crates)
+├── crates/            # Rust workspace (10 crates)
 │   ├── ruvyxa_cli/        # commands, config loading, build orchestration
 │   ├── ruvyxa_bundler/    # TS/JSX compile, resolve, link, minify, source maps
 │   ├── ruvyxa_dev_server/ # axum server, HMR, worker pool, router, caches
+│   ├── ruvyxa_image/      # image decode, resize, WebP encode
+│   ├── ruvyxa_image_wasm/ # the same codec for the deployed server
 │   ├── ruvyxa_graph/      # route discovery, validation, render strategies
 │   ├── ruvyxa_middleware/ # Tower layers, route rules, worker host
 │   ├── ruvyxa_diagnostics/# RUV#### structured errors
@@ -792,6 +794,8 @@ clean. Timings are one machine's, not a specification; re-run them rather than q
 │                     │ orchestration, production output        │
 │ ruvyxa_dev_server   │ axum server, websocket HMR, worker      │
 │                     │ pool, radix router, render cache        │
+│ ruvyxa_image        │ image decode, resize, WebP encode; also │
+│                     │ compiled to WebAssembly for deployments │
 │ ruvyxa_middleware   │ Tower layers, route rules, worker host  │
 │ ruvyxa_graph        │ route discovery, import graph, render   │
 │                     │ strategy detection, validation          │
