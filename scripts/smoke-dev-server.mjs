@@ -376,7 +376,9 @@ async function checkHotUpdates() {
   // A second edit must carry a higher sequence: the stale policy this contract
   // names is "reject anything at or below the last applied", so a sequence that
   // stops advancing makes every later update look stale and silently stops HMR.
-  edit('app/page.tsx', (text) => text.replace('// hmr-smoke\n', '// hmr-smoke-again\n'))
+  edit('app/page.tsx', (text) =>
+    text.replace('>This page was', '>Edited while running. This page was'),
+  )
   const second = await socket.next(
     (message) =>
       message.protocol === contract.protocol &&
@@ -386,6 +388,12 @@ async function checkHotUpdates() {
   )
   checkShape(second, 'the second update')
   ok(`the sequence advances (${first.sequence} → ${second.sequence})`)
+
+  // The words, not only the status: a runtime that answers an import with the
+  // module it loaded first serves the old page with a 200.
+  const edited = await text('/')
+  if (!edited.body.includes('Edited while running.')) fail('GET / still answers the old page')
+  ok('the page shows the edit')
 
   // A client component is a different lane through the tracker: it reaches the
   // browser bundle rather than the server render.
