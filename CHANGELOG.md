@@ -93,14 +93,14 @@ mode stays off, in development too, and one warning is logged.
 
 ### Dependencies
 
-- **Rust:** oxc 0.161 (lockstep with `oxc-transform` 0.161), tokio 1.54, notify 9, walkdir 3,
+- **Rust:** oxc 0.164 (lockstep with `oxc-transform` 0.164), tokio 1.55, notify 9, walkdir 3,
   parking_lot 0.13, serde-saphyr 3, brotli 9, fancy-regex 0.21, windows-sys 0.101, and patch
   releases across the workspace. The toolchain stays on Rust 1.100. walkdir 3 walks directories
   relative to open parent descriptors, which closes the rename and symlink-swap races walkdir 2 had
   during route discovery and asset scans.
-- **JavaScript:** pnpm 12.26, `@babel/core` 8.1.5, `@types/react` 19.3.3 (templates included),
-  postcss 8.5.34, oxlint 1.96, knip 6.53, prettier 3.10.2. `@types/node` stays on the 24 line to
-  match the `>=24.19.0` engine floor.
+- **JavaScript:** pnpm 12.26, `@babel/core` 8.1.9, `@types/react` 19.3.3 (templates included),
+  postcss 8.5.35, oxlint 1.99, knip 6.59, prettier 3.10.3, TypeScript 7.1. `@types/node` stays on
+  the 24 line to match the `>=24.19.0` engine floor.
 
 ### Fixes
 
