@@ -61,6 +61,9 @@
 
 ### Fixes
 
+- **`request.signal`:** it never aborted on the Node server, so an API route or a stream kept
+  working for a visitor who had left. It now aborts on every self-hosted server when the client
+  disconnects and when the render deadline passes.
 - **`template.tsx` and parallel slots in a build:** a page rendered at request time by a deployed
   build was missing both. `ruvyxa dev` and pre-rendered pages always had them.
 - **Refused readers under load:** the self-hosted servers counted every request against the render
