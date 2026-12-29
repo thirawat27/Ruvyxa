@@ -3,6 +3,7 @@ import {
   DEFAULT_IMAGE_MAX_WIDTH,
   clientBuildOutput,
   headersFileContents,
+  nonPublishableStrategies,
   projectRelativeOutDir,
   runtimeBuildPolicy,
   validateBuildContext,
@@ -334,7 +335,15 @@ export function cloudflare(options: CloudflareAdapterOptions = {}): Adapter {
           // an API-only or all-SSR app has no prerendered pages; the Worker
           // still serves every route, so the missing prerender directory must
           // not fail the build.
-          { kind: 'static-site', path: 'deploy/cloudflare/assets', optional: true },
+          //
+          // Assets answer before the Worker runs, so a page the Worker has to
+          // revalidate must not be among them.
+          {
+            kind: 'static-site',
+            path: 'deploy/cloudflare/assets',
+            optional: true,
+            excludeStrategies: nonPublishableStrategies(),
+          },
           // Worker function bundle (SSR/API handler)
           {
             kind: 'function',

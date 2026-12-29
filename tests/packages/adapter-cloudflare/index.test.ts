@@ -39,6 +39,12 @@ describe('cloudflare', () => {
         .every((artifact) => artifact.optional === true),
     )
 
+    // Workers assets answer a matching file before the Worker runs, so a
+    // published ISR or PPR page would be served as built forever.
+    const site = output.artifacts?.find((artifact) => artifact.kind === 'static-site')
+    assert.ok(site && 'excludeStrategies' in site)
+    assert.deepEqual([...(site.excludeStrategies ?? [])].sort(), ['isr', 'ppr', 'ssr'])
+
     // Verify wrangler.jsonc has main and compatibility_date
     const wranglerArtifact = output.artifacts?.find(
       (artifact) => artifact.path === 'deploy/cloudflare/wrangler.jsonc',

@@ -38,6 +38,8 @@ mode stays off, in development too, and one warning is logged.
 - **Encoded paths past `proxy.handler`:** on the standalone servers,
   `/__ruvyxa/..%2Fadmin%2Findex.html` returned a published page the proxy would have refused.
   Separators and `..` that appear only after decoding are now rejected.
+- **ISR on Cloudflare:** ISR and PPR pages were uploaded as static assets, which answer before the
+  Worker, so they never revalidated. The Worker now serves them.
 - **Worker timeouts:** a request that timed out kept running, and a render that never settled held
   its single-flight key for the life of the worker. Timeouts now abort the work, release the key,
   and give React's streaming render an abort deadline.
