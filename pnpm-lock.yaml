@@ -449,12 +449,6 @@ importers:
         specifier: 24.19.4
         version: 24.19.4
 
-  packages/@ruvyxa/auth:
-    devDependencies:
-      '@types/node':
-        specifier: 24.19.4
-        version: 24.19.4
-
   packages/@ruvyxa/cli-darwin-arm64: {}
 
   packages/@ruvyxa/cli-linux-arm64: {}

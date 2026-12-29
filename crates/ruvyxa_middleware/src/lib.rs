@@ -66,9 +66,8 @@
 //! instantaneous one. The action limiter is the one that does not have that
 //! edge, because actions are the path where a burst is worth paying for.
 //!
-//! `@ruvyxa/auth` is outside this table on purpose: its store is supplied by
-//! the application, because a login attempt must be counted across every
-//! process serving the deployment, not per instance.
+//! None of these counts login attempts: that has to be shared by every process
+//! serving the deployment, so it belongs to the application's own store.
 //!
 //! ## Diagnostic Codes
 //!

@@ -309,8 +309,8 @@ classification stays inside the sixteen colours every terminal renders identical
 palette loses the decoration and never a distinction.
 
 Internal variables beginning or ending in double underscores are runtime transport details, not
-application configuration. Never set them manually. Values such as `RUVYXA_AUTH_SECRET` occur in the
-auth scaffolder; use a private environment source and never expose one with the public prefix.
+application configuration. Never set them manually. For a value such as `SESSION_SECRET`, use a
+private environment source and never expose one with the public prefix.
 
 `RUVYXA_WORKER_MAX_QUEUE` defaults to four times `RUVYXA_WORKER_MAX_CONCURRENCY`. It bounds waiting
 render work and returns `RUV1705` when full; use load-test evidence before increasing it because a
@@ -338,7 +338,7 @@ interface ImportMeta {
 RUVYXA_PUBLIC_APP_NAME=Example
 RUVYXA_PUBLIC_API_URL=https://api.example.test
 DATABASE_URL=replace-me-at-deploy
-RUVYXA_AUTH_SECRET=replace-me-at-deploy
+SESSION_SECRET=replace-me-at-deploy
 ```
 
 ```tsx

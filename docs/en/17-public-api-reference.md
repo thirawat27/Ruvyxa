@@ -109,11 +109,10 @@ resolve routes outside the React tree, such as a custom server or adapter.
 
 ## Other public packages
 
-| Package             | Exported integration                                                                                                                           |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@ruvyxa/auth`      | `createAuth` (with `handlers` for `route.ts`), providers, stores, the client entry point, auth types/errors, and `forwardedClientIp(request)`. |
-| `@ruvyxa/realtime`  | `RealtimeConfig`/`CollabConfig` types; `client` exposes `createRealtimeClient`, `collab` and `react` the room clients.                         |
-| `@ruvyxa/adapter-*` | Typed build adapter packages.                                                                                                                  |
+| Package             | Exported integration                                                                                                   |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `@ruvyxa/realtime`  | `RealtimeConfig`/`CollabConfig` types; `client` exposes `createRealtimeClient`, `collab` and `react` the room clients. |
+| `@ruvyxa/adapter-*` | Typed build adapter packages.                                                                                          |
 
 For option details and defaults, use [Configuration](07-configuration.md) and the exported
 TypeScript declarations in the installed package. Public API names shown here are source-verified;

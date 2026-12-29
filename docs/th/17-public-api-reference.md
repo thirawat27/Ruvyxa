@@ -104,11 +104,10 @@ React tree เช่น custom server หรือ adapter
 
 ## Public package อื่น
 
-| Package             | Integration ที่ export                                                                                                                |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `@ruvyxa/auth`      | `createAuth` (มี `handlers` สำหรับ `route.ts`), provider, store, client entry point, auth type/error และ `forwardedClientIp(request)` |
-| `@ruvyxa/realtime`  | type `RealtimeConfig`/`CollabConfig`; `client` export `createRealtimeClient`, `collab` และ `react` คือ room client                   |
-| `@ruvyxa/adapter-*` | typed build adapter package                                                                                                         |
+| Package             | Integration ที่ export                                                                                              |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `@ruvyxa/realtime`  | type `RealtimeConfig`/`CollabConfig`; `client` export `createRealtimeClient`, `collab` และ `react` คือ room client |
+| `@ruvyxa/adapter-*` | typed build adapter package                                                                                       |
 
 สำหรับ option/default detail ให้ดู [Configuration](07-configuration.md) และ exported TypeScript
 declaration ใน package ที่ติดตั้ง ชื่อ public API ที่แสดงถูกยืนยันจาก source; runtime name ที่ขึ้นต้น `RUVYXA_` และมี

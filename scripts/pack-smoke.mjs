@@ -156,14 +156,14 @@ async function main() {
     assert(!serialized.includes('workspace:'), `${file} contains workspace protocol`)
     assert(!listing.includes('.test.'), `${file} includes test files`)
 
-    if (['@ruvyxa/auth', '@ruvyxa/realtime'].includes(packageJson.name)) {
+    if (packageJson.name === '@ruvyxa/realtime') {
       assert(listing.includes('package/dist/index.js'), `${packageJson.name} missing dist/index.js`)
       assert(
         listing.includes('package/dist/index.d.ts'),
         `${packageJson.name} missing declarations`,
       )
     }
-    if (['@ruvyxa/auth', '@ruvyxa/realtime'].includes(packageJson.name)) {
+    if (packageJson.name === '@ruvyxa/realtime') {
       assert(
         listing.includes('package/dist/client.js'),
         `${packageJson.name} missing client entrypoint`,
@@ -242,7 +242,6 @@ async function main() {
   const ruvyxaTgz = packedTarball('ruvyxa')
   const createRuvyxaTgz = packedTarball('create-ruvyxa')
   const reactTgz = packedTarball('@ruvyxa/react')
-  const authTgz = packedTarball('@ruvyxa/auth')
   const realtimeTgz = packedTarball('@ruvyxa/realtime')
   const currentPlatformTgz = packedTarball(currentPlatformPackage)
 
@@ -280,7 +279,6 @@ async function main() {
     const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8'))
     packageJson.dependencies.ruvyxa = scaffoldTarball(ruvyxaTgz)
     packageJson.dependencies['@ruvyxa/react'] = scaffoldTarball(reactTgz)
-    packageJson.dependencies['@ruvyxa/auth'] = scaffoldTarball(authTgz)
     packageJson.dependencies['@ruvyxa/realtime'] = scaffoldTarball(realtimeTgz)
     writeFileSync(packageJsonPath, JSON.stringify(packageJson, null, 2) + '\n')
     writeFileSync(`${appDir}/app/type-check.module.scss`, '.typeCheck {}\n')
@@ -290,7 +288,6 @@ async function main() {
         "import 'ruvyxa'",
         "import 'ruvyxa/config'",
         "import 'ruvyxa/server'",
-        "import type { AuthSession } from '@ruvyxa/auth/client'",
         "import type { RealtimeConfig } from '@ruvyxa/realtime'",
         "import { createRealtimeClient } from '@ruvyxa/realtime/client'",
         "import type { AnswerProps, SeoProps } from '@ruvyxa/react'",
@@ -298,13 +295,11 @@ async function main() {
         'const moduleClass: string = styles.typeCheck',
         "const realtimeConfig: RealtimeConfig = { path: '/__ruvyxa/realtime' }",
         'const realtimeClient = createRealtimeClient()',
-        'const authSession: AuthSession | null = null',
         "const answerProps: AnswerProps = { question: 'Is it typed?', answer: 'Yes.' }",
         "const seoProps: SeoProps = { title: 'Guide', article: { authors: [{ name: 'Ada' }] } }",
         'void moduleClass',
         'void realtimeConfig',
         'void realtimeClient',
-        'void authSession',
         'void answerProps',
         'void seoProps',
         '',

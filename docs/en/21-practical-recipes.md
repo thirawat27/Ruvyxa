@@ -205,7 +205,7 @@ This verifies the action itself; it does not replace an HTTP integration test.
 ```ts
 // instrumentation.ts
 export function register() {
-  for (const name of ['DATABASE_URL', 'RUVYXA_AUTH_SECRET']) {
+  for (const name of ['DATABASE_URL', 'SESSION_SECRET']) {
     if (!process.env[name]?.trim()) throw new Error(`${name} is required`)
   }
 }

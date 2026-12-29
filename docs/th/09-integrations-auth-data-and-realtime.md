@@ -6,61 +6,17 @@
 
 ## Authentication
 
-`@ruvyxa/auth` export `createAuth`, provider helper `google` และ `github`, memory store สำหรับ
-development เท่านั้น, Redis store `redisAuthStore` และ `redisRateLimitStore` พร้อม client adapter
-`nodeRedisCommandPort` และ `ioredisCommandPort`, type และ `AuthError` package export
-`@ruvyxa/auth/client` แยกกัน provider contract ที่รองรับมี credentials, OAuth, magic link และ WebAuthn
-memory store เป็น process-local และ production build จะปฏิเสธ; Redis store คือ durable shared
-implementation
+Ruvyxa ไม่มีแพ็กเกจ authentication ของตัวเอง ให้ใช้ไลบรารีที่มีคนดูแลหรือ identity provider ของคุณ ผ่านส่วนที่
+framework มีให้:
 
-```ts
-import { createAuth, memoryAuthStore, memoryRateLimitStore } from '@ruvyxa/auth'
+- `app/api/auth/[...path]/route.ts` สำหรับ HTTP endpoint ของไลบรารี โดย route handler รับ `Request`
+  มาตรฐานและคืน `Response`
+- `cookies()` ใน server component, loader หรือ action เพื่ออ่าน session
+- `proxy.handler` เพื่อปฏิเสธคำขอก่อน render หน้า และให้ตรวจ session ซ้ำตรงจุดที่อ่านข้อมูล เพราะ proxy ป้องกันพาธ
+  ไม่ได้ป้องกันข้อมูล
 
-const auth = createAuth({
-  secret: process.env.RUVYXA_AUTH_SECRET!,
-  origin: 'https://example.test',
-  store: memoryAuthStore({ development: true }),
-  rateLimitStore: memoryRateLimitStore({ development: true }),
-  providers: {},
-})
-```
-
-`AuthOptions` contract ที่แน่นอนถูก export โดย package อย่าใช้ placeholder ในตัวอย่างนี้เป็น secret จริง mount
-endpoint ด้วย route handler ไฟล์เดียวใต้ `basePath` แล้วใช้ browser entry point แยกเฉพาะใน client code:
-
-```ts
-// app/__ruvyxa/auth/[...path]/route.ts
-import { auth } from '../../../_server/auth.js'
-export const { GET, POST } = auth.handlers
-
-// a client module
-import { createAuthClient } from '@ruvyxa/auth/client'
-const authClient = createAuthClient()
-```
-
-auth path ปริยายคือ `/__ruvyxa/auth` client มี `login`, `logout`, `session` และ `oauth`; `createAuth` มี
-`handle`, `login`, `getSession` และ `logout` สำหรับ server-side integration memory store ต้องการ
-`{ development: true }` และ `createAuth()` ปฏิเสธมันเมื่อ `NODE_ENV` เป็น `production` ด้วย `RUV3105` ให้ส่ง
-`redisAuthStore(port)` และ `redisRateLimitStore(port)` แทน โดย `port` คือ
-`nodeRedisCommandPort(client)` สำหรับ node-redis หรือ `ioredisCommandPort(client)` สำหรับ ioredis:
-`take` และ `consume` แต่ละตัวรันเป็น Lua script เดียว สอง instance หลัง load balancer จึงรับ magic link
-เดียวกันซ้ำหรือผ่าน rate-limit slot เดียวกันพร้อมกันไม่ได้ `AuthStore` และ `AuthRateLimitStore` อื่นที่ `take` และ
-`consume` เป็น atomic ก็ใช้ contract เดียวกันได้
-
-```ts
-import { createClient } from 'redis'
-import { createAuth, nodeRedisCommandPort, redisAuthStore, redisRateLimitStore } from '@ruvyxa/auth'
-
-const redis = nodeRedisCommandPort(await createClient({ url: process.env.REDIS_URL }).connect())
-
-export const auth = createAuth({
-  secret: process.env.AUTH_SECRET!,
-  origin: 'https://app.example.com',
-  store: redisAuthStore(redis),
-  rateLimitStore: redisRateLimitStore(redis),
-  providers: {},
-})
-```
+เก็บ secret ไว้ใน environment variable ที่ไม่เปิดเผย และตรวจใน `register()`
+ดู[ตัวอย่างที่ 8](21-practical-recipes.md)
 
 ## Database
 

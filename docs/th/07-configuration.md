@@ -295,8 +295,8 @@ section, หางที่ลากตามมาสคอตใน progress, 
 render เหมือนกัน ดังนั้นเทอร์มินัลที่มีสีน้อยกว่าจึงเสียแค่การตกแต่ง ไม่เคยเสียความแตกต่าง
 
 variable ภายในที่ขึ้นต้นหรือลงท้ายด้วย double underscore เป็น runtime transport detail ไม่ใช่ application
-configuration ห้ามตั้งเอง ค่าเช่น `RUVYXA_AUTH_SECRET` ปรากฏใน auth scaffolder; ให้ใช้ private environment
-source และอย่าเปิดเผยด้วย public prefix
+configuration ห้ามตั้งเอง ค่าเช่น `SESSION_SECRET` ให้ใช้ private environment source และอย่าเปิดเผยด้วย public
+prefix
 
 `RUVYXA_WORKER_MAX_QUEUE` มีค่าเริ่มต้นสี่เท่าของ `RUVYXA_WORKER_MAX_CONCURRENCY` มันจำกัด render work ที่รออยู่
 และคืน `RUV1705` เมื่อเต็ม ให้ใช้หลักฐานจาก load test ก่อนเพิ่มค่า เพราะ queue ที่ใหญ่ขึ้นเก็บ request data
@@ -324,7 +324,7 @@ interface ImportMeta {
 RUVYXA_PUBLIC_APP_NAME=Example
 RUVYXA_PUBLIC_API_URL=https://api.example.test
 DATABASE_URL=replace-me-at-deploy
-RUVYXA_AUTH_SECRET=replace-me-at-deploy
+SESSION_SECRET=replace-me-at-deploy
 ```
 
 ```tsx

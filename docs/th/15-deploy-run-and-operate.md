@@ -59,7 +59,6 @@ build artifact รัน request pipeline เดียวกับ `ruvyxa start
 | page route และ API route                                            | ได้              | ได้                 |
 | server action (`POST /__ruvyxa/action`)                             | ได้              | ได้                 |
 | `headers()`, `redirects()`, `rewrites()`, `proxy.handler`           | ได้              | ได้                 |
-| `@ruvyxa/auth` (mount ผ่าน `route.ts`)                               | ได้              | ได้                 |
 | on-demand image (`/__ruvyxa/image`)                                 | ได้              | ขึ้นกับ adapter       |
 | native realtime และ presence                                        | ได้              | ไม่ได้               |
 | `security.apiLimit`, `security.headers`, `security.trustedProxyIps` | ได้              | ได้                 |

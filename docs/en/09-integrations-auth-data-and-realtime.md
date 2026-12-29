@@ -7,63 +7,17 @@
 
 ## Authentication
 
-`@ruvyxa/auth` exports `createAuth`, provider helpers `google` and `github`, the development-only
-memory stores, the Redis stores `redisAuthStore` and `redisRateLimitStore` with their
-`nodeRedisCommandPort` and `ioredisCommandPort` client adapters, types, and `AuthError`. Its package
-exports `@ruvyxa/auth/client` separately. Supported provider contracts include credentials, OAuth,
-magic link, and WebAuthn. The memory stores are process-local and refused by production builds; the
-Redis stores are the durable, shared implementation.
+Ruvyxa ships no authentication package. Use a maintained library, or your identity provider, through
+the pieces the framework does have:
 
-```ts
-import { createAuth, memoryAuthStore, memoryRateLimitStore } from '@ruvyxa/auth'
+- `app/api/auth/[...path]/route.ts` for its HTTP endpoints; a route handler receives a standard
+  `Request` and returns a `Response`.
+- `cookies()` in a server component, loader, or action to read the session.
+- `proxy.handler` to refuse a request before a page renders. Check the session again where the data
+  is read: the proxy protects a path, not a query.
 
-const auth = createAuth({
-  secret: process.env.RUVYXA_AUTH_SECRET!,
-  origin: 'https://example.test',
-  store: memoryAuthStore({ development: true }),
-  rateLimitStore: memoryRateLimitStore({ development: true }),
-  providers: {},
-})
-```
-
-The exact `AuthOptions` contract is exported by the package; do not pass this example's placeholder
-as a real secret. Mount the endpoints with one route handler file under `basePath`, then use the
-separate browser entry point only in client code:
-
-```ts
-// app/__ruvyxa/auth/[...path]/route.ts
-import { auth } from '../../../_server/auth.js'
-export const { GET, POST } = auth.handlers
-
-// a client module
-import { createAuthClient } from '@ruvyxa/auth/client'
-const authClient = createAuthClient()
-```
-
-The default auth path is `/__ruvyxa/auth`. The client exposes `login`, `logout`, `session`, and
-`oauth`; `createAuth` also exposes `handle`, `login`, `getSession`, and `logout` for server-side
-integration. The memory stores require `{ development: true }`, and `createAuth()` refuses them when
-`NODE_ENV` is `production` with `RUV3105`. Pass `redisAuthStore(port)` and
-`redisRateLimitStore(port)` instead, where `port` is `nodeRedisCommandPort(client)` for node-redis
-or `ioredisCommandPort(client)` for ioredis: `take` and `consume` each run as one Lua script, so two
-instances behind a load balancer cannot both accept one magic link or both pass one rate-limit slot.
-Any other `AuthStore` and `AuthRateLimitStore` whose `take` and `consume` are atomic satisfies the
-same contracts.
-
-```ts
-import { createClient } from 'redis'
-import { createAuth, nodeRedisCommandPort, redisAuthStore, redisRateLimitStore } from '@ruvyxa/auth'
-
-const redis = nodeRedisCommandPort(await createClient({ url: process.env.REDIS_URL }).connect())
-
-export const auth = createAuth({
-  secret: process.env.AUTH_SECRET!,
-  origin: 'https://app.example.com',
-  store: redisAuthStore(redis),
-  rateLimitStore: redisRateLimitStore(redis),
-  providers: {},
-})
-```
+Keep its secret in a private environment variable and check it in `register()`; see
+[recipe 8](21-practical-recipes.md#8-add-release-controls-that-fail-early).
 
 ## Database
 

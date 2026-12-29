@@ -4,6 +4,8 @@
 
 ### Removed
 
+- **`@ruvyxa/auth`:** use an authentication library through a `route.ts`, `cookies()`, and
+  `proxy.handler`. Importing the 1.x server entry from client code is still refused.
 - **`ruvyxa adds auth`:** the scaffold imported `@ruvyxa/auth`. `form`, `data-table`, and `axum`
   stay.
 - **`@ruvyxa/database`:** call your ORM or driver from a server module. `requireDatabaseEnv()`

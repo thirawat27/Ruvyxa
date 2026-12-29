@@ -64,7 +64,6 @@ A build artifact runs the same request pipeline as `ruvyxa start`, not a reduced
 | Page routes and API routes                                          | yes             | yes               |
 | Server actions (`POST /__ruvyxa/action`)                            | yes             | yes               |
 | `headers()`, `redirects()`, `rewrites()`, `proxy.handler`           | yes             | yes               |
-| `@ruvyxa/auth` (mounted through `route.ts`)                         | yes             | yes               |
 | On-demand images (`/__ruvyxa/image`)                                | yes             | adapter-dependent |
 | Native realtime and presence                                        | yes             | no                |
 | `security.apiLimit`, `security.headers`, `security.trustedProxyIps` | yes             | yes               |

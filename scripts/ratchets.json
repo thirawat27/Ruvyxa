@@ -33,7 +33,6 @@
       "crates/ruvyxa_diagnostics/src/lib.rs": 1249,
       "crates/ruvyxa_middleware/src/builtin.rs": 1787,
       "crates/ruvyxa_middleware/src/route_rules.rs": 1106,
-      "packages/@ruvyxa/auth/src/index.ts": 1142,
       "packages/@ruvyxa/core/src/server.ts": 1730,
       "packages/@ruvyxa/core/src/standalone-server.ts": 2038,
       "packages/@ruvyxa/react/src/router.ts": 1343,

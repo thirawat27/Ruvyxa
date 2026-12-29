@@ -36,7 +36,7 @@
 | [UI, Navigation & Assets](docs/en/06-ui-navigation-metadata-and-assets.md) | Components, metadata, images, fonts              |
 | [Configuration](docs/en/07-configuration.md)                               | `ruvyxa.config.ts` and environment variables     |
 | [Request pipeline](docs/en/08-request-pipeline.md)                         | Headers, redirects, rewrites, proxy, route files |
-| [Integrations](docs/en/09-integrations-auth-data-and-realtime.md)          | `@ruvyxa/auth`, `realtime`                       |
+| [Integrations](docs/en/09-integrations-auth-data-and-realtime.md)          | Database, sessions, realtime, adapters           |
 | [CLI](docs/en/10-cli.md)                                                   | Scripts, scaffolding, and the build loop         |
 | [Architecture](docs/en/11-architecture.md)                                 | Graph, bundler, dev server, diagnostics          |
 | [Development & Testing](docs/en/12-development-testing.md)                 | Develop, test, and package the framework         |
@@ -264,9 +264,8 @@ project is in your world at all. The rest of this section is the feature catalog
 - **File conventions** — `instrumentation.ts` for startup work, `route.ts` for any generated file
   (`security.txt`, feeds, OpenAPI), `content: true` for the content engine's artifacts. See the
   [Request pipeline](docs/en/08-request-pipeline.md).
-- **Official state packages** — `@ruvyxa/auth` provides secure provider-driven sessions, and
-  `@ruvyxa/realtime` connects opted-in server actions to the native self-hosted WebSocket transport
-  with explicit deployment guards.
+- **Realtime** — `@ruvyxa/realtime` connects opted-in server actions to the native self-hosted
+  WebSocket transport with explicit deployment guards.
 
 ### CLI & diagnostics
 
@@ -845,7 +844,6 @@ as a deployment entrypoint.
 | [`create-ruvyxa`](packages/create-ruvyxa)                           | Minimal app scaffolder (4 starters)                                        |
 | [`@ruvyxa/core`](packages/@ruvyxa/core)                             | Typed config, server APIs, cache helpers, responses, and adapter contracts |
 | [`@ruvyxa/react`](packages/@ruvyxa/react)                           | React components, hooks, SEO, error boundary, hydration                    |
-| [`@ruvyxa/auth`](packages/@ruvyxa/auth)                             | Provider-driven authentication (credentials, GitHub, Google, magic link)   |
 | [`@ruvyxa/realtime`](packages/@ruvyxa/realtime)                     | WebSocket transport for opted-in server actions                            |
 | [`@ruvyxa/adapter-node`](packages/@ruvyxa/adapter-node)             | Node deployment adapter                                                    |
 | [`@ruvyxa/adapter-vercel`](packages/@ruvyxa/adapter-vercel)         | Vercel serverless adapter                                                  |
