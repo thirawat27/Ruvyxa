@@ -3532,7 +3532,6 @@ async function compileStyleModuleSource(source, file, root) {
 }
 
 function scopeCssModule(css, file, root) {
-  let output = ''
   const classes = new Map()
   const scopedNames = new Map()
   const chars = [...css]
@@ -3579,15 +3578,12 @@ function scopeCssModule(css, file, root) {
     const next = chars[index + 1]
 
     if (char === '/' && next === '*') {
-      const end = commentEnd(chars, index)
-      output += chars.slice(index, end).join('')
-      index = end
+      index = commentEnd(chars, index)
       continue
     }
     if (char === '"' || char === "'") {
       const end = stringEnd(chars, index)
       const literal = chars.slice(index, end).join('')
-      output += literal
       prelude += literal
       index = end
       continue
@@ -3598,7 +3594,6 @@ function scopeCssModule(css, file, root) {
     if (selectorContext && chars.slice(index, index + 8).join('') === ':global(') {
       const global = globalSelectorContents(chars, index + 8)
       if (global) {
-        output += global.content
         prelude += global.content
         index = global.end
         continue
@@ -3609,7 +3604,6 @@ function scopeCssModule(css, file, root) {
       while (end < chars.length && /[A-Za-z0-9_-]/.test(chars[end])) end += 1
       const local = chars.slice(index + 1, end).join('')
       const scoped = scopeLocal(local)
-      output += `.${scoped}`
       prelude += `.${scoped}`
       if (!preludeLocals.includes(local)) preludeLocals.push(local)
       index = end
@@ -3627,7 +3621,6 @@ function scopeCssModule(css, file, root) {
       }
     }
 
-    output += char
     if (char === '{') {
       const container = isContainerAtRule(prelude)
       blockAllowsRules.push(container)
