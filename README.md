@@ -75,15 +75,14 @@ the point. What is different is what runs them, and what that makes possible.
   API as on the pages. It covers the static target — SSG and CSR routes; a route that renders on the
   server stays with `ruvyxa start` or a deploy adapter. See
   [one binary for the site and the API](docs/en/10-cli.md#axum-one-binary-for-the-site-and-the-api).
-- **The deploy target is not hidden.** Eleven adapters emit each platform's native artifact, and the
-  deployed build is held to the same conformance fixtures as the native host — headers, cache
-  policy, endpoints, stored documents — so a project moves between Node, Bun, Deno, a static host,
-  an edge worker, and a serverless function without a preferred vendor and without a behaviour that
-  exists on one host only.
-- **Two hosts, one contract.** `ruvyxa dev` runs on the Rust host; `ruvyxa start` and every deployed
-  build runs on `createHandler`. A rule that applied on one and not the other is the shape of defect
-  this project has fixed most often, so those rules are now fixtures both hosts replay in their own
-  tests — not a comment saying the two agree.
+- **The deploy target is not hidden.** Eleven adapters emit each platform's native artifact —
+  [seven are experimental in 2.0](docs/en/15-deploy-run-and-operate.md#adapter-status) — and one set
+  of conformance fixtures — headers, cache policy, endpoints, stored documents — holds all of them,
+  so a project moves between Node, Bun, Deno, a static host, an edge worker, and a serverless
+  function without a preferred vendor.
+- **Development runs the production server.** `ruvyxa dev` compiles, watches, and hot-reloads in
+  Rust, and answers pages, API routes, and actions with the same server program `ruvyxa start` and a
+  self-hosted deployment run. CI asks both the same questions and compares the answers.
 
 If you write React and deploy to a JavaScript platform, the first and third are what you get. If you
 write Rust and want a React front end without a second deployment, the second is the reason this
@@ -840,16 +839,16 @@ as a deployment entrypoint.
 | [`@ruvyxa/core`](packages/@ruvyxa/core)                             | Typed config, server APIs, cache helpers, responses, and adapter contracts |
 | [`@ruvyxa/react`](packages/@ruvyxa/react)                           | React components, hooks, SEO, error boundary, hydration                    |
 | [`@ruvyxa/adapter-node`](packages/@ruvyxa/adapter-node)             | Node deployment adapter                                                    |
-| [`@ruvyxa/adapter-vercel`](packages/@ruvyxa/adapter-vercel)         | Vercel serverless adapter                                                  |
-| [`@ruvyxa/adapter-cloudflare`](packages/@ruvyxa/adapter-cloudflare) | Cloudflare edge adapter                                                    |
-| [`@ruvyxa/adapter-netlify`](packages/@ruvyxa/adapter-netlify)       | Netlify functions adapter                                                  |
+| [`@ruvyxa/adapter-vercel`](packages/@ruvyxa/adapter-vercel)         | Vercel serverless adapter (experimental)                                   |
+| [`@ruvyxa/adapter-cloudflare`](packages/@ruvyxa/adapter-cloudflare) | Cloudflare edge adapter (experimental)                                     |
+| [`@ruvyxa/adapter-netlify`](packages/@ruvyxa/adapter-netlify)       | Netlify functions adapter (experimental)                                   |
 | [`@ruvyxa/adapter-bun`](packages/@ruvyxa/adapter-bun)               | Bun runtime adapter                                                        |
 | [`@ruvyxa/adapter-deno`](packages/@ruvyxa/adapter-deno)             | Deno self-hosted runtime adapter                                           |
 | [`@ruvyxa/adapter-static`](packages/@ruvyxa/adapter-static)         | Static output adapter                                                      |
-| [`@ruvyxa/adapter-railway`](packages/@ruvyxa/adapter-railway)       | Railway standalone service adapter                                         |
-| [`@ruvyxa/adapter-render`](packages/@ruvyxa/adapter-render)         | Render Web Service and Blueprint adapter                                   |
-| [`@ruvyxa/adapter-firebase`](packages/@ruvyxa/adapter-firebase)     | Firebase Hosting and Cloud Functions v2 adapter                            |
-| [`@ruvyxa/adapter-aws`](packages/@ruvyxa/adapter-aws)               | AWS Amplify Hosting static and compute adapter                             |
+| [`@ruvyxa/adapter-railway`](packages/@ruvyxa/adapter-railway)       | Railway standalone service adapter (experimental)                          |
+| [`@ruvyxa/adapter-render`](packages/@ruvyxa/adapter-render)         | Render Web Service and Blueprint adapter (experimental)                    |
+| [`@ruvyxa/adapter-firebase`](packages/@ruvyxa/adapter-firebase)     | Firebase Hosting and Cloud Functions v2 adapter (experimental)             |
+| [`@ruvyxa/adapter-aws`](packages/@ruvyxa/adapter-aws)               | AWS Amplify Hosting static and compute adapter (experimental)              |
 
 `ruvyxa` also resolves one of five `@ruvyxa/cli-<platform>` packages as an optional dependency. They
 carry the prebuilt native CLI for a single target and are not imported directly.

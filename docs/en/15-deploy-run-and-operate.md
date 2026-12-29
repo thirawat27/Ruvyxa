@@ -19,6 +19,17 @@ accepts Node, Bun, Deno, static, Vercel, Netlify, Cloudflare, Railway, Render, F
 adapter package name. Adapters are build-output contracts; inspect the selected adapter package
 before assuming platform configuration, health checks, or scaling semantics.
 
+## Adapter status
+
+| Adapter                                                         | Status in 2.0 | What was run                                             |
+| --------------------------------------------------------------- | ------------- | -------------------------------------------------------- |
+| Node, Bun, Deno, static                                         | Stable        | The emitted output, on the real runtime or a web server  |
+| Vercel, Netlify, Cloudflare, AWS, Firebase, Railway, and Render | Experimental  | The emitted output, locally, called as the platform does |
+
+An experimental adapter has not been deployed to its platform with 2.0. Start with a preview
+deployment, and check server actions on Firebase and `cache.handler` invalidation on Cloudflare and
+Vercel Edge in particular.
+
 ## Operations sequence
 
 ```mermaid

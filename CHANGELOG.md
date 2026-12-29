@@ -58,6 +58,9 @@
   files in every command; `ruvyxa dev` and `ruvyxa build` used to let the file win.
 - **`image.onDemand` on self-hosted servers:** the Node, Bun, Deno, Railway, and Render adapters now
   resize images themselves instead of answering 404.
+- **Adapter status:** the Vercel, Netlify, Cloudflare, AWS, Firebase, Railway, and Render adapters
+  are marked experimental until 2.0 has been deployed to each platform. Node, Bun, Deno, and static
+  are stable.
 
 ### Fixes
 

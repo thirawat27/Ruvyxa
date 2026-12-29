@@ -18,6 +18,16 @@ static, Vercel, Netlify, Cloudflare, Railway, Render, Firebase, AWS หรือ
 เป็น build-output contract; ตรวจ package ของ adapter ที่เลือกก่อนสมมติ platform configuration, health
 check หรือ scaling semantics
 
+## สถานะของ adapter
+
+| Adapter                                                        | สถานะใน 2.0 | สิ่งที่รันตรวจแล้ว                               |
+| -------------------------------------------------------------- | ----------- | ------------------------------------------ |
+| Node, Bun, Deno, static                                        | เสถียร       | output จริงบน runtime จริงหรือเว็บเซิร์ฟเวอร์จริง  |
+| Vercel, Netlify, Cloudflare, AWS, Firebase, Railway และ Render | ทดลอง       | output จริงในเครื่อง โดยเรียกแบบเดียวกับแพลตฟอร์ม |
+
+adapter ที่เป็นสถานะทดลองยังไม่เคย deploy ขึ้นแพลตฟอร์มจริงด้วย 2.0 ให้เริ่มจาก preview deployment ก่อน และตรวจ
+server action บน Firebase กับการล้าง `cache.handler` บน Cloudflare และ Vercel Edge เป็นพิเศษ
+
 ## ลำดับ operations
 
 ```mermaid

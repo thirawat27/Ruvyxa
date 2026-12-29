@@ -11,6 +11,10 @@
   <code>RENDER=true</code>.
 </p>
 
+> **Experimental in 2.0.** Every release builds this output and runs it locally the way Render
+> would. Version 2.0 has not been deployed to Render itself yet. Try a preview deployment first, and
+> [report what differs](https://github.com/thirawat27/Ruvyxa/issues).
+
 <p align="center">
   <a href="https://www.npmjs.com/package/@ruvyxa/adapter-render"><img src="https://img.shields.io/npm/v/@ruvyxa/adapter-render?style=flat-square" alt="npm version" /></a>
   <a href="https://www.npmjs.com/package/@ruvyxa/adapter-render"><img src="https://img.shields.io/node/v/@ruvyxa/adapter-render?style=flat-square&label=node" alt="Supported Node version" /></a>
